@@ -11,7 +11,8 @@ change the project file format.
 - A mouse sweep in the response that selects no text, such as one from an
   empty line onto the start of the next, no longer copies an empty string
   over the clipboard at ctrl+c; ctrl+c works as it does with nothing
-  selected.
+  selected, and the right-click menu's Copy and Extract items are greyed
+  out.
 
 ## [0.5.1] - 2026-11-21
 

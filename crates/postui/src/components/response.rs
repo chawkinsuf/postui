@@ -2680,10 +2680,9 @@ impl ReadyView {
     }
 
     /// The selected text, lines joined with `\n`, each line's part as it
-    /// paints. `None` without a selection, or when it covers no text (a
-    /// sweep ended on the empty row it started on), so ctrl+c keeps its
-    /// own meaning. A CRLF body's lines hold no `\r`, so its copy is
-    /// `\n`-joined too, as a vim yank is ([`RawBody`]).
+    /// paints. `None` without a selection, or when it covers no text (for
+    /// example, a selection of one empty row). A CRLF body's lines hold no
+    /// `\r`, so its copy is `\n`-joined too, as a vim yank is ([`RawBody`]).
     fn selected_text(&self) -> Option<String> {
         let rows = self.sel_rows()?;
         let first = *rows.start();
