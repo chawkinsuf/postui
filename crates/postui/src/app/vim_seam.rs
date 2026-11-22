@@ -1180,15 +1180,18 @@ impl App {
         true
     }
 
-    /// A ctrl+c that found nothing to copy, with vim's V still up on the
-    /// response: V over no text, one empty line (#297). Vim's ctrl+c stops
-    /// Visual and quits nothing (`v_CTRL-C`), and ctrl+c never quits while
-    /// a Visual span is up (I-2), so V ends and the press is spent. Whether
-    /// it ended one. Any line selection counts in the vim profile, a
-    /// shift+↑/↓ one included: the profile shows and keys it as V
-    /// (`V-LINE`). The arrows profile's is a GUI one and is left.
+    /// A ctrl+c over vim's V on the response when V covers no text, one
+    /// empty line (#297). Vim's ctrl+c stops Visual and quits nothing
+    /// (`v_CTRL-C`), and ctrl+c never quits while a Visual span is up
+    /// (I-2), so V ends and the press is spent. Whether it ended one. Any
+    /// line selection counts in the vim profile, a shift+↑/↓ one included:
+    /// the profile shows and keys it as V (`V-LINE`). The arrows profile's
+    /// is a GUI one and is left.
     pub(crate) fn vim_ctrl_c_ends_visual(&mut self) -> bool {
-        if self.profile() != KeyProfile::Vim || !self.session.response.line_selection() {
+        if self.profile() != KeyProfile::Vim
+            || !self.session.response.line_selection()
+            || self.session.response.selected_text().is_some()
+        {
             return false;
         }
         self.session.response.lines(crate::action::LinesOp::End);

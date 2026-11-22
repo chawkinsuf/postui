@@ -581,6 +581,10 @@ fn ctrl_c_over_vims_v_on_an_empty_response_line_ends_it_without_copying() {
     assert!(!app.toasts.messages().iter().any(|m| m.contains("Copied")));
     app.handle_key(ctrl('c'));
     assert!(app.quit_armed.is_some(), "Normal's ctrl+c arms the quit");
+    app.handle_key(plain('k'));
+    app.handle_key(shifted(KeyCode::Char('V')));
+    assert!(!app.vim_ctrl_c_ends_visual(), "a V over text is not ended");
+    assert!(app.session.response.line_selection());
 
     let mut app = App::new_for_test();
     app.use_profile(KeyProfile::Arrows);
@@ -596,6 +600,40 @@ fn ctrl_c_over_vims_v_on_an_empty_response_line_ends_it_without_copying() {
     assert!(app.quit_armed.is_some(), "arrows: the press arms the quit");
     assert!(app.session.response.line_selection(), "arrows: and leaves the selection");
     assert!(!out.exists(), "nothing copied");
+}
+
+/// Task #297: with vim's `V` up on one empty response line, the palette's
+/// Extract commands read the focused field, not a selection, so they toast
+/// "focus a text field first" as they do on the response with no `V`. The
+/// right-click menu's Copy and Extract items, which read the selection,
+/// are greyed.
+#[test]
+fn copy_and_extract_over_vims_v_on_an_empty_response_line() {
+    use crate::config::KeyProfile;
+    for name in ["Extract to variable", "Extract to selector"] {
+        let mut app = App::new_for_test();
+        app.use_profile(KeyProfile::Vim);
+        ready_response(&mut app, "abc\n\ndef");
+        render_once(&mut app);
+        app.focus = PaneId::Response;
+        app.handle_key(plain('j'));
+        app.handle_key(KeyEvent::new(KeyCode::Char('V'), KeyModifiers::SHIFT));
+        assert!(app.session.response.line_selection());
+        app.update(Action::OpenPalette);
+        assert!(matches!(app.modals.top(), Some(Modal::Palette(_))));
+        for c in name.chars() {
+            app.handle_key(plain(c));
+        }
+        app.handle_key(enter_key());
+        assert_eq!(app.toasts.messages(), vec!["focus a text field first"], "{name}");
+        assert!(app.session.response.line_selection(), "{name}: V stays");
+
+        let area = app.session.response.view().unwrap().last_area.expect("body area recorded");
+        app.handle_mouse(right_down(area.x, area.y + 1));
+        assert!(menu_action(&app, "Copy").is_none(), "{name}: greyed");
+        assert!(menu_action(&app, "Extract to variable\u{2026}").is_none(), "{name}: greyed");
+        assert!(menu_action(&app, "Extract to selector\u{2026}").is_none(), "{name}: greyed");
+    }
 }
 
 #[test]
