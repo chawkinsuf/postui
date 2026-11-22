@@ -81,7 +81,10 @@ impl TableSpec {
     /// header, the add hint, the placeholder and the cell text say jq
     /// (checks tabs spec section 8, H3, H4); the placeholder ends with a
     /// sample, short enough to show whole in the narrowest main column
-    /// (#339).
+    /// (#339). The sample is for an object body, the usual API response; on
+    /// a body that is not an object, `.id` may be a jq error, which fails
+    /// the check and shows on its failure line. `cell_hint` keeps H7's
+    /// wording: #339 changed only the placeholder.
     pub const CHECKS: TableSpec = TableSpec {
         noun: "check",
         name_header: "JQ CHECK",
