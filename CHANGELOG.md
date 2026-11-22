@@ -21,13 +21,11 @@ change the project file format.
   selects nothing, as the body editor does. It used to select the line's
   last character.
 - The response tree's Pluck field, Where field and Collect into array now
-  build on the filter whose output is on screen, as the tree's other menu
-  items do. While the jq bar held a filter that showed nothing new (one
-  that gave `null`, or one with an error that left the last good tree up),
-  they built on the bar's text instead.
+  build on the filter whose tree is on screen, as the tree's other menu
+  items do, instead of on the jq bar's text.
 - Collect into array on a saved view no longer rewrites the view: like the
-  tree's other menu items, it leaves the view as it was and puts its
-  filter in the bar with no view picked. One undo brings the view back.
+  tree's other menu items, it puts its filter in the bar with no view
+  picked.
 
 ## [0.5.1] - 2026-11-21
 
