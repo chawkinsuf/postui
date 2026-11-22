@@ -12,6 +12,13 @@ change the project file format.
   `any code below 400`, without the `run and suite:` it began with while
   the request had no other check.
 
+### Fixed
+
+- In the response pane and the variable tooltip, a mouse selection pressed
+  past the end of a line and dragged down onto the start of the next line
+  selects nothing, as the body editor does. It used to select the line's
+  last character.
+
 ## [0.5.1] - 2026-11-21
 
 A request's `[checks]` status can now name ranges and comparisons, such as

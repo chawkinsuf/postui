@@ -40,7 +40,9 @@ pub struct TipText {
     lines: Vec<TipLine>,
     /// Anchor end, then head end: chars, both inclusive.
     sel: Option<(Pos, Pos)>,
-    anchor: Option<Pos>,
+    /// The sweep's anchor char, and whether the press was past the end of
+    /// its row ([`TipText::cell_at`]).
+    anchor: Option<(Pos, bool)>,
     /// The word a double click took, which a drag after it grows from.
     word: Option<Span>,
 }
@@ -77,15 +79,18 @@ impl TipText {
     }
 
     /// The (row, char) cell under a screen position, pulled onto the rows
-    /// from anywhere (the panel's padding, or past it in a sweep). Past a
-    /// row's end, its last grapheme. `None` with no rows.
-    fn cell_at(&self, x: u16, y: u16) -> Option<Pos> {
+    /// from anywhere (the panel's padding, or past it in a sweep). Past
+    /// the end of a row with text, its last grapheme, and `true`. `None`
+    /// with no rows.
+    fn cell_at(&self, x: u16, y: u16) -> Option<(Pos, bool)> {
         let last = self.lines.len().checked_sub(1)?;
         let row = usize::from(y.saturating_sub(self.origin.1)).min(last);
         let text = &self.lines[row].text;
-        let col = grapheme_at_col(text, self.disp_col(x), (0, 0, 0))
-            .unwrap_or_else(|| last_grapheme(text));
-        Some(Pos::new(row, col))
+        let (col, past_end) = match grapheme_at_col(text, self.disp_col(x), (0, 0, 0)) {
+            Some(col) => (col, false),
+            None => (last_grapheme(text), !text.is_empty()),
+        };
+        Some((Pos::new(row, col), past_end))
     }
 
     /// A press: anchors a sweep at the char under it, dropping any
@@ -100,7 +105,7 @@ impl TipText {
     /// word-wise sweep. `false` on an empty row.
     pub fn select_word_at(&mut self, x: u16, y: u16) -> bool {
         self.clear_selection();
-        let Some(at) = self.cell_at(x, y) else {
+        let Some((at, _)) = self.cell_at(x, y) else {
             return false;
         };
         let line = self.line(at.row);
@@ -109,7 +114,7 @@ impl TipText {
         };
         let (s, e) = (Pos::new(at.row, s), Pos::new(at.row, e));
         self.sel = Some((s, e));
-        self.anchor = Some(s);
+        self.anchor = Some((s, false));
         self.word = Some(Span { fixed: s, moving: e });
         true
     }
@@ -118,7 +123,7 @@ impl TipText {
     /// ([`crate::text::mouse::sweep`]). After a double click it grows by
     /// whole words.
     pub fn drag_to(&mut self, x: u16, y: u16) -> bool {
-        let Some(head) = self.cell_at(x, y) else {
+        let Some((head, _)) = self.cell_at(x, y) else {
             return false;
         };
         if let Some(word) = self.word {
@@ -126,12 +131,13 @@ impl TipText {
             self.sel = Some((grown.fixed, grown.moving));
             return true;
         }
-        let Some(anchor) = self.anchor else {
+        let Some((anchor, past_end)) = self.anchor else {
             return false;
         };
         let rows = &self.lines;
         self.sel = sweep(
             anchor,
+            past_end,
             head,
             self.disp_col(x),
             0,
@@ -269,6 +275,22 @@ mod tests {
         assert_eq!(t.selected_text().as_deref(), Some("https://a/x"));
         t.drag_to(10, 6);
         assert_eq!(t.selected_text().as_deref(), Some("https://a/"), "on its first cell");
+    }
+
+    /// Task #330: from past a row's end down onto the next row's first
+    /// cell only the line break lies in the sweep, so it selects nothing,
+    /// as the body editor's does. Anywhere else the press is on the row's
+    /// last char.
+    #[test]
+    fn a_downward_sweep_from_past_a_rows_end_onto_the_next_rows_first_cell_selects_nothing() {
+        let mut t = tip(&[("abc", "\n"), ("def", "\n")]);
+        assert!(t.begin_at(30, 5));
+        t.drag_to(10, 6);
+        assert_eq!(t.sel, None);
+        t.drag_to(11, 6);
+        assert_eq!(t.selected_text().as_deref(), Some("c\nde"), "one cell further");
+        t.drag_to(11, 5);
+        assert_eq!(t.selected_text().as_deref(), Some("bc"), "back along its own row");
     }
 
     #[test]
