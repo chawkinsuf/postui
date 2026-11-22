@@ -521,9 +521,10 @@ because they're easy to get wrong reading the code cold:
   Collect into array follow this too; before, they read the bar text. The
   menu puts the filter it was built on in their actions, so a pick in
   the chooser composes onto that filter even if the tree changed while
-  the menu or chooser was open. Enter does not "commit" anything separately;
-  the filter is already live on every keystroke. The 󰈲 button paints
-  pressed (inverted) while a filter is on.
+  the menu or chooser was open.
+- Enter does not "commit" anything separately; the filter is already live
+  on every keystroke. The 󰈲 button paints pressed (inverted) while a
+  filter is on.
   *Amended 2026-10-14 (task #3, your request):* pressed means the bar is
   showing (`jq_open`), so an empty bar just opened is pressed too, and a
   pressed button always closes on click. Clicking the bar's own switch

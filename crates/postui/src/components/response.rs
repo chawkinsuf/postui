@@ -3567,14 +3567,14 @@ impl Response {
         self.view.as_ref().and_then(|v| v.active_tree())
     }
 
-    /// How many outputs the applied filter produced (1 when unfiltered, or
-    /// the filter emits exactly one document).
     /// The filter whose output the Pretty view is showing — what a
     /// structural verb composes onto. `None` when the body tree shows.
     pub fn jq_tree_code(&self) -> Option<&str> {
         self.view.as_ref().and_then(|v| v.jq_tree_code.as_deref())
     }
 
+    /// How many outputs the applied filter produced (1 when unfiltered, or
+    /// the filter emits exactly one document).
     pub fn jq_output_count(&self) -> usize {
         self.view.as_ref().map_or(1, |v| v.jq_outputs)
     }
