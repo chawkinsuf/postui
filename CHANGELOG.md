@@ -4,6 +4,14 @@ Notable changes to postui, newest first. Versions follow
 [Semantic Versioning](https://semver.org/); before 1.0, a release may still
 change the project file format.
 
+## [Unreleased]
+
+### Changed
+
+- An empty status check on the request's Checks tab now always reads
+  `any code below 400`, without the `run and suite:` it began with while
+  the request had no other check.
+
 ## [0.5.1] - 2026-11-21
 
 A request's `[checks]` status can now name ranges and comparisons, such as
