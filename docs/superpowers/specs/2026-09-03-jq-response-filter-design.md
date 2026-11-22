@@ -254,11 +254,13 @@ bar with the cursor at `▮`, and runs nothing until the text next changes
 (a tee-up whose blank is never filled just sits as a syntax error, which
 the bar already displays, with the previous tree kept).
 
-Composition: with an empty bar, `<path>` is the node's absolute path. With
-a filter already applied, the clicked node lives in the filtered tree, so
-`<path>` is its path relative to that output and the item appends
-` | <expression>` to the existing text. Paths are omitted when they are
-`.` (so Count on the root of a filtered array appends just ` | length`).
+Composition: with the body tree on screen, `<path>` is the node's absolute
+path. With a filter's output on screen, the clicked node lives in that
+filtered tree, so `<path>` is its path relative to that output and the
+item appends ` | <expression>` to that filter's text (`jq_tree_code`, see
+Implementation notes), which may differ from the bar's. Paths are omitted
+when they are `.` (so Count on the root of a filtered array appends just
+` | length`).
 When the applied filter produced more than one output the composing
 items are disabled with the hint "collect into array first", and
 Collect into array is offered.
@@ -523,7 +525,8 @@ because they're easy to get wrong reading the code cold:
   the chooser composes onto that filter even if the tree changed while
   the menu or chooser was open. Text typed into the bar whose run hasn't
   landed (a large body's run in flight) is not the tree on screen either,
-  so these verbs replace it, as the others already did.
+  so these verbs replace it, as the others already did; ctrl+z brings it
+  back.
   *Then (task #337, after review block 1, `mine (approved)`):* Collect
   into array is built in the menu as an apply of `[ <filter> ]`, as Count
   is, so it lands in the scratch like every other verb and never rewrites

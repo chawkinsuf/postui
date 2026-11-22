@@ -11274,8 +11274,9 @@ impl App {
         // Compose onto the filter whose output is on screen, not the bar
         // text: while a null-yielding or broken filter, or a run that hasn't
         // landed yet, leaves another tree up, the clicked path belongs to
-        // *that* tree. Every verb here then replaces the bar's text, the
-        // text that tree isn't showing included.
+        // *that* tree; piped through the bar's text it would name something
+        // else. So every verb here replaces the bar's text, typed text whose
+        // run is still in flight included, and ctrl+z brings that text back.
         let bar = response.jq_tree_code().unwrap_or("");
         let path = tree.jq_path_of(full);
         let multi = response.jq_output_count() > 1;

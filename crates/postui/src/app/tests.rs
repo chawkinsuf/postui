@@ -27555,6 +27555,27 @@ fn pluck_where_and_collect_compose_onto_the_filter_whose_output_is_on_screen() {
     assert_eq!(app.session.response.jq_output_count(), 1);
 }
 
+/// #337: text typed into the bar whose run hasn't landed is not the tree
+/// on screen, so a verb clicked on that tree replaces it, and one ctrl+z
+/// in the bar brings the typed text back.
+#[tokio::test]
+async fn a_verb_over_a_run_in_flight_replaces_the_typed_text_and_ctrl_z_brings_it_back() {
+    let mut app = App::new_for_test();
+    ready_response(&mut app, JQ_BODY);
+    app.handle_key(alt('q'));
+    type_str(&mut app, ".data.items | map(.id)");
+    assert!(app.session.response.jq_bar().pending.is_some(), "the run is in flight");
+    assert_eq!(app.session.response.jq_tree_code(), None, "the body tree is on screen");
+    right_click_row(&mut app, "\"items\"");
+    run_menu_item(&mut app, "Pluck field\u{2026}", 1);
+    assert_eq!(app.session.response.jq_text(), ".data.items | map(.status)");
+    app.capture_undo();
+    assert!(app.session.response.jq_focused(), "the bar has the caret");
+    app.handle_key(ctrl('z'));
+    app.sync_jq();
+    assert_eq!(app.session.response.jq_text(), ".data.items | map(.id)");
+}
+
 #[test]
 fn clicking_in_the_jq_bar_places_the_caret_and_dragging_selects() {
     let mut app = App::new_for_test();
