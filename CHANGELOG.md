@@ -4,6 +4,15 @@ Notable changes to postui, newest first. Versions follow
 [Semantic Versioning](https://semver.org/); before 1.0, a release may still
 change the project file format.
 
+## [Unreleased]
+
+### Fixed
+
+- A mouse sweep in the response that selects no text, such as one from an
+  empty line onto the start of the next, no longer copies an empty string
+  over the clipboard at ctrl+c; ctrl+c works as it does with nothing
+  selected.
+
 ## [0.5.1] - 2026-11-21
 
 A request's `[checks]` status can now name ranges and comparisons, such as

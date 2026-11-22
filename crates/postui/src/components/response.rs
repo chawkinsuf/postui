@@ -2680,8 +2680,10 @@ impl ReadyView {
     }
 
     /// The selected text, lines joined with `\n`, each line's part as it
-    /// paints. `None` without a selection. A CRLF body's lines hold no
-    /// `\r`, so its copy is `\n`-joined too, as a vim yank is ([`RawBody`]).
+    /// paints. `None` without a selection, or when it covers no text (a
+    /// sweep ended on the empty row it started on), so ctrl+c keeps its
+    /// own meaning. A CRLF body's lines hold no `\r`, so its copy is
+    /// `\n`-joined too, as a vim yank is ([`RawBody`]).
     fn selected_text(&self) -> Option<String> {
         let rows = self.sel_rows()?;
         let first = *rows.start();
@@ -2695,7 +2697,7 @@ impl ReadyView {
                 out.extend(text.chars().skip(from).take(to - from));
             }
         }
-        Some(out)
+        (!out.is_empty()).then_some(out)
     }
 
     fn clear_sel(&mut self) {
@@ -6751,6 +6753,20 @@ mod tests {
         assert!(r.begin_selection_at(area.x, area.y + 2));
         assert!(r.drag_selection_to(area.x + 8, area.y + 1));
         assert_eq!(r.selected_text().as_deref(), Some("\nd"), "onto an empty row");
+    }
+
+    /// Task #297: a sweep from an empty row onto the next row's first cell
+    /// ends at the empty row's end, so it covers no text and has nothing to
+    /// copy, as the tooltip's sweep (#294).
+    #[test]
+    fn a_sweep_from_an_empty_row_onto_the_next_rows_first_cell_selects_nothing() {
+        let mut r = ready("abc\n\ndef");
+        let (area, _) = render_buf(&mut r);
+        assert!(r.begin_selection_at(area.x + 5, area.y + 1));
+        assert!(r.drag_selection_to(area.x, area.y + 2));
+        assert_eq!(r.selected_text(), None);
+        assert!(r.drag_selection_to(area.x + 1, area.y + 2));
+        assert_eq!(r.selected_text().as_deref(), Some("\nde"), "one cell further");
     }
 
     /// Task #299: a downward drag from a row's last char onto the next

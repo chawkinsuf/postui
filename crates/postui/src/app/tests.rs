@@ -526,6 +526,30 @@ fn ctrl_c_copies_the_response_search_selection_instead_of_quitting() {
     assert_eq!(std::fs::read_to_string(&out).unwrap(), "id");
 }
 
+/// Task #297: a response sweep that covers no text (from an empty row onto
+/// the next row's first cell) leaves ctrl+c its normal meaning: it arms
+/// the quit, and the clipboard is not written.
+#[test]
+fn ctrl_c_over_a_response_sweep_that_covers_no_text_arms_the_quit() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("out.txt");
+    let cmd = format!("cat > {}", out.to_string_lossy());
+    let mut app = App::new_for_test();
+    app.set_clipboard_for_test(crate::clipboard::Clipboard::new_for_test(Some(cmd), 65536));
+    ready_response(&mut app, "abc\n\ndef"); // not JSON -> Raw view
+    render_once(&mut app);
+    let area = app.session.response.view().unwrap().last_area.expect("body area recorded");
+    app.handle_mouse(left_down(area.x + 5, area.y + 1));
+    app.handle_mouse(dragged(area.x, area.y + 2));
+    app.handle_mouse(left_up(area.x, area.y + 2));
+
+    app.handle_key(ctrl('c'));
+
+    assert!(!out.exists(), "nothing copied");
+    assert!(app.quit_armed.is_some(), "the press arms the quit");
+    assert!(!app.toasts.messages().iter().any(|m| m.contains("Copied")));
+}
+
 #[test]
 fn ctrl_c_copies_a_modal_prompt_selection_and_keeps_the_modal_open() {
     use crate::components::modal::{Modal, PromptKind};
