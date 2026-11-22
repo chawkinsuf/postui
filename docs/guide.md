@@ -143,7 +143,11 @@ a `# comment` in it ends at its line.
 between them.
 
 Right-click any line of the tree for filters written for you: Filter to this,
-Count, Pluck field…, Where field…, Only items where…. **Describe a filter…**
+Count, Pluck field…, Where field…, Only items where…. Each builds on the
+filter behind the tree on screen and puts the result in the bar with no view
+picked, so a saved view stays as it was. While the filter gives more than one
+output, these are greyed out, and Collect into array wraps the outputs in one
+array, which brings them back. **Describe a filter…**
 (also in the palette) sends the response's *structure*, its key names and
 types but never its values, to the command in `ai_cmd` (`claude -p` by
 default) and puts the filter it writes in the bar. postui asks before the
