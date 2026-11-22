@@ -10508,6 +10508,22 @@ mod body_click_tests {
         assert_eq!(e.body_selected_text().as_deref(), Some("c"));
     }
 
+    /// Task #330: a downward drag from past a row's end onto the next
+    /// row's first cell selects nothing; any further, the anchor is
+    /// clamped onto the row's last char and the sweep takes it. The
+    /// response's and the tooltip's sweeps match this.
+    #[test]
+    fn downward_drag_from_past_a_row_end_takes_its_last_char_past_the_next_row_start() {
+        let mut e = editor_with_body("abc\ndef\nghi\n");
+        e.handle_mouse(left_down(9, 0)); // past the end of "abc"
+        assert!(e.body_drag_to(2, 1)); // on 'd'
+        assert_eq!(e.body_selected_text(), None);
+        assert!(e.body_drag_to(3, 1)); // on 'e'
+        assert_eq!(e.body_selected_text().as_deref(), Some("c\nde"));
+        assert!(e.body_drag_to(2, 2)); // on 'g'
+        assert_eq!(e.body_selected_text().as_deref(), Some("c\ndef"));
+    }
+
     #[test]
     fn paste_body_inserts_multiline_text_at_the_caret() {
         let mut e = editor_with_body("ab\ncd\n");

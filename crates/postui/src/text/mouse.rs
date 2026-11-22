@@ -141,7 +141,9 @@ pub(crate) fn grow_by_words<B: Lines + ?Sized>(buf: &B, span: Span, at: Pos) -> 
 /// the pointer is on column 0, or when that row shows nothing at the left
 /// edge (an empty row, one of only zero-width chars, or one scrolled out
 /// of view); when that end is the anchor's row and the press was past it,
-/// nothing is selected, as the body editor does (#330). Past the end of a
+/// nothing is selected, as the body editor does (#330). Any other sweep
+/// from a press past the end takes the anchor's char, as the body editor
+/// does, since it clamps its anchor onto that char too. Past the end of a
 /// row that shows, the head is its last char and the sweep takes it, a
 /// one-glyph row's too (#299). An upward sweep whose pointer is past the
 /// end of a row with text, shown or scrolled out of view, starts at the
