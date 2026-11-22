@@ -14,6 +14,9 @@ change the project file format.
   that gave `null`, or one with an error that left the last good tree up),
   they built on the bar's text instead, so Pluck field gave `null` again
   and Collect into array gave an error.
+- Collect into array on a saved view no longer rewrites the view: like the
+  tree's other menu items, it leaves the view as it was and puts its
+  filter in the bar with no view picked. One undo brings the view back.
 
 ## [0.5.1] - 2026-11-21
 

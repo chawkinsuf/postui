@@ -27774,17 +27774,8 @@ fn verbs_on_a_filter_ending_in_a_comment_land_after_it() {
     ready_response(&mut app, JQ_BODY);
     let list = ".data.items # the list";
     app.update(Action::JqApply(list.into()));
-    app.update(Action::JqPluckPrompt {
-        base: list.into(),
-        path: ".".into(),
-        keys: vec!["status".into()],
-    });
-    let Some(Modal::Chooser(c)) = app.modals.top() else { panic!("chooser") };
-    let pick = c.items[0].actions.clone();
-    app.update(Action::Close);
-    for a in pick {
-        app.update(a);
-    }
+    right_click_row(&mut app, "[");
+    run_menu_item(&mut app, "Pluck field\u{2026}", 1);
     assert_eq!(app.session.response.jq_text(), ".data.items # the list\n| map(.status)");
     assert_eq!(app.session.response.view().unwrap().view_text(), "[\n  \"active\",\n  \"off\"\n]");
 
@@ -27807,23 +27798,15 @@ fn verbs_on_a_filter_ending_in_a_comment_land_after_it() {
     assert!(!app.session.response.view().unwrap().view_text().contains("off"));
 
     app.update(Action::JqApply(list.into()));
-    app.update(Action::JqWherePrompt {
-        base: list.into(),
-        path: ".".into(),
-        keys: vec!["status".into()],
-    });
-    let Some(Modal::Chooser(c)) = app.modals.top() else { panic!("chooser") };
-    let pick = c.items[0].actions.clone();
-    app.update(Action::Close);
-    for a in pick {
-        app.update(a);
-    }
+    right_click_row(&mut app, "[");
+    run_menu_item(&mut app, "Where field\u{2026}", 1);
     let teed = ".data.items # the list\n| map(select(.status == ";
     assert_eq!(app.session.response.jq_text(), format!("{teed}))"));
     assert_eq!(app.session.response.jq_bar().input.cursor(), teed.chars().count());
 
     app.update(Action::JqApply(".data.items[] # each".into()));
-    app.update(Action::JqCollect { base: ".data.items[] # each".into() });
+    right_click_row(&mut app, "\"id\": 1");
+    run_menu_item(&mut app, "Collect into array", 0);
     assert_eq!(app.session.response.jq_text(), "[ .data.items[] # each\n]");
     assert!(app.session.response.jq_bar().error.is_none());
     assert_eq!(app.session.response.jq_output_count(), 1);
@@ -28041,6 +28024,45 @@ fn a_tee_up_on_a_view_goes_to_the_scratch() {
     assert_eq!(view_filter(&app, "names"), ".data.items[].status");
     app.capture_undo(); // the event's end
     one_ctrl_z_brings_back_the_view(&mut app, ".data.items[].status");
+}
+
+/// #337 (spec 8): Collect into array lands in the scratch like every other
+/// verb, so a picked view is never rewritten: not when the view's own
+/// filter made the tree, and not when a broken view left another filter's
+/// tree up, whose text would otherwise be written into the view.
+#[test]
+fn collect_on_a_view_goes_to_the_scratch_and_leaves_the_view_as_it_was() {
+    let mut app = views_app("jq = \".old\"\njq_current = \"names\"");
+    right_click_row(&mut app, "\"active\"");
+    run_menu_item(&mut app, "Collect into array", 0);
+    assert_eq!(app.editor.jq_current, None, "the scratch is current");
+    assert_eq!(app.editor.jq, "[ .data.items[].status ]");
+    assert_eq!(view_filter(&app, "names"), ".data.items[].status", "the view is untouched");
+    assert_eq!(app.session.response.jq_output_count(), 1);
+    assert!(app.capture_undo());
+    app.update(Action::Undo);
+    assert_eq!(app.editor.jq_current.as_deref(), Some("names"));
+    assert_eq!(app.editor.jq, ".old");
+
+    // A saved view with a syntax error, picked over the scratch's two
+    // outputs: the scratch's tree stays up, and Collect wraps its filter.
+    let mut app = views_app(
+        "jq = \".data.items[].status\"\n\n[[jq_view]]\nname = \"broken\"\nfilter = \".foo(\"",
+    );
+    app.update(Action::PickJqView("broken".into()));
+    assert!(app.capture_undo(), "the pick is its own step");
+    assert_eq!(app.session.response.jq_text(), ".foo(");
+    assert!(app.session.response.jq_bar().error.is_some());
+    right_click_row(&mut app, "\"active\"");
+    run_menu_item(&mut app, "Collect into array", 0);
+    assert_eq!(app.editor.jq_current, None, "the scratch is current");
+    assert_eq!(app.editor.jq, "[ .data.items[].status ]");
+    assert_eq!(view_filter(&app, "broken"), ".foo(", "the view keeps its own text");
+    assert!(app.capture_undo());
+    app.update(Action::Undo);
+    assert_eq!(app.editor.jq_current.as_deref(), Some("broken"));
+    assert_eq!(app.editor.jq, "", "the pick had emptied the scratch (amendment C12)");
+    assert_eq!(view_filter(&app, "broken"), ".foo(");
 }
 
 /// Spec 8: in the focused bar, one ctrl+z after a menu action or an AI

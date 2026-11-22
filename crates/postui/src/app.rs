@@ -2416,8 +2416,8 @@ impl App {
 
     /// Lands a menu action's or the AI's filter (`JqApply`, `JqTeeUp`,
     /// `JqAiFinished`) in the bar as the scratch, with no view picked: such
-    /// an action never rewrites a saved view (spec 8). The text was built
-    /// from the bar, so from the current view's filter.
+    /// an action never rewrites a saved view (spec 8), even when the text
+    /// was built on the view's own filter.
     ///
     /// With no view picked the text joins the bar's edit session, as it
     /// always has. Coming off a view, the switch must be one app-history
@@ -6699,12 +6699,6 @@ impl App {
                     })
                     .collect();
                 self.push_modal(Modal::Chooser(ChooserState::new("Where field", items)));
-                true
-            }
-            Action::JqCollect { base } => {
-                let text = postui_core::jq::collect_into_array(&base);
-                let cursor = text.chars().count();
-                self.session.response.set_jq_text_with_cursor(&text, cursor);
                 true
             }
             Action::ReloadProjectFiles => {
@@ -11340,7 +11334,7 @@ impl App {
         if multi {
             items.push(MenuItem::new(
                 "Collect into array",
-                Action::JqCollect { base: bar.to_string() },
+                Action::JqApply(postui_core::jq::collect_into_array(bar)),
             ));
         }
         let program = crate::ai::program_name(&self.ui_settings.ai_cmd);

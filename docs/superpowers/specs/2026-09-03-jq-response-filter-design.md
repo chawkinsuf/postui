@@ -524,6 +524,14 @@ because they're easy to get wrong reading the code cold:
   the menu or chooser was open. Text typed into the bar whose run hasn't
   landed (a large body's run in flight) is not the tree on screen either,
   so these verbs replace it, as the others already did.
+  *Then (task #337, after review block 1, `mine (approved)`):* Collect
+  into array is built in the menu as an apply of `[ <filter> ]`, as Count
+  is, so it lands in the scratch like every other verb and never rewrites
+  a picked view (views spec, decision 8). Before, it wrote in place: on a
+  view it rewrote the view's filter, and once it wrapped the tree's
+  filter, a broken view could be given another filter's text. Collect on
+  a view whose own filter made the tree now goes to the scratch too, and
+  one undo brings the view back.
 - Enter does not "commit" anything separately; the filter is already live
   on every keystroke. The 󰈲 button paints pressed (inverted) while a
   filter is on.

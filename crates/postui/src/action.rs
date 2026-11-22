@@ -1408,11 +1408,6 @@ pub enum Action {
         path: String,
         keys: Vec<String>,
     },
-    /// Structural menu's "Collect into array": writes `base`, the filter
-    /// whose outputs the menu was built on, wrapped in `[ … ]`.
-    JqCollect {
-        base: String,
-    },
 }
 
 impl Action {
