@@ -6771,6 +6771,8 @@ mod tests {
     /// Task #297: `V` on one empty row covers no text either, so ctrl+c
     /// has nothing to copy, as with any selection's copy, which takes the
     /// lines' chars and no trailing break. Vim's `y` still yanks the line.
+    /// What ctrl+c does then is the app's (`vim_ctrl_c_ends_visual`): it
+    /// ends V, as Vim's ctrl+c stops Visual.
     #[test]
     fn v_on_one_empty_row_has_no_text_to_copy_but_yanks_the_line() {
         use crate::action::LinesOp;

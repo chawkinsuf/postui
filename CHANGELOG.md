@@ -12,7 +12,9 @@ change the project file format.
   sweep from an empty line onto the start of the next, no longer copies an
   empty string over the clipboard at ctrl+c; ctrl+c works as it does with
   nothing selected, and the right-click menu's Copy and Extract items are
-  greyed out. A selection that spans a line break still copies it.
+  greyed out. A selection that spans a line break still copies it. In the
+  Vim profile, ctrl+c over `V` on one empty line ends the selection and
+  copies nothing, as Vim's ctrl+c ends Visual mode.
 
 ## [0.5.1] - 2026-11-21
 

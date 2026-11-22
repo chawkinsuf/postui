@@ -550,6 +550,54 @@ fn ctrl_c_over_a_response_sweep_that_covers_no_text_arms_the_quit() {
     assert!(!app.toasts.messages().iter().any(|m| m.contains("Copied")));
 }
 
+/// Task #297: vim's `V` on one empty response line covers no text, so
+/// ctrl+c has nothing to copy. Vim 9.1's ctrl+c stops Visual and quits
+/// nothing (`v_CTRL-C`; probe: `V` on an empty line, ctrl+c, back in
+/// Normal, the register untouched), and ctrl+c never quits while a Visual
+/// span is up (vim profile spec I-2): the press ends V and is spent. The
+/// next one is Normal's, which arms the quit. An arrows shift selection
+/// of the same row is a GUI one, which ctrl+c passes over to arm the quit.
+#[test]
+fn ctrl_c_over_vims_v_on_an_empty_response_line_ends_it_without_copying() {
+    use crate::config::KeyProfile;
+    let shifted = |code| KeyEvent::new(code, KeyModifiers::SHIFT);
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("out.txt");
+    let cmd = format!("cat > {}", out.to_string_lossy());
+    let mut app = App::new_for_test();
+    app.use_profile(KeyProfile::Vim);
+    app.set_clipboard_for_test(crate::clipboard::Clipboard::new_for_test(Some(cmd.clone()), 65536));
+    ready_response(&mut app, "abc\n\ndef");
+    app.focus = PaneId::Response;
+    app.handle_key(plain('j'));
+    app.handle_key(shifted(KeyCode::Char('V')));
+    assert!(app.session.response.line_selection());
+
+    app.handle_key(ctrl('c'));
+    assert!(!app.session.response.line_selection(), "the press ends V");
+    assert_eq!(app.mode_indicator(), Some("NORMAL"));
+    assert!(app.quit_armed.is_none(), "and arms no quit");
+    assert!(!out.exists(), "nothing copied");
+    assert!(!app.toasts.messages().iter().any(|m| m.contains("Copied")));
+    app.handle_key(ctrl('c'));
+    assert!(app.quit_armed.is_some(), "Normal's ctrl+c arms the quit");
+
+    let mut app = App::new_for_test();
+    app.use_profile(KeyProfile::Arrows);
+    app.set_clipboard_for_test(crate::clipboard::Clipboard::new_for_test(Some(cmd), 65536));
+    ready_response(&mut app, "abc\n\ndef");
+    app.focus = PaneId::Response;
+    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    app.handle_key(shifted(KeyCode::Down));
+    app.handle_key(shifted(KeyCode::Up));
+    assert!(app.session.response.line_selection(), "arrows: the empty row alone");
+    assert_eq!(app.session.response.selected_text(), None);
+    app.handle_key(ctrl('c'));
+    assert!(app.quit_armed.is_some(), "arrows: the press arms the quit");
+    assert!(app.session.response.line_selection(), "arrows: and leaves the selection");
+    assert!(!out.exists(), "nothing copied");
+}
+
 #[test]
 fn ctrl_c_copies_a_modal_prompt_selection_and_keeps_the_modal_open() {
     use crate::components::modal::{Modal, PromptKind};

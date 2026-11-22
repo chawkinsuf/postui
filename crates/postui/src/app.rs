@@ -12895,6 +12895,10 @@ impl App {
             if self.quit_refused() {
                 return router::Ran::routed(self.refuse_quit());
             }
+            // Vim's V over no text: the press ends it (#297, I-2).
+            if self.vim_ctrl_c_ends_visual() {
+                return router::Ran::routed(true);
+            }
             return router::Ran::routed(self.press_quit_combo(combo, armed));
         }
 
