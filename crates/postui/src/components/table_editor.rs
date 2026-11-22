@@ -79,7 +79,9 @@ impl TableSpec {
     pub const PROJECT: TableSpec = TableSpec { heads: 1, ..Self::ROWS };
     /// A request's jq checks, under the status and time-limit fields. The
     /// header, the add hint, the placeholder and the cell text say jq
-    /// (checks tabs spec section 8, H3, H4).
+    /// (checks tabs spec section 8, H3, H4); the placeholder ends with a
+    /// sample, short enough to show whole in the narrowest main column
+    /// (#339).
     pub const CHECKS: TableSpec = TableSpec {
         noun: "check",
         name_header: "JQ CHECK",
@@ -90,7 +92,7 @@ impl TableSpec {
         heads: 3,
         name_only: true,
         vars: false,
-        placeholder: Some("a jq filter that must give true"),
+        placeholder: Some("jq filter that returns true, e.g. .id != null"),
         cell_hint: Some("A jq filter on the body that must give true"),
     };
 

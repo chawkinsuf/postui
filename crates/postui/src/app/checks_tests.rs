@@ -583,13 +583,24 @@ fn the_tab_says_what_goes_in_each_input() {
         feed(&mut app, open(profile));
         retype(&mut app, "");
         assert_eq!(well_of(&mut app, 0).0, "any code below 400", "{profile:?}");
-        // A new check's input says it takes a jq filter.
+        // A new check's input says it takes a jq filter, with a sample of
+        // one (#339).
         app.update(Action::TableAddRow);
-        let say = TableSpec::CHECKS.placeholder.unwrap();
+        let say = "jq filter that returns true, e.g. .id != null";
         let buf = frame(&mut app);
         let ghost = app.hits.rect_of(&Hit::TableCell { row: 2, col: 0 }).unwrap();
         assert_eq!(text_in(&buf, ghost).trim(), say, "{profile:?}");
         assert_eq!(buf.cell((ghost.x, ghost.y)).unwrap().fg, muted, "{profile:?}");
+        // It shows whole in the narrowest main column too.
+        let mut narrow = ratatui::Terminal::new(ratatui::backend::TestBackend::new(
+            1 + crate::layout::SIDEBAR_MIN_COLS + crate::layout::MAIN_MIN_COLS,
+            48,
+        ))
+        .unwrap();
+        narrow.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
+        let buf = narrow.backend().buffer();
+        let ghost = app.hits.rect_of(&Hit::TableCell { row: 2, col: 0 }).unwrap();
+        assert_eq!(text_in(buf, ghost).trim(), say, "{profile:?}: at the main column's minimum");
         feed(&mut app, "<Esc>");
         // The other tabs' new rows say nothing.
         app.update(Action::EditorTabSelect(EditorTab::Headers.index()));
