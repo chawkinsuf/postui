@@ -7003,6 +7003,9 @@ impl App {
                             .find(|(_, s)| s.fields.contains(&name))
                             .map(|(n, _)| n.clone())
                         else {
+                            // Not reached: `resolved` is recomputed from this
+                            // model, and only a selector's fields come out
+                            // NeedsSelection. Kept to match `tip_edit_verb`.
                             return self.open_define_flow(&name);
                         };
                         return self.open_select_picker(name, selector);
