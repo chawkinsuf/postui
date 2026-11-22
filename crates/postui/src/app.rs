@@ -3150,7 +3150,7 @@ impl App {
     /// pre-seeded (clicking an *undefined* inline `{{token}}` opens the
     /// picker already narrowed to that name, its "new variable…" row being
     /// the create flow). Shared by `Action::OpenVarPicker`'s plain path and
-    /// `Action::OpenVarTokenPopup`'s undefined-name fallback.
+    /// `open_define_flow`.
     fn open_insert_var_picker(&mut self, completing: bool, seed: Option<&str>) -> bool {
         use crate::components::modal::Modal;
         use crate::components::var_picker::{VarPickerState, insert_entries};
@@ -3165,14 +3165,16 @@ impl App {
     }
 
     /// The create flow for a name defined nowhere, from
-    /// `Action::OpenVarTokenPopup`: the insert picker seeded with the
-    /// name, whose "new variable…" row declares it and puts its token in
-    /// the field. With no field to take a token (#332), every pick there
-    /// would end in "nowhere to insert", so the New variable prompt opens
-    /// instead, filled with the name, and only declares it: the token is
-    /// already in the text.
+    /// `Action::OpenVarTokenPopup`. On the caret's own tooltip
+    /// (`keyboard_tip_in`), in a field that takes a token: the insert
+    /// picker seeded with the name, whose pick takes the place of the
+    /// token the caret is in. Otherwise (#332) a pick would land away from
+    /// the token, or nowhere, so the New variable prompt opens, filled
+    /// with the name, and only declares it: the token is already in the
+    /// text.
     fn open_define_flow(&mut self, name: &str) -> bool {
-        if self.var_insert_target().is_some() {
+        let carets_tip = self.keyboard_tip_in(&self.hits).is_some_and(|tip| tip.name == name);
+        if carets_tip && self.var_insert_target().is_some() {
             return self.open_insert_var_picker(false, Some(name));
         }
         self.push_modal(Modal::Prompt {
@@ -3184,8 +3186,8 @@ impl App {
         true
     }
 
-    /// Where `Action::InsertVarText` puts a `{{token}}` outside a field the
-    /// vim engine runs: the open URL line, an open cell on the Params,
+    /// Where `Action::InsertVarText` puts a `{{token}}` when `vim_insert`
+    /// hasn't taken it: the open URL line, an open cell on the Params,
     /// Headers or Vars tab, or the body. `None` is "nowhere to insert".
     fn var_insert_target(&self) -> Option<VarInsertTarget> {
         if self.focus != PaneId::Editor {
