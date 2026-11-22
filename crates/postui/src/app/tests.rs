@@ -33064,12 +33064,14 @@ fn tooltip_press_keeps_the_jq_bar_focused() {
             "{profile:?}: the undefined name's edit pill opens the create prompt"
         );
         assert!(app.session.response.jq_focused(), "{profile:?}: under the prompt");
+        // The copy pill above left its toast; start the confirm from none.
+        app.toasts = Default::default();
         app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         assert!(app.modals.is_empty(), "{profile:?}: Enter closed the prompt");
         assert!(app.variables().vars.contains_key("nowhere"), "{profile:?}: declared");
         assert!(
-            !app.toasts.messages().contains(&"nowhere to insert — focus a text field first"),
-            "{profile:?}: {:?}",
+            app.toasts.messages().is_empty(),
+            "{profile:?}: no warning after the create: {:?}",
             app.toasts.messages()
         );
         assert_eq!(app.session.response.jq_text(), ".datza.total", "{profile:?}: bar unchanged");
