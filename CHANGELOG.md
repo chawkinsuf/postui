@@ -11,6 +11,8 @@ change the project file format.
 - An empty status check on the request's Checks tab now always reads
   `any code below 400`, without the `run and suite:` it began with while
   the request had no other check.
+- A new jq check's empty input on the request's Checks tab now reads
+  `jq filter that returns true, e.g. .id != null`, with a sample filter.
 
 ## [0.5.1] - 2026-11-21
 
