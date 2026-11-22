@@ -59,12 +59,8 @@ const DRAW_ORDER: [EditorTab; 5] =
 /// keyboard cursor alike (checks tabs spec section 8, H1, H2, H7).
 pub struct CheckField {
     pub label: &'static str,
-    /// What the empty well shows while another check is set.
+    /// What the empty well shows.
     pub placeholder: &'static str,
-    /// What it shows instead while no other check is set, where that
-    /// differs: the app judges a request only when it has a check (P1),
-    /// while `run` and `suite` apply the below-400 rule to every request.
-    pub alone: Option<&'static str>,
     pub hint: &'static str,
 }
 
@@ -75,22 +71,22 @@ pub struct CheckField {
 pub const CHECK_FIELDS: [CheckField; TableSpec::CHECKS.heads] = [
     CheckField {
         label: "status",
+        // One form whatever the other checks are. With no check at all a
+        // send in the app judges nothing (spec P1) and only `run` and
+        // `suite` apply this rule; the well no longer names them (#338,
+        // spec H1).
         placeholder: "any code below 400",
-        alone: Some("run and suite: any code below 400"),
-        // What empty means is the placeholder's to say: it depends on the
-        // other checks.
+        // What empty means is the placeholder's to say.
         hint: "Codes that pass, e.g. 200, 201-204, < 400",
     },
     CheckField {
         label: "first byte (ms)",
         placeholder: "no limit",
-        alone: None,
         hint: "Most ms until the response starts to arrive; empty: no limit",
     },
     CheckField {
         label: "last byte (ms)",
         placeholder: "no limit",
-        alone: None,
         hint: "Most ms until the response has fully arrived; empty: no limit",
     },
 ];
@@ -601,20 +597,6 @@ impl Editor {
                 .copied()
                 .flatten()
                 .map_or_else(String::new, |ms| ms.to_string()),
-        }
-    }
-
-    /// What the Checks tab's field `k` shows while empty: its
-    /// [`CheckField::alone`], when it has one, while the request has no
-    /// other check, else its [`CheckField::placeholder`] (section 8, H1).
-    /// The checks counted are the committed ones ([`Self::check_count`],
-    /// the tab's count): an input still open counts once it closes.
-    fn check_field_placeholder(&self, k: usize) -> &'static str {
-        let field = &CHECK_FIELDS[k];
-        let own = || usize::from(!self.check_field_text(k).is_empty());
-        match field.alone {
-            Some(alone) if self.check_count() == own() => alone,
-            _ => field.placeholder,
         }
     }
 
@@ -4641,7 +4623,7 @@ impl Editor {
             }
             let inner = well.width - WELL_PAD * 2;
             let live = open.filter(|e| e.at == EditAt::Head(k)).map(|e| &e.input);
-            let empty_says = self.check_field_placeholder(k);
+            let empty_says = CHECK_FIELDS[k].placeholder;
             let content: Line<'static> = match live {
                 Some(input) => input
                     .placeholder_line(empty_says, true, theme, inner)
