@@ -15729,19 +15729,21 @@ fn editing_a_token_of_a_selector_with_no_options_opens_the_picker_on_its_ghost_r
 }
 
 #[test]
-fn clicking_an_undefined_token_still_opens_the_insert_picker_seeded() {
+fn editing_an_undefined_token_opens_the_new_variable_prompt() {
     let (mut app, _dir) = token_popup_app();
-    // A click on the token puts the caret in it: the URL line is open, and
-    // the tip is the caret's.
+    // Even with the caret in the token, in a field that takes one (#332).
     focus_url_with_cursor_on(&mut app, "https://x/{{nope}}", "{{nope}}");
     rest_tips(&mut app);
     app.update(Action::OpenVarTokenPopup("nope".into()));
 
-    let Some(Modal::VarPicker(p)) = app.modals.top() else {
-        panic!("an undefined name keeps the insert/create picker")
-    };
-    assert!(matches!(p.mode, crate::components::var_picker::PickerMode::Insert));
-    assert_eq!(p.input(), "nope");
+    assert!(
+        matches!(
+            app.modals.top(),
+            Some(Modal::Prompt { kind: PromptKind::NewVariable, input, .. })
+                if input.text() == "nope"
+        ),
+        "an undefined name opens the New variable prompt, filled with it"
+    );
 }
 
 #[test]
@@ -32082,8 +32084,6 @@ fn tooltip_for_an_undefined_token_offers_edit_but_not_copy() {
     assert!(app.hits.rect_of(&Hit::TipEdit("nowhere".into())).is_some());
     assert!(app.hits.rect_of(&Hit::TipCopy("nowhere".into())).is_none());
     click_hit(&mut app, Hit::TipEdit("nowhere".into()));
-    // No field takes a token here (the URL line is closed), so the create
-    // flow is the New variable prompt (#332).
     assert!(
         matches!(
             app.modals.top(),
@@ -32121,10 +32121,9 @@ fn an_undefined_names_edit_pill_with_nowhere_to_insert_only_declares_it() {
 }
 
 /// A field takes a token, but the pointer's tip is on a token away from the
-/// caret: the pill only declares the name, since a pick from the insert
-/// picker would put a second `{{nowhere}}` at the caret (#332). Here the
-/// body holds the caret while the URL's token is hovered, and then the
-/// URL line is open with its caret after the token.
+/// caret: the pill only declares the name, and nothing goes in at the
+/// caret (#332). Here the body holds the caret while the URL's token is
+/// hovered, and then the URL line is open with its caret after the token.
 #[test]
 fn an_undefined_names_edit_pill_away_from_the_caret_only_declares_it() {
     use crate::config::KeyProfile;
@@ -32165,56 +32164,77 @@ fn an_undefined_names_edit_pill_away_from_the_caret_only_declares_it() {
     }
 }
 
-/// With the caret in the token, the pill on the caret's tip keeps the
-/// insert picker, seeded with the name: a pick takes the token's place, so
-/// its "new variable…" row declares the name and leaves the text as it
-/// was.
+/// On the caret's own tip the pill, its key and its palette row open the
+/// same prompt, wherever the caret sits in the token (its first `{`, its
+/// middle, its last `}`) and over a selection reaching into it. Confirming
+/// declares the name and leaves the URL with its one token (#332).
 #[test]
-fn an_undefined_names_edit_pill_on_the_carets_tip_opens_the_insert_picker() {
+fn an_undefined_names_edit_on_the_carets_tip_only_declares_it() {
     use crate::config::KeyProfile;
-    for profile in [KeyProfile::Arrows, KeyProfile::Vim] {
-        let (mut app, _dir, _out) = tooltip_app("nowhere");
+    const URL: &str = "ab{{nowhere}}/x";
+    let start = URL.find("{{").unwrap();
+    let last = URL.find("}}").unwrap() + 1;
+    let open = |profile: KeyProfile, anchor: Option<usize>, caret: usize| {
+        let (mut app, dir, out) = tooltip_app("nowhere");
         app.use_profile(profile);
-        focus_url_with_cursor_on(&mut app, "{{nowhere}}/x", "{{nowhere}}");
+        let mut input = LineInput::new(URL);
+        input.set_cursor(caret);
+        app.editor.url = input;
+        app.focus = PaneId::Editor;
+        app.editor.open_url_from_app();
+        if let Some(anchor) = anchor {
+            app.editor.url.set_cursor(anchor);
+            app.editor.url.begin_mouse_selection();
+            app.editor.url.set_cursor_extending(caret);
+        }
         rest_tips(&mut app);
-        click_hit(&mut app, Hit::TipEdit("nowhere".into()));
-        let Some(Modal::VarPicker(p)) = app.modals.top() else {
-            panic!("{profile:?}: the insert picker")
-        };
-        assert!(matches!(p.mode, crate::components::var_picker::PickerMode::Insert));
-        assert_eq!(p.input(), "nowhere", "{profile:?}");
-        // Its only row, "new variable…", then the prompt it opens.
+        assert!(
+            app.keyboard_tip_in(&app.hits).is_some_and(|tip| tip.name == "nowhere"),
+            "{profile:?}, caret {caret}: the caret's own tip is up"
+        );
+        (app, dir, out)
+    };
+    let check = |app: &mut App, what: &str| {
+        assert!(
+            matches!(
+                app.modals.top(),
+                Some(Modal::Prompt { kind: PromptKind::NewVariable, input, .. })
+                    if input.text() == "nowhere"
+            ),
+            "{what}: the New variable prompt, filled with the name"
+        );
         app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-        assert!(app.modals.is_empty(), "{profile:?}: the prompt confirmed");
-        assert!(app.variables().vars.contains_key("nowhere"), "{profile:?}: declared");
-        assert!(app.toasts.is_empty(), "{profile:?}: {:?}", app.toasts.messages());
-        assert_eq!(app.editor.url.text(), "{{nowhere}}/x", "{profile:?}: one token");
+        assert!(app.modals.is_empty(), "{what}: Enter confirmed the prompt");
+        assert!(app.variables().vars.contains_key("nowhere"), "{what}: declared");
+        assert!(app.toasts.is_empty(), "{what}: {:?}", app.toasts.messages());
+        assert_eq!(app.editor.url.text(), URL, "{what}: one token");
+    };
+    let mid = start + "{{nowhere}}".len() / 2;
+    for profile in [KeyProfile::Arrows, KeyProfile::Vim] {
+        for caret in [start, mid, last] {
+            let (mut app, _dir, _out) = open(profile, None, caret);
+            click_hit(&mut app, Hit::TipEdit("nowhere".into()));
+            check(&mut app, &format!("{profile:?}, the pill, caret {caret}"));
+        }
     }
-}
 
-/// The edit pill's key and its palette row act on the caret's tip, so they
-/// open the insert picker too.
-#[test]
-fn an_undefined_names_edit_key_and_palette_row_open_the_insert_picker() {
-    let picker_open =
-        |app: &App| matches!(app.modals.top(), Some(Modal::VarPicker(p)) if p.input() == "nowhere");
-    let (mut app, _dir, _out) = tooltip_app("nowhere");
-    focus_url_with_cursor_on(&mut app, "{{nowhere}}/x", "{{nowhere}}");
-    rest_tips(&mut app);
+    let (mut app, _dir, _out) = open(KeyProfile::Arrows, Some(0), mid);
+    assert!(app.editor.url.selection().is_some(), "a live selection");
+    click_hit(&mut app, Hit::TipEdit("nowhere".into()));
+    check(&mut app, "the pill over a selection");
+
+    let (mut app, _dir, _out) = open(KeyProfile::Arrows, None, start);
     app.handle_key(alt('o'));
-    assert!(picker_open(&app), "the key");
+    check(&mut app, "the key");
 
-    let (mut app, _dir, _out) = tooltip_app("nowhere");
-    focus_url_with_cursor_on(&mut app, "{{nowhere}}/x", "{{nowhere}}");
-    rest_tips(&mut app);
+    let (mut app, _dir, _out) = open(KeyProfile::Arrows, None, start);
     app.update(Action::OpenPalette);
     render_once(&mut app);
     for c in "edit the tooltip".chars() {
         app.handle_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
     }
     app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-    assert!(picker_open(&app), "the palette row");
+    check(&mut app, "the palette row");
 }
 
 /// One screen row at the 120×40 size `render_once` uses, cut to the
@@ -32728,8 +32748,8 @@ fn tooltip_press_keeps_the_jq_bar_focused() {
         assert!(app.session.response.jq_focused(), "{profile:?}: the reveal pill keeps the caret");
 
         // An undefined name's edit pill opens the New variable prompt over
-        // the bar, since the bar takes no `{{token}}` (#332). Confirming it
-        // declares the name and inserts nothing.
+        // the bar (#332). Confirming it declares the name and inserts
+        // nothing.
         hover_token(&mut app, "nowhere");
         click_hit(&mut app, Hit::TipEdit("nowhere".into()));
         assert!(
@@ -42290,12 +42310,8 @@ fn a_dialog_with_no_manage_row_has_no_manage_control() {
     assert!(app.hits.rect_of(&Hit::ModalManage).is_none());
 
     // The insert picker: no control, no footer chip.
-    let (mut app, _dir, _out) = tooltip_app("nowhere");
-    // The caret's tip, in a field: otherwise an undefined name opens the
-    // New variable prompt instead (#332).
-    focus_url_with_cursor_on(&mut app, "{{nowhere}}/x", "{{nowhere}}");
-    rest_tips(&mut app);
-    app.update(Action::OpenVarTokenPopup("nowhere".into()));
+    let (mut app, _dir, _out) = tooltip_app("x");
+    app.update(Action::OpenVarPicker { completing: false });
     assert!(matches!(app.modals.top(), Some(Modal::VarPicker(_))));
     render_once(&mut app);
     assert!(app.hits.rect_of(&Hit::ModalManage).is_none());

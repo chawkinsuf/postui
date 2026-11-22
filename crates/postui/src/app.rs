@@ -689,18 +689,6 @@ enum CreateOutcome {
     Opened,
 }
 
-/// The field `Action::InsertVarText` puts a `{{token}}` into
-/// (`App::var_insert_target`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum VarInsertTarget {
-    /// The open URL line.
-    Url,
-    /// The open cell on the Params, Headers or Vars tab.
-    Cell,
-    /// The body.
-    Body,
-}
-
 /// Picks the startup root and what to do about it, given the registry, an
 /// optional CLI-supplied root, and the platform's default project
 /// directory. Only touches the filesystem via `is_project`'s single-file
@@ -3146,37 +3134,23 @@ impl App {
             .collect()
     }
 
-    /// Opens the insert var picker, optionally with its fuzzy filter
-    /// pre-seeded (clicking an *undefined* inline `{{token}}` opens the
-    /// picker already narrowed to that name, its "new variable…" row being
-    /// the create flow). Shared by `Action::OpenVarPicker`'s plain path and
-    /// `open_define_flow`.
-    fn open_insert_var_picker(&mut self, completing: bool, seed: Option<&str>) -> bool {
+    /// Opens the insert var picker (`Action::OpenVarPicker`'s plain path).
+    fn open_insert_var_picker(&mut self, completing: bool) -> bool {
         use crate::components::modal::Modal;
         use crate::components::var_picker::{VarPickerState, insert_entries};
         let resolved = self.prepare_context().vars;
         let options = insert_entries(self.variables(), &resolved, &self.editor.variables);
-        let mut state = VarPickerState::new(options, completing);
-        if let Some(seed) = seed {
-            state.seed_filter(seed);
-        }
-        self.push_modal(Modal::VarPicker(state));
+        self.push_modal(Modal::VarPicker(VarPickerState::new(options, completing)));
         true
     }
 
     /// The create flow for a name defined nowhere, from
-    /// `Action::OpenVarTokenPopup`. On the caret's own tooltip
-    /// (`keyboard_tip_in`), in a field that takes a token: the insert
-    /// picker seeded with the name, whose pick takes the place of the
-    /// token the caret is in. Otherwise (#332) a pick would land away from
-    /// the token, or nowhere, so the New variable prompt opens, filled
-    /// with the name, and only declares it: the token is already in the
-    /// text.
+    /// `Action::OpenVarTokenPopup` (the tip's "Define this variable"): the
+    /// New variable prompt, filled with the name. It only declares the
+    /// variable, since the token is already in the text (#332). It opens
+    /// the same wherever the caret is, so it never has to guess where a
+    /// pick from the insert picker would land.
     fn open_define_flow(&mut self, name: &str) -> bool {
-        let carets_tip = self.keyboard_tip_in(&self.hits).is_some_and(|tip| tip.name == name);
-        if carets_tip && self.var_insert_target().is_some() {
-            return self.open_insert_var_picker(false, Some(name));
-        }
         self.push_modal(Modal::Prompt {
             title: "New variable".into(),
             input: LineInput::new(name),
@@ -3184,30 +3158,6 @@ impl App {
             revealed: false,
         });
         true
-    }
-
-    /// Where `Action::InsertVarText` puts a `{{token}}` when `vim_insert`
-    /// hasn't taken it: the open URL line, an open cell on the Params,
-    /// Headers or Vars tab, or the body. `None` is "nowhere to insert".
-    fn var_insert_target(&self) -> Option<VarInsertTarget> {
-        if self.focus != PaneId::Editor {
-            return None;
-        }
-        if self.editor.url_open() {
-            return Some(VarInsertTarget::Url);
-        }
-        if self.editor.sub_focus != SubFocus::Content {
-            return None;
-        }
-        match self.editor.active_tab {
-            EditorTab::Params | EditorTab::Headers | EditorTab::Vars
-                if self.editor.table.editing.is_some() =>
-            {
-                Some(VarInsertTarget::Cell)
-            }
-            EditorTab::Body => Some(VarInsertTarget::Body),
-            _ => None,
-        }
     }
 
     /// Bookkeeping for the tooltip's two dwells: how long (wall-clock) the
@@ -7021,7 +6971,7 @@ impl App {
                 {
                     return self.open_select_picker(name, selector);
                 }
-                self.open_insert_var_picker(completing, None)
+                self.open_insert_var_picker(completing)
             }
             // A key: the keyboard's tooltip (`lookup_key` binds the key
             // only while it shows that pill).
@@ -7220,23 +7170,27 @@ impl App {
                 if self.vim_insert(&text, whole) {
                     return true;
                 }
-                match self.var_insert_target() {
-                    Some(VarInsertTarget::Url) => self.editor.url.put_var(&text, whole),
-                    Some(VarInsertTarget::Cell) => {
-                        if let Some(edit) = self.editor.table.editing.as_mut() {
-                            edit.input.put_var(&text, whole);
-                        }
-                    }
-                    Some(VarInsertTarget::Body) => {
-                        self.editor.body_put_var(&text, whole);
-                        self.turn_on_body_vars();
-                    }
-                    None => {
-                        self.toasts.push(
-                            "nowhere to insert — focus a text field first",
-                            ToastKind::Warning,
-                        );
-                    }
+                if self.focus == PaneId::Editor && self.editor.url_open() {
+                    self.editor.url.put_var(&text, whole);
+                } else if self.focus == PaneId::Editor
+                    && matches!(
+                        self.editor.active_tab,
+                        EditorTab::Params | EditorTab::Headers | EditorTab::Vars
+                    )
+                    && self.editor.sub_focus == SubFocus::Content
+                    && self.editor.table.editing.is_some()
+                {
+                    let edit = self.editor.table.editing.as_mut().unwrap();
+                    edit.input.put_var(&text, whole);
+                } else if self.focus == PaneId::Editor
+                    && self.editor.active_tab == EditorTab::Body
+                    && self.editor.sub_focus == SubFocus::Content
+                {
+                    self.editor.body_put_var(&text, whole);
+                    self.turn_on_body_vars();
+                } else {
+                    self.toasts
+                        .push("nowhere to insert — focus a text field first", ToastKind::Warning);
                 }
                 true
             }

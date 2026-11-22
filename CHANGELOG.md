@@ -15,11 +15,10 @@ change the project file format.
 ### Fixed
 
 - The edit button on the tooltip of a variable that isn't defined now asks
-  for the new variable's name and creates it, unless the text cursor is in
-  that variable. It used to open the insert list, where every choice,
-  creating the variable included, ended in a "nowhere to insert" warning
-  with no text field open, or added the variable a second time at the text
-  cursor.
+  for the new variable's name and creates it. It used to open the insert
+  list, where every choice, creating the variable included, ended in a
+  "nowhere to insert" warning with no text field open, or could add the
+  variable a second time at the text cursor.
 
 ## [0.5.1] - 2026-11-21
 
