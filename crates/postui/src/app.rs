@@ -11277,10 +11277,10 @@ impl App {
         // *that* tree; piped through the bar's text it would name something
         // else. So every verb here replaces the bar's text, typed text whose
         // run is still in flight included.
-        let bar = response.jq_tree_code().unwrap_or("");
+        let base = response.jq_tree_code().unwrap_or("");
         let path = tree.jq_path_of(full);
         let multi = response.jq_output_count() > 1;
-        let apply = |expr: Option<&str>| Action::JqApply(compose(bar, &path, expr));
+        let apply = |expr: Option<&str>| Action::JqApply(compose(base, &path, expr));
         let gated = |label: &str, action: Action| {
             if multi {
                 MenuItem::disabled(format!("{label}  (collect into array first)"))
@@ -11300,14 +11300,14 @@ impl App {
                     items.push(gated(
                         "Pluck field\u{2026}",
                         Action::JqPluckPrompt {
-                            base: bar.to_string(),
+                            base: base.to_string(),
                             path: path.clone(),
                             keys: keys.clone(),
                         },
                     ));
                     items.push(gated(
                         "Where field\u{2026}",
-                        Action::JqWherePrompt { base: bar.to_string(), path: path.clone(), keys },
+                        Action::JqWherePrompt { base: base.to_string(), path: path.clone(), keys },
                     ));
                 }
             }
@@ -11324,7 +11324,7 @@ impl App {
                     items.push(gated(
                         &format!("Only items where {key_label} == {shown}"),
                         Action::JqApply(compose(
-                            bar,
+                            base,
                             &array_path,
                             Some(&format!("map(select({rel_path} == {value}))")),
                         )),
@@ -11335,7 +11335,7 @@ impl App {
         if multi {
             items.push(MenuItem::new(
                 "Collect into array",
-                Action::JqApply(postui_core::jq::collect_into_array(bar)),
+                Action::JqApply(postui_core::jq::collect_into_array(base)),
             ));
         }
         let program = crate::ai::program_name(&self.ui_settings.ai_cmd);
