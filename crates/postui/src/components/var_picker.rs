@@ -179,8 +179,7 @@ impl VarPickerState {
         }
     }
 
-    /// The current filter text (test-visible: the click-a-token flow seeds
-    /// it, spec §7).
+    /// The current filter text.
     pub fn input(&self) -> &str {
         self.input.text()
     }
@@ -207,14 +206,6 @@ impl VarPickerState {
         self.input.paste(text);
         self.refilter();
         true
-    }
-
-    /// Pre-seeds the fuzzy filter (and re-filters), so the picker opens
-    /// already narrowed — clicking an inline `{{token}}` seeds it with that
-    /// token's name (spec §7).
-    pub fn seed_filter(&mut self, text: &str) {
-        self.input.set_text(text);
-        self.refilter();
     }
 
     /// Opens `SelectOption` mode: `entries` are `selector`'s entries in the
@@ -917,21 +908,6 @@ mod tests {
         let mut p = VarPickerState::new(vec![var_entry("a", None, None)], true);
         let res = p.handle_key(key(KeyCode::Esc)).unwrap();
         assert!(res.close && res.actions.is_empty());
-    }
-
-    #[test]
-    fn seed_filter_then_typing_and_undo_walk_the_filter_back() {
-        let mut p = VarPickerState::new(
-            vec![var_entry("base", Some("api root"), None), var_entry("tok", None, Some("secret"))],
-            false,
-        );
-        p.seed_filter("base");
-        p.handle_key(key(KeyCode::Char('_')));
-        assert_eq!(p.input(), "base_");
-        p.undo_filter(false);
-        assert_eq!(p.input(), "base");
-        p.undo_filter(false);
-        assert_eq!(p.input(), "", "the seed itself was one step");
     }
 
     #[test]

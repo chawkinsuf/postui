@@ -34,6 +34,11 @@ change the project file format.
   out. A selection that spans a line break still copies it. In the
   Vim profile, ctrl+c over `V` on one empty line ends the selection and
   copies nothing, as Vim's ctrl+c ends Visual mode.
+- The edit button on the tooltip of a variable that isn't defined now asks
+  for the new variable's name and creates it. It used to open the insert
+  list, where every choice, creating the variable included, ended in a
+  "nowhere to insert" warning with no text field open, or could add the
+  variable a second time at the text cursor.
 
 ## [0.5.1] - 2026-11-21
 

@@ -62,7 +62,9 @@ pub enum PromptKind {
         from: String,
     },
     /// `n` / the `+ Variable` button: a bare variable name — the detail
-    /// pane's form sets its default/description afterward.
+    /// pane's form sets its default/description afterward. Also the
+    /// tooltip's edit pill on a name defined nowhere
+    /// (`App::open_define_flow`).
     NewVariable,
     /// The Insert-mode picker's "new variable…" row (Task 15, spec §6): the
     /// text is the new variable's name, pre-filled with what was typed in

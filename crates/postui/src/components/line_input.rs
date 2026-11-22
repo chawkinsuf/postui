@@ -304,9 +304,9 @@ impl LineInput {
     }
 
     /// Replaces the whole text (caret at the end) as one undoable step.
-    /// For owners that reseed a live field — a picker's `seed_filter`, a
-    /// choice cycle — rather than constructing a fresh `LineInput`, which
-    /// would drop the session's history.
+    /// For owners that reseed a live field, such as a choice cycle, rather
+    /// than constructing a fresh `LineInput`, which would drop the
+    /// session's history.
     pub fn set_text(&mut self, text: &str) {
         self.record(EditKind::Whole);
         self.text = text.to_string();

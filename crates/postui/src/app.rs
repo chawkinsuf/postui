@@ -3134,21 +3134,31 @@ impl App {
             .collect()
     }
 
-    /// Opens the insert var picker, optionally with its fuzzy filter
-    /// pre-seeded (clicking an *undefined* inline `{{token}}` opens the
-    /// picker already narrowed to that name, its "new variable…" row being
-    /// the create flow). Shared by `Action::OpenVarPicker`'s plain path and
-    /// `Action::OpenVarTokenPopup`'s undefined-name fallback.
-    fn open_insert_var_picker(&mut self, completing: bool, seed: Option<&str>) -> bool {
+    /// Opens the insert var picker (`Action::OpenVarPicker`'s plain path).
+    fn open_insert_var_picker(&mut self, completing: bool) -> bool {
         use crate::components::modal::Modal;
         use crate::components::var_picker::{VarPickerState, insert_entries};
         let resolved = self.prepare_context().vars;
         let options = insert_entries(self.variables(), &resolved, &self.editor.variables);
-        let mut state = VarPickerState::new(options, completing);
-        if let Some(seed) = seed {
-            state.seed_filter(seed);
-        }
-        self.push_modal(Modal::VarPicker(state));
+        self.push_modal(Modal::VarPicker(VarPickerState::new(options, completing)));
+        true
+    }
+
+    /// The create flow for a name defined nowhere, from
+    /// `Action::OpenVarTokenPopup` (the tip's "Define this variable"): the
+    /// New variable prompt, filled with the name. It only declares the
+    /// variable, since the token is already in the text (#332). It opens
+    /// the same wherever the caret is, so it never has to guess where a
+    /// pick from the insert picker would land. A name that can't be
+    /// declared, such as a selector's own name or a reserved table name,
+    /// opens it too, and confirming it is refused with an error toast.
+    fn open_define_flow(&mut self, name: &str) -> bool {
+        self.push_modal(Modal::Prompt {
+            title: "New variable".into(),
+            input: LineInput::new(name),
+            kind: PromptKind::NewVariable,
+            revealed: false,
+        });
         true
     }
 
@@ -6955,7 +6965,7 @@ impl App {
                 {
                     return self.open_select_picker(name, selector);
                 }
-                self.open_insert_var_picker(completing, None)
+                self.open_insert_var_picker(completing)
             }
             // A key: the keyboard's tooltip (`lookup_key` binds the key
             // only while it shows that pill).
@@ -6987,7 +6997,10 @@ impl App {
                             .find(|(_, s)| s.fields.contains(&name))
                             .map(|(n, _)| n.clone())
                         else {
-                            return self.open_insert_var_picker(false, Some(&name));
+                            // Not reached: `resolved` is recomputed from this
+                            // model, and only a selector's fields come out
+                            // NeedsSelection. Kept to match `tip_edit_verb`.
+                            return self.open_define_flow(&name);
                         };
                         return self.open_select_picker(name, selector);
                     }
@@ -7015,14 +7028,14 @@ impl App {
                     None => {}
                 }
                 // Undeclared: a request-scoped or stray env value still has
-                // a value to edit; a name defined nowhere gets the insert
-                // picker, whose "new variable…" row is the create flow.
+                // a value to edit; a name defined nowhere gets the create
+                // flow.
                 let has_value = self.editor.variables.contains_key(&name)
                     || self.resolved().values.contains_key(&name);
                 if has_value {
                     self.open_edit_value_popup(&name)
                 } else {
-                    self.open_insert_var_picker(false, Some(&name))
+                    self.open_define_flow(&name)
                 }
             }
             Action::ConfirmEditVarValue { name, value, destination } => {

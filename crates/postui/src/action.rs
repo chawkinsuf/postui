@@ -900,9 +900,8 @@ pub enum Action {
     /// field opens the `SelectOption` picker (pick an option, every linked
     /// field updates), a secret opens the masked secret prompt, a simple /
     /// request-scoped name opens the value-edit popup (value +
-    /// write-destination scope), and an undefined name falls back to the
-    /// insert picker seeded with the name (its "new variable…" row is the
-    /// create flow).
+    /// write-destination scope), and an undefined name opens the New
+    /// variable prompt filled with it (`App::open_define_flow`).
     OpenVarTokenPopup(String),
     /// A key for one of the variable tooltip's pills: does what a click on
     /// it does, for the caret's tooltip while it is the one shown
