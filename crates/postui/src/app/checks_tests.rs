@@ -591,7 +591,7 @@ fn the_tab_says_what_goes_in_each_input() {
         let ghost = app.hits.rect_of(&Hit::TableCell { row: 2, col: 0 }).unwrap();
         assert_eq!(text_in(&buf, ghost).trim(), say, "{profile:?}");
         assert_eq!(buf.cell((ghost.x, ghost.y)).unwrap().fg, muted, "{profile:?}");
-        // It shows whole in the narrowest main column too.
+        // It shows whole when the main column is at its minimum width.
         let mut narrow = ratatui::Terminal::new(ratatui::backend::TestBackend::new(
             1 + crate::layout::SIDEBAR_MIN_COLS + crate::layout::MAIN_MIN_COLS,
             48,
@@ -599,8 +599,12 @@ fn the_tab_says_what_goes_in_each_input() {
         .unwrap();
         narrow.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
         let buf = narrow.backend().buffer();
+        let main = crate::layout::compute_layout(buf.area, 0.0, 0.0, 0.5, app.sidebar_width).main;
+        assert_eq!(main.width, crate::layout::MAIN_MIN_COLS, "{profile:?}: the main column");
         let ghost = app.hits.rect_of(&Hit::TableCell { row: 2, col: 0 }).unwrap();
         assert_eq!(text_in(buf, ghost).trim(), say, "{profile:?}: at the main column's minimum");
+        // Back to the usual size, so what follows reads its frame.
+        frame(&mut app);
         feed(&mut app, "<Esc>");
         // The other tabs' new rows say nothing.
         app.update(Action::EditorTabSelect(EditorTab::Headers.index()));
