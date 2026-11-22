@@ -80,8 +80,9 @@ impl TipText {
 
     /// The (row, char) cell under a screen position, pulled onto the rows
     /// from anywhere (the panel's padding, or past it in a sweep). Past
-    /// the end of a row with text, its last grapheme, and `true`. `None`
-    /// with no rows.
+    /// the end of a row with text, its last grapheme, and `true`; a row
+    /// of only zero-width chars draws no char to press on, so anywhere on
+    /// it is past its end. `None` with no rows.
     fn cell_at(&self, x: u16, y: u16) -> Option<(Pos, bool)> {
         let last = self.lines.len().checked_sub(1)?;
         let row = usize::from(y.saturating_sub(self.origin.1)).min(last);

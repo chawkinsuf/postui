@@ -2626,8 +2626,9 @@ impl ReadyView {
     }
 
     /// [`Self::cell_at`], and whether the position was past the end of a
-    /// row with text, the cell then that row's last grapheme (a row
-    /// scrolled sideways past all its text included).
+    /// row with text, the cell then that row's last grapheme. A row
+    /// scrolled sideways past all its text, or one of only zero-width
+    /// chars, draws no char to press on, so anywhere on it is past its end.
     fn cell_hit(&self, x: u16, y: u16, clamp: bool) -> Option<((usize, usize), bool)> {
         use ratatui::layout::Position;
         let area = self.last_area?;
