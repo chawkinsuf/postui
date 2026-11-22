@@ -3152,6 +3152,8 @@ impl App {
     /// pick from the insert picker would land. A name that can't be
     /// declared, such as a selector's own name or a reserved table name,
     /// opens it too, and confirming it is refused with an error toast.
+    /// The name in the prompt stays editable, and confirming declares the
+    /// name the prompt holds then.
     fn open_define_flow(&mut self, name: &str) -> bool {
         self.push_modal(Modal::Prompt {
             title: "New variable".into(),
