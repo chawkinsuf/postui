@@ -2693,8 +2693,11 @@ impl ReadyView {
     }
 
     /// The selected text, lines joined with `\n`, each line's part as it
-    /// paints. `None` without a selection. A CRLF body's lines hold no
-    /// `\r`, so its copy is `\n`-joined too, as a vim yank is ([`RawBody`]).
+    /// paints. `None` without a selection, or when it covers no text (`V`
+    /// on one empty row). Only the text is `None`: the selection stays, as
+    /// `V` on one empty row must. A CRLF body's lines
+    /// hold no `\r`, so its copy is `\n`-joined too, as a vim yank is
+    /// ([`RawBody`]).
     fn selected_text(&self) -> Option<String> {
         let rows = self.sel_rows()?;
         let first = *rows.start();
@@ -2708,7 +2711,7 @@ impl ReadyView {
                 out.extend(text.chars().skip(from).take(to - from));
             }
         }
-        Some(out)
+        (!out.is_empty()).then_some(out)
     }
 
     fn clear_sel(&mut self) {
@@ -4478,6 +4481,11 @@ impl Response {
             // The row's last grapheme, as `cell_at` clamps a click past it.
             |row| v.display_line_text(row).map_or(0, |t| last_grapheme(&t)),
         );
+        // A sweep that ends on its anchor in an empty row (pressed there,
+        // dragged onto the next row's first cell) covers no text, so it
+        // selects nothing, as a drag back onto its anchor does (#297).
+        let sel = sel
+            .filter(|(a, h)| a != h || v.display_line_text(a.row).is_some_and(|t| !t.is_empty()));
         view.sel = sel.map(|(a, h)| ((a.row, a.col), (h.row, h.col)));
         true
     }
@@ -6765,6 +6773,45 @@ mod tests {
         assert!(r.begin_selection_at(area.x, area.y + 2));
         assert!(r.drag_selection_to(area.x + 8, area.y + 1));
         assert_eq!(r.selected_text().as_deref(), Some("\nd"), "onto an empty row");
+    }
+
+    /// Task #297: a sweep from an empty row onto the next row's first cell
+    /// ends at the empty row's end, so it covers no text and selects
+    /// nothing, as a drag back onto its anchor does. Esc then clears the
+    /// arrows search, as with nothing selected.
+    #[test]
+    fn a_sweep_from_an_empty_row_onto_the_next_rows_first_cell_selects_nothing() {
+        let mut r = ready("abc\n\ndef");
+        search_for(&mut r, SearchSyntax::Literal, "abc");
+        let (area, _) = render_buf(&mut r);
+        assert!(r.begin_selection_at(area.x + 5, area.y + 1));
+        assert!(r.drag_selection_to(area.x, area.y + 2));
+        assert_eq!(r.view().unwrap().sel, None);
+        assert_eq!(r.selected_text(), None);
+        assert!(r.drag_selection_to(area.x + 1, area.y + 2));
+        assert_eq!(r.selected_text().as_deref(), Some("\nde"), "one cell further");
+        assert!(r.drag_selection_to(area.x, area.y + 2));
+        assert_eq!(r.view().unwrap().sel, None, "back onto the first cell");
+        assert!(r.view().unwrap().search.is_some());
+        r.handle_key(key(KeyCode::Esc));
+        assert!(r.view().unwrap().search.is_none(), "the first Esc clears the search");
+    }
+
+    /// Task #297: `V` on one empty row covers no text either, so ctrl+c
+    /// has nothing to copy, as with any selection's copy, which takes the
+    /// lines' chars and no trailing break. Vim's `y` still yanks the line.
+    /// What ctrl+c does then is the app's (`vim_ctrl_c_ends_visual`): it
+    /// ends V, as Vim's ctrl+c stops Visual.
+    #[test]
+    fn v_on_one_empty_row_has_no_text_to_copy_but_yanks_the_line() {
+        use crate::action::LinesOp;
+        let mut r = ready("abc\n\ndef");
+        render_buf(&mut r);
+        r.view.as_mut().unwrap().cursor = 1;
+        r.lines(LinesOp::Start);
+        assert!(r.line_selection());
+        assert_eq!(r.selected_text(), None);
+        assert_eq!(r.lines(LinesOp::Yank { count: None }), Some(vec![String::new()]));
     }
 
     /// Task #299: a downward drag from a row's last char onto the next

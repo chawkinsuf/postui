@@ -12877,8 +12877,9 @@ impl App {
         let modified = ev.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
 
         // 1. A modified quit combo pre-empts everything — except that when
-        // a text selection is live anywhere, ctrl+c means "copy" (the GUI
-        // meaning) and quit keeps working the moment nothing is selected.
+        // `active_selection_text` answers text, ctrl+c means "copy" (the
+        // GUI meaning). Otherwise it goes on to the quit, a selection over
+        // no text included, but vim's V over no text ends instead (below).
         // It quits on a second press of the same combo, right after the
         // first and while its toast shows (task #85): the first changes
         // nothing, so a stray ctrl+c costs no field or drag. The toast is
@@ -12896,6 +12897,11 @@ impl App {
             self.vim_drop_pending();
             if self.quit_refused() {
                 return router::Ran::routed(self.refuse_quit());
+            }
+            // Vim's V over no text: the press ends it (#297, I-2). Any
+            // modified quit combo does, as any one copies a selection above.
+            if self.vim_ctrl_c_ends_visual() {
+                return router::Ran::routed(true);
             }
             return router::Ran::routed(self.press_quit_combo(combo, armed));
         }
