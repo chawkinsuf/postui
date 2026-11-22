@@ -2681,8 +2681,10 @@ impl ReadyView {
 
     /// The selected text, lines joined with `\n`, each line's part as it
     /// paints. `None` without a selection, or when it covers no text (for
-    /// example, a selection of one empty row). A CRLF body's lines hold no
-    /// `\r`, so its copy is `\n`-joined too, as a vim yank is ([`RawBody`]).
+    /// example, a selection of one empty row). Only the text is `None`: the
+    /// selection stays, as `V` on one empty row must. A CRLF body's lines
+    /// hold no `\r`, so its copy is `\n`-joined too, as a vim yank is
+    /// ([`RawBody`]).
     fn selected_text(&self) -> Option<String> {
         let rows = self.sel_rows()?;
         let first = *rows.start();
