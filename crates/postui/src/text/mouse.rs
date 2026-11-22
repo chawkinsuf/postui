@@ -129,16 +129,21 @@ pub(crate) fn grow_by_words<B: Lines + ?Sized>(buf: &B, span: Span, at: Pos) -> 
 
 /// A sweep over read-only text (the response view, the variable tooltip):
 /// the selection, inclusive `(anchor, head)` chars, of a press on `anchor`
-/// dragged onto char `head`, the pointer at line column `col`. `first` is
-/// the line column the view's left edge shows (its sideways scroll, 0
-/// unscrolled). `head_cell(c)` is whether `head`'s row paints a grapheme
-/// at line column `c`; `last(row)` is the char of `row`'s last grapheme.
+/// dragged onto char `head`, the pointer at line column `col`. `past_end`
+/// is whether the press was past the end of the anchor's row, `anchor`
+/// being that row's last char. `first` is the line column the view's left
+/// edge shows (its sideways scroll, 0 unscrolled). `head_cell(c)` is
+/// whether `head`'s row paints a grapheme at line column `c`; `last(row)`
+/// is the char of `row`'s last grapheme.
 ///
 /// At the ragged edges the pointer reads as a boundary. A downward sweep
 /// ends at the end of the row above instead of taking the head's row when
 /// the pointer is on column 0, or when that row shows nothing at the left
 /// edge (an empty row, one of only zero-width chars, or one scrolled out
-/// of view). Past the end of a
+/// of view); when that end is the anchor's row and the press was past it,
+/// nothing is selected, as the body editor does (#330). Any other sweep
+/// from a press past the end takes the anchor's char, as the body editor
+/// does, since it clamps its anchor onto that char too. Past the end of a
 /// row that shows, the head is its last char and the sweep takes it, a
 /// one-glyph row's too (#299). An upward sweep whose pointer is past the
 /// end of a row with text, shown or scrolled out of view, starts at the
@@ -149,6 +154,7 @@ pub(crate) fn grow_by_words<B: Lines + ?Sized>(buf: &B, span: Span, at: Pos) -> 
 /// anchor, nothing is selected.
 pub(crate) fn sweep(
     anchor: Pos,
+    past_end: bool,
     head: Pos,
     col: usize,
     first: usize,
@@ -157,8 +163,12 @@ pub(crate) fn sweep(
 ) -> Option<(Pos, Pos)> {
     if head.row > anchor.row && (col == 0 || !head_cell(first)) {
         // Pressed on that row's last char, the end is the anchor and the
-        // char stays selected, as the body editor's `body_drag_to` does.
+        // char stays selected; pressed past it, only the line break is
+        // swept. Both as the body editor's `body_drag_to` does.
         let row = head.row - 1;
+        if row == anchor.row && past_end {
+            return None;
+        }
         return Some((anchor, Pos::new(row, last(row))));
     }
     if head.row < anchor.row && head_cell(0) && !head_cell(col) {

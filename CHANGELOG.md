@@ -6,8 +6,20 @@ change the project file format.
 
 ## [Unreleased]
 
+### Changed
+
+- An empty status check on the request's Checks tab now always reads
+  `any code below 400`, without the `run and suite:` it began with while
+  the request had no other check.
+- A new jq check's empty input on the request's Checks tab now reads
+  `jq filter that returns true, e.g. .id != null`, with a sample filter.
+
 ### Fixed
 
+- In the response pane and the variable tooltip, a mouse selection pressed
+  past the end of a line and dragged down onto the start of the next line
+  selects nothing, as the body editor does. It used to select the line's
+  last character.
 - The response tree's Pluck field, Where field and Collect into array now
   build on the filter whose output is on screen, as the tree's other menu
   items do. While the jq bar held a filter that showed nothing new (one
