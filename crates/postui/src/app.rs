@@ -11278,8 +11278,10 @@ impl App {
         };
         let line = tree.line(full);
         // Compose onto the filter whose output is on screen, not the bar
-        // text: while a null-yielding or broken filter leaves another tree
-        // up, the clicked path belongs to *that* tree.
+        // text: while a null-yielding or broken filter, or a run that hasn't
+        // landed yet, leaves another tree up, the clicked path belongs to
+        // *that* tree. Every verb here then replaces the bar's text, the
+        // text that tree isn't showing included.
         let bar = response.jq_tree_code().unwrap_or("");
         let path = tree.jq_path_of(full);
         let multi = response.jq_output_count() > 1;

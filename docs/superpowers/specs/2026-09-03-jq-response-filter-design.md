@@ -521,7 +521,9 @@ because they're easy to get wrong reading the code cold:
   Collect into array follow this too; before, they read the bar text. The
   menu puts the filter it was built on in their actions, so a pick in
   the chooser composes onto that filter even if the tree changed while
-  the menu or chooser was open.
+  the menu or chooser was open. Text typed into the bar whose run hasn't
+  landed (a large body's run in flight) is not the tree on screen either,
+  so these verbs replace it, as the others already did.
 - Enter does not "commit" anything separately; the filter is already live
   on every keystroke. The 󰈲 button paints pressed (inverted) while a
   filter is on.
