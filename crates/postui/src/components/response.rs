@@ -900,8 +900,10 @@ pub struct ReadyView {
     /// mouse selection maps through. `None` before the first frame.
     pub last_area: Option<Rect>,
     /// The fixed (visible line, char col) cell a selection sweep grows
-    /// from; planted on `Down`, consumed by drags and shift+Up/Down.
-    sel_anchor: Option<(usize, usize)>,
+    /// from; planted on `Down`, consumed by drags and shift+Up/Down. With
+    /// it, whether the press was past the end of its row
+    /// ([`ReadyView::cell_hit`]).
+    sel_anchor: Option<((usize, usize), bool)>,
     /// A live selection: its anchor and head cells (either order, both
     /// inclusive), in (visible line, char col) coordinates of the current
     /// view mode.
@@ -2620,6 +2622,14 @@ impl ReadyView {
     /// cell (drag sweeps keep selecting at the edges); without it such
     /// positions return `None` (a click must land inside).
     fn cell_at(&self, x: u16, y: u16, clamp: bool) -> Option<(usize, usize)> {
+        self.cell_hit(x, y, clamp).map(|(cell, _)| cell)
+    }
+
+    /// [`Self::cell_at`], and whether the position was past the end of a
+    /// row with text, the cell then that row's last grapheme. A row
+    /// scrolled sideways past all its text, or one of only zero-width
+    /// chars, draws no char to press on, so anywhere on it is past its end.
+    fn cell_hit(&self, x: u16, y: u16, clamp: bool) -> Option<((usize, usize), bool)> {
         use ratatui::layout::Position;
         let area = self.last_area?;
         if area.width == 0 || area.height == 0 || self.visible_len() == 0 {
@@ -2634,8 +2644,11 @@ impl ReadyView {
         let disp_col = self.h_scroll + usize::from(xx - area.x);
         let text = self.display_line_text(line).unwrap_or_default();
         // Past the row's end, its last grapheme.
-        let col = self.grapheme_at(line, &text, disp_col).unwrap_or_else(|| last_grapheme(&text));
-        Some((line, col))
+        let (col, past_end) = match self.grapheme_at(line, &text, disp_col) {
+            Some(col) => (col, false),
+            None => (last_grapheme(&text), !text.is_empty()),
+        };
+        Some(((line, col), past_end))
     }
 
     /// [`grapheme_at_col`] on visible line `line` (`text` is its display
@@ -2680,8 +2693,11 @@ impl ReadyView {
     }
 
     /// The selected text, lines joined with `\n`, each line's part as it
-    /// paints. `None` without a selection. A CRLF body's lines hold no
-    /// `\r`, so its copy is `\n`-joined too, as a vim yank is ([`RawBody`]).
+    /// paints. `None` without a selection, or when it covers no text (`V`
+    /// on one empty row). Only the text is `None`: the selection stays, as
+    /// `V` on one empty row must. A CRLF body's lines
+    /// hold no `\r`, so its copy is `\n`-joined too, as a vim yank is
+    /// ([`RawBody`]).
     fn selected_text(&self) -> Option<String> {
         let rows = self.sel_rows()?;
         let first = *rows.start();
@@ -2695,7 +2711,7 @@ impl ReadyView {
                 out.extend(text.chars().skip(from).take(to - from));
             }
         }
-        Some(out)
+        (!out.is_empty()).then_some(out)
     }
 
     fn clear_sel(&mut self) {
@@ -2715,7 +2731,7 @@ impl ReadyView {
     fn select_lines_from(&mut self, anchor: usize) {
         self.line_anchor = Some(anchor);
         let row = self.line_to_row(anchor);
-        self.sel_anchor = Some((row, 0));
+        self.sel_anchor = Some(((row, 0), false));
         let cl = self.cursor;
         let len = |v: &Self, l: usize| v.display_line_text(l).map_or(0, |t| t.chars().count());
         self.sel = Some(if cl >= row {
@@ -2741,7 +2757,7 @@ impl ReadyView {
             return;
         }
         let anchor = self.line_anchor.unwrap_or_else(|| {
-            self.row_to_line(self.sel_anchor.map_or(self.cursor, |(l, _)| l).min(len - 1))
+            self.row_to_line(self.sel_anchor.map_or(self.cursor, |((l, _), _)| l).min(len - 1))
         });
         self.motion(m);
         if self.visible_len() > 0 {
@@ -3567,14 +3583,14 @@ impl Response {
         self.view.as_ref().and_then(|v| v.active_tree())
     }
 
-    /// How many outputs the applied filter produced (1 when unfiltered, or
-    /// the filter emits exactly one document).
     /// The filter whose output the Pretty view is showing — what a
     /// structural verb composes onto. `None` when the body tree shows.
     pub fn jq_tree_code(&self) -> Option<&str> {
         self.view.as_ref().and_then(|v| v.jq_tree_code.as_deref())
     }
 
+    /// How many outputs the applied filter produced (1 when unfiltered, or
+    /// the filter emits exactly one document).
     pub fn jq_output_count(&self) -> usize {
         self.view.as_ref().map_or(1, |v| v.jq_outputs)
     }
@@ -4274,7 +4290,7 @@ impl Response {
         // A click on the text puts Vim's hidden column on the clicked char,
         // as Vim's click does; the click's selection anchor is that cell. A
         // closed fold's summary is not its line's text: column 0 there.
-        if !toggle && let Some((_, col)) = view.sel_anchor.filter(|(l, _)| *l == cursor) {
+        if !toggle && let Some(((_, col), _)) = view.sel_anchor.filter(|((l, _), _)| *l == cursor) {
             let folded = view.real_line().is_some_and(|l| view.in_closed_fold(l));
             let len =
                 view.real_line().and_then(|l| view.buffer_line(l)).map_or(0, |t| t.chars().count());
@@ -4363,7 +4379,7 @@ impl Response {
     /// The visible line the last click anchored on, for the app to put the
     /// cursor there (`click_row`).
     pub fn anchor_line(&self) -> Option<usize> {
-        self.view.as_ref()?.sel_anchor.map(|(line, _)| line)
+        self.view.as_ref()?.sel_anchor.map(|((line, _), _)| line)
     }
 
     /// Plants a selection anchor at the screen position of a left click in
@@ -4377,10 +4393,10 @@ impl Response {
         // A press anywhere forgets the last click's char; `click_row` sets
         // the new one when it lands on text (R10).
         view.clicked = None;
-        let Some(cell) = view.cell_at(x, y, false) else {
+        let Some(hit) = view.cell_hit(x, y, false) else {
             return false;
         };
-        view.sel_anchor = Some(cell);
+        view.sel_anchor = Some(hit);
         true
     }
 
@@ -4413,7 +4429,7 @@ impl Response {
             return false;
         };
         view.sel = Some(((line, s), (line, e)));
-        view.sel_anchor = Some((line, s));
+        view.sel_anchor = Some(((line, s), false));
         let at = |col| crate::text::Pos::new(line, col);
         view.sel_word_anchor = Some(crate::text::mouse::Span { fixed: at(s), moving: at(e) });
         true
@@ -4440,7 +4456,7 @@ impl Response {
                 Some(((grown.fixed.row, grown.fixed.col), (grown.moving.row, grown.moving.col)));
             return true;
         }
-        let Some(anchor) = view.sel_anchor else {
+        let Some((anchor, past_end)) = view.sel_anchor else {
             return false;
         };
         // The ragged edges' rules are the shared sweep's. `h_scroll` is
@@ -4454,6 +4470,7 @@ impl Response {
         let head_text = std::cell::OnceCell::new();
         let sel = crate::text::mouse::sweep(
             at(anchor),
+            past_end,
             at(head),
             disp_col,
             v.h_scroll,
@@ -4464,6 +4481,11 @@ impl Response {
             // The row's last grapheme, as `cell_at` clamps a click past it.
             |row| v.display_line_text(row).map_or(0, |t| last_grapheme(&t)),
         );
+        // A sweep that ends on its anchor in an empty row (pressed there,
+        // dragged onto the next row's first cell) covers no text, so it
+        // selects nothing, as a drag back onto its anchor does (#297).
+        let sel = sel
+            .filter(|(a, h)| a != h || v.display_line_text(a.row).is_some_and(|t| !t.is_empty()));
         view.sel = sel.map(|(a, h)| ((a.row, a.col), (h.row, h.col)));
         true
     }
@@ -6753,6 +6775,45 @@ mod tests {
         assert_eq!(r.selected_text().as_deref(), Some("\nd"), "onto an empty row");
     }
 
+    /// Task #297: a sweep from an empty row onto the next row's first cell
+    /// ends at the empty row's end, so it covers no text and selects
+    /// nothing, as a drag back onto its anchor does. Esc then clears the
+    /// arrows search, as with nothing selected.
+    #[test]
+    fn a_sweep_from_an_empty_row_onto_the_next_rows_first_cell_selects_nothing() {
+        let mut r = ready("abc\n\ndef");
+        search_for(&mut r, SearchSyntax::Literal, "abc");
+        let (area, _) = render_buf(&mut r);
+        assert!(r.begin_selection_at(area.x + 5, area.y + 1));
+        assert!(r.drag_selection_to(area.x, area.y + 2));
+        assert_eq!(r.view().unwrap().sel, None);
+        assert_eq!(r.selected_text(), None);
+        assert!(r.drag_selection_to(area.x + 1, area.y + 2));
+        assert_eq!(r.selected_text().as_deref(), Some("\nde"), "one cell further");
+        assert!(r.drag_selection_to(area.x, area.y + 2));
+        assert_eq!(r.view().unwrap().sel, None, "back onto the first cell");
+        assert!(r.view().unwrap().search.is_some());
+        r.handle_key(key(KeyCode::Esc));
+        assert!(r.view().unwrap().search.is_none(), "the first Esc clears the search");
+    }
+
+    /// Task #297: `V` on one empty row covers no text either, so ctrl+c
+    /// has nothing to copy, as with any selection's copy, which takes the
+    /// lines' chars and no trailing break. Vim's `y` still yanks the line.
+    /// What ctrl+c does then is the app's (`vim_ctrl_c_ends_visual`): it
+    /// ends V, as Vim's ctrl+c stops Visual.
+    #[test]
+    fn v_on_one_empty_row_has_no_text_to_copy_but_yanks_the_line() {
+        use crate::action::LinesOp;
+        let mut r = ready("abc\n\ndef");
+        render_buf(&mut r);
+        r.view.as_mut().unwrap().cursor = 1;
+        r.lines(LinesOp::Start);
+        assert!(r.line_selection());
+        assert_eq!(r.selected_text(), None);
+        assert_eq!(r.lines(LinesOp::Yank { count: None }), Some(vec![String::new()]));
+    }
+
     /// Task #299: a downward drag from a row's last char onto the next
     /// row's first cell selects that char, as the body editor does.
     #[test]
@@ -6762,6 +6823,45 @@ mod tests {
         assert!(r.begin_selection_at(area.x + 2, area.y));
         assert!(r.drag_selection_to(area.x, area.y + 1));
         assert_eq!(r.selected_text().as_deref(), Some("c"));
+    }
+
+    /// Task #330: a press past a row's end dragged down onto the next
+    /// row's first cell, or onto an empty row below, has only the line
+    /// break between them, so the sweep selects nothing, as the body
+    /// editor's does. Anywhere else the press is on the row's last char.
+    #[test]
+    fn a_downward_drag_from_past_a_rows_end_onto_the_next_row_start_selects_nothing() {
+        let mut r = ready("abc\ndef\nghi");
+        let (area, _) = render_buf(&mut r);
+        assert!(r.begin_selection_at(area.x + 8, area.y));
+        assert!(r.drag_selection_to(area.x, area.y + 1));
+        assert_eq!(r.view().unwrap().sel, None);
+        assert_eq!(r.selected_text(), None);
+        assert!(r.drag_selection_to(area.x + 1, area.y + 1));
+        assert_eq!(r.selected_text().as_deref(), Some("c\nde"), "one cell further");
+        assert!(r.drag_selection_to(area.x, area.y + 2));
+        assert_eq!(r.selected_text().as_deref(), Some("c\ndef"), "a row further");
+        assert!(r.drag_selection_to(area.x + 1, area.y));
+        assert_eq!(r.selected_text().as_deref(), Some("bc"), "back along its own row");
+        let mut r = ready("abc\n\ndef");
+        let (area, _) = render_buf(&mut r);
+        assert!(r.begin_selection_at(area.x + 8, area.y));
+        assert!(r.drag_selection_to(area.x + 3, area.y + 1));
+        assert_eq!(r.view().unwrap().sel, None, "onto an empty row");
+    }
+
+    /// Task #330: a press on a row scrolled sideways past all its text is
+    /// past its end too, and so is a drag onto the next row, scrolled out
+    /// of view as well.
+    #[test]
+    fn a_downward_drag_from_a_row_scrolled_past_its_text_onto_the_next_row_selects_nothing() {
+        let mut r = ready(&format!("xy\nzz\n{}", "a".repeat(300)));
+        render_buf(&mut r);
+        r.view.as_mut().unwrap().h_scroll = 100;
+        let (area, _) = render_buf(&mut r);
+        assert!(r.begin_selection_at(area.x + 5, area.y));
+        assert!(r.drag_selection_to(area.x, area.y + 1));
+        assert_eq!(r.view().unwrap().sel, None);
     }
 
     /// Task #23 review round 7 (A3): a row scrolled right past all its text

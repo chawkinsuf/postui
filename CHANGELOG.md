@@ -11,9 +11,29 @@ change the project file format.
 - An empty status check on the request's Checks tab now always reads
   `any code below 400`, without the `run and suite:` it began with while
   the request had no other check.
+- A new jq check's empty input on the request's Checks tab now reads
+  `jq filter that returns true, e.g. .id != null`, with a sample filter.
 
 ### Fixed
 
+- In the response pane and the variable tooltip, a mouse selection pressed
+  past the end of a line and dragged down onto the start of the next line
+  selects nothing, as the body editor does. It used to select the line's
+  last character.
+- The response tree's Pluck field, Where field and Collect into array now
+  build on the filter whose tree is on screen, as the tree's other menu
+  items do, instead of on the jq bar's text.
+- Collect into array on a saved view no longer rewrites the view: like the
+  tree's other menu items, it puts its filter in the bar with no view
+  picked.
+- A mouse sweep in the response from an empty line onto the start of the
+  next selects nothing, so ctrl+c no longer copies an empty string over
+  the clipboard. A keyboard selection of one empty line (shift+↑/↓, or `V`)
+  has nothing to copy either: ctrl+c works as it does with nothing
+  selected, and the right-click menu's Copy and Extract items are greyed
+  out. A selection that spans a line break still copies it. In the
+  Vim profile, ctrl+c over `V` on one empty line ends the selection and
+  copies nothing, as Vim's ctrl+c ends Visual mode.
 - The edit button on the tooltip of a variable that isn't defined now asks
   for the new variable's name and creates it. It used to open the insert
   list, where every choice, creating the variable included, ended in a
