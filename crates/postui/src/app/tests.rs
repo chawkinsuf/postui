@@ -33070,7 +33070,7 @@ fn tooltip_press_keeps_the_jq_bar_focused() {
         assert!(app.modals.is_empty(), "{profile:?}: Enter closed the prompt");
         assert!(app.variables().vars.contains_key("nowhere"), "{profile:?}: declared");
         assert!(
-            app.toasts.is_empty(),
+            app.toasts.messages().is_empty(),
             "{profile:?}: no warning after the create: {:?}",
             app.toasts.messages()
         );
