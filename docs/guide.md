@@ -143,11 +143,13 @@ a `# comment` in it ends at its line.
 between them.
 
 Right-click any line of the tree for filters written for you: Filter to this,
-Count, Pluck field…, Where field…, Only items where…. Each builds on the
-filter behind the tree on screen and replaces the bar's text with the result,
-with no view picked, so a saved view stays as it was. While the filter behind
-the tree gives more than one output, these are greyed out, and Collect into
-array wraps the outputs in one array, which brings them back.
+Count, Pluck field…, Where field…, Only items where…. Each replaces the bar's
+text with a filter built on the one behind the tree on screen, with no view
+picked, so a saved view stays as it was. Pluck field… and Where field… first
+ask which field. Where field… leaves the value to compare with for you to type,
+with the caret in the bar where it goes. While the filter behind the tree
+gives more than one output, these are greyed out and Collect into array
+appears; it wraps the outputs in one array, which brings them back.
 **Describe a filter…**
 (also in the palette) sends the response's *structure*, its key names and
 types but never its values, to the command in `ai_cmd` (`claude -p` by
