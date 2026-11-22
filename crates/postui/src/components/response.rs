@@ -6768,6 +6768,21 @@ mod tests {
         assert_eq!(r.selected_text().as_deref(), Some("\nde"), "one cell further");
     }
 
+    /// Task #297: `V` on one empty row covers no text either, so ctrl+c
+    /// has nothing to copy, as with any selection's copy, which takes the
+    /// lines' chars and no trailing break. Vim's `y` still yanks the line.
+    #[test]
+    fn v_on_one_empty_row_has_no_text_to_copy_but_yanks_the_line() {
+        use crate::action::LinesOp;
+        let mut r = ready("abc\n\ndef");
+        render_buf(&mut r);
+        r.view.as_mut().unwrap().cursor = 1;
+        r.lines(LinesOp::Start);
+        assert!(r.line_selection());
+        assert_eq!(r.selected_text(), None);
+        assert_eq!(r.lines(LinesOp::Yank { count: None }), Some(vec![String::new()]));
+    }
+
     /// Task #299: a downward drag from a row's last char onto the next
     /// row's first cell selects that char, as the body editor does.
     #[test]
