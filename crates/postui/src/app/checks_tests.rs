@@ -583,13 +583,28 @@ fn the_tab_says_what_goes_in_each_input() {
         feed(&mut app, open(profile));
         retype(&mut app, "");
         assert_eq!(well_of(&mut app, 0).0, "any code below 400", "{profile:?}");
-        // A new check's input says it takes a jq filter.
+        // A new check's input says it takes a jq filter, with a sample of
+        // one (#339).
         app.update(Action::TableAddRow);
-        let say = TableSpec::CHECKS.placeholder.unwrap();
+        let say = "jq filter that returns true, e.g. .id != null";
         let buf = frame(&mut app);
         let ghost = app.hits.rect_of(&Hit::TableCell { row: 2, col: 0 }).unwrap();
         assert_eq!(text_in(&buf, ghost).trim(), say, "{profile:?}");
         assert_eq!(buf.cell((ghost.x, ghost.y)).unwrap().fg, muted, "{profile:?}");
+        // It shows whole when the main column is at its minimum width.
+        let mut narrow = ratatui::Terminal::new(ratatui::backend::TestBackend::new(
+            1 + crate::layout::SIDEBAR_MIN_COLS + crate::layout::MAIN_MIN_COLS,
+            48,
+        ))
+        .unwrap();
+        narrow.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
+        let buf = narrow.backend().buffer();
+        let main = crate::layout::compute_layout(buf.area, 0.0, 0.0, 0.5, app.sidebar_width).main;
+        assert_eq!(main.width, crate::layout::MAIN_MIN_COLS, "{profile:?}: the main column");
+        let ghost = app.hits.rect_of(&Hit::TableCell { row: 2, col: 0 }).unwrap();
+        assert_eq!(text_in(buf, ghost).trim(), say, "{profile:?}: at the main column's minimum");
+        // Back to the usual size, so what follows reads its frame.
+        frame(&mut app);
         feed(&mut app, "<Esc>");
         // The other tabs' new rows say nothing.
         app.update(Action::EditorTabSelect(EditorTab::Headers.index()));
@@ -598,30 +613,18 @@ fn the_tab_says_what_goes_in_each_input() {
         let buf = frame(&mut app);
         let ghost = app.hits.rect_of(&Hit::TableCell { row: 0, col: 0 }).unwrap();
         assert_eq!(text_in(&buf, ghost).trim(), "", "{profile:?}");
-        // With no other check the app judges nothing (no response Checks
-        // tab) while `run` and `suite` apply the below-400 rule, so the
-        // empty status names them; another check, a limit or a jq one,
-        // brings the rule into the app too. A status set and then emptied
-        // in its open input is not counted as another check.
-        let alone = "run and suite: any code below 400";
-        let mut app = checks_app("url = \"http://x.test/\"\n", profile);
-        assert_eq!(well_of(&mut app, 0).0, alone, "{profile:?}");
-        app.editor.table.set_selected(Some(Stop::Head(1)));
-        feed(&mut app, open(profile));
-        retype(&mut app, "500");
-        assert_eq!(well_of(&mut app, 0).0, "any code below 400", "{profile:?}");
-        for (k, text) in [(1, ""), (0, "200")] {
-            app.editor.table.set_selected(Some(Stop::Head(k)));
+        // The empty status says the same with no other check as with one
+        // (#338): it names no command, closed or open and emptied.
+        for toml in
+            ["url = \"http://x.test/\"\n", "url = \"http://x.test/\"\n[checks]\njq = ['.a']\n"]
+        {
+            let mut app = checks_app(toml, profile);
+            assert_eq!(well_of(&mut app, 0).0, "any code below 400", "{profile:?}: {toml}");
+            app.editor.table.set_selected(Some(Stop::Head(0)));
             feed(&mut app, open(profile));
-            retype(&mut app, text);
+            app.editor.table.editing.as_mut().expect("an open input").input.set_text("");
+            assert_eq!(well_of(&mut app, 0).0, "any code below 400", "{profile:?}: {toml} open");
         }
-        assert_eq!(checks(&app).status, [Code(200)], "{profile:?}");
-        app.editor.table.set_selected(Some(Stop::Head(0)));
-        feed(&mut app, open(profile));
-        app.editor.table.editing.as_mut().expect("open").input.set_text("");
-        assert_eq!(well_of(&mut app, 0).0, alone, "{profile:?}: its own check");
-        let mut app = checks_app("url = \"http://x.test/\"\n[checks]\njq = ['.a']\n", profile);
-        assert_eq!(well_of(&mut app, 0).0, "any code below 400", "{profile:?}");
     }
 }
 

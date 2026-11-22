@@ -246,7 +246,7 @@ scalars for menu purposes):
 | array of objects | **Pluck field…** | chooser of first-element keys → apply `<path> \| map(.key)` |
 | array of objects | **Where field…** | chooser of keys → tee up `<path> \| map(select(.key == ▮))` |
 | scalar inside an array element | **Only items where `key` == `value`** | apply `<array path> \| map(select(<rel path> == <value literal>))` |
-| any, when the current filter yields >1 output | **Collect into array** | wrap the bar text: `[ <text> ]` |
+| any, when the current filter yields >1 output | **Collect into array** | wrap the filter whose outputs are on screen: `[ <text> ]` |
 | any | **Describe a filter…** | see AI section |
 
 "Apply" writes the expression and runs it. "Tee up" writes it, focuses the
@@ -254,11 +254,13 @@ bar with the cursor at `▮`, and runs nothing until the text next changes
 (a tee-up whose blank is never filled just sits as a syntax error, which
 the bar already displays, with the previous tree kept).
 
-Composition: with an empty bar, `<path>` is the node's absolute path. With
-a filter already applied, the clicked node lives in the filtered tree, so
-`<path>` is its path relative to that output and the item appends
-` | <expression>` to the existing text. Paths are omitted when they are
-`.` (so Count on the root of a filtered array appends just ` | length`).
+Composition: with the body tree on screen, `<path>` is the node's absolute
+path. With a filter's output on screen, the clicked node lives in that
+filtered tree, so `<path>` is its path relative to that output and the
+item appends ` | <expression>` to that filter's text (`jq_tree_code`, see
+Implementation notes), which may differ from the bar's. Paths are omitted
+when they are `.` (so Count on the root of a filtered array appends just
+` | length`).
 When the applied filter produced more than one output the composing
 items are disabled with the hint "collect into array first", and
 Collect into array is offered.
@@ -516,9 +518,25 @@ because they're easy to get wrong reading the code cold:
 - Structural verbs compose onto `ReadyView::jq_tree_code` — the filter
   whose output is actually on screen — not the bar text, so a verb
   clicked on the body under a null-note (or on the previous good tree
-  under a syntax error) starts from the right document. Enter does not "commit" anything separately;
-  the filter is already live on every keystroke. The 󰈲 button paints
-  pressed (inverted) while a filter is on.
+  under a syntax error) starts from the right document.
+  *Amended 2026-11-21 (task #337, `mine`):* Pluck field, Where field and
+  Collect into array follow this too; before, they read the bar text. The
+  menu puts the filter it was built on in their actions, so a pick in
+  the chooser composes onto that filter even if the tree changed while
+  the menu or chooser was open. Text typed into the bar whose run hasn't
+  landed (a large body's run in flight) is not the tree on screen either,
+  so these verbs replace it, as the others already did.
+  *Then (task #337, after review block 1, `mine (approved)`):* Collect
+  into array is built in the menu as an apply of `[ <filter> ]`, as Count
+  is, so it lands in the scratch like every other verb and never rewrites
+  a picked view (views spec, decision 8). Before, it wrote in place: on a
+  view it rewrote the view's filter, and once it wrapped the tree's
+  filter, a broken view could be given another filter's text. Collect on
+  a view whose own filter made the tree now goes to the scratch too, and
+  one undo brings the view back.
+- Enter does not "commit" anything separately; the filter is already live
+  on every keystroke. The 󰈲 button paints pressed (inverted) while a
+  filter is on.
   *Amended 2026-10-14 (task #3, your request):* pressed means the bar is
   showing (`jq_open`), so an empty bar just opened is pressed too, and a
   pressed button always closes on click. Clicking the bar's own switch

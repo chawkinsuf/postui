@@ -27528,6 +27528,7 @@ fn right_click_on_an_array_line_offers_the_array_verbs_above_the_text_menu() {
     assert_eq!(
         menu_action(&app, "Pluck field\u{2026}"),
         Some(Action::JqPluckPrompt {
+            base: String::new(),
             path: ".data.items".into(),
             keys: vec!["id".into(), "status".into()]
         })
@@ -27570,6 +27571,123 @@ fn verbs_compose_onto_the_filter_whose_output_is_on_screen_not_the_bar_text() {
     assert!(app.session.response.jq_bar().error.is_some());
     right_click_row(&mut app, "\"items\"");
     assert_eq!(menu_action(&app, "Count"), Some(Action::JqApply(".data | .items | length".into())));
+}
+
+/// Runs the menu item `label` on the open menu, then, when it opened a
+/// chooser, picks the chooser's item `pick`.
+fn run_menu_item(app: &mut App, label: &str, pick: usize) {
+    let action = menu_action(app, label).unwrap_or_else(|| panic!("{label} is enabled"));
+    app.update(Action::Close);
+    app.update(action);
+    if let Some(Modal::Chooser(c)) = app.modals.top() {
+        let actions = c.items[pick].actions.clone();
+        app.update(Action::Close);
+        for a in actions {
+            app.update(a);
+        }
+    }
+}
+
+/// #337: Pluck, Where and Collect compose onto the same filter as the
+/// other verbs, the one whose tree is on screen, not the bar's text.
+#[test]
+fn pluck_where_and_collect_compose_onto_the_filter_whose_output_is_on_screen() {
+    let mut app = App::new_for_test();
+    ready_response(&mut app, JQ_BODY);
+    // A null-yielding filter: the body shows under a note, so the verbs
+    // start from the body.
+    app.update(Action::JqApply(".nope".into()));
+    right_click_row(&mut app, "\"items\"");
+    run_menu_item(&mut app, "Pluck field\u{2026}", 1);
+    assert_eq!(app.session.response.jq_text(), ".data.items | map(.status)");
+    assert_eq!(app.session.response.view().unwrap().view_text(), "[\n  \"active\",\n  \"off\"\n]");
+
+    app.update(Action::JqApply(".nope".into()));
+    right_click_row(&mut app, "\"items\"");
+    run_menu_item(&mut app, "Where field\u{2026}", 1);
+    assert_eq!(app.session.response.jq_text(), ".data.items | map(select(.status == ))");
+
+    // A syntax error keeps the previous good tree, `.data`'s output.
+    app.update(Action::JqApply(".data".into()));
+    app.update(Action::JqApply(".data | select(".into()));
+    assert!(app.session.response.jq_bar().error.is_some());
+    right_click_row(&mut app, "\"items\"");
+    run_menu_item(&mut app, "Pluck field\u{2026}", 1);
+    assert_eq!(app.session.response.jq_text(), ".data | .items | map(.status)");
+
+    app.update(Action::JqApply(".data".into()));
+    app.update(Action::JqApply(".data | select(".into()));
+    right_click_row(&mut app, "\"items\"");
+    run_menu_item(&mut app, "Where field\u{2026}", 1);
+    let text = ".data | .items | map(select(.status == ))";
+    assert_eq!(app.session.response.jq_text(), text);
+    assert_eq!(app.session.response.jq_bar().input.cursor(), text.chars().count() - 2);
+
+    // Two outputs on screen under a broken filter: Collect wraps the
+    // filter that made them.
+    app.update(Action::JqApply(".data.items[]".into()));
+    app.update(Action::JqApply(".data.items[] | .nope(".into()));
+    assert!(app.session.response.jq_bar().error.is_some());
+    right_click_row(&mut app, "\"id\": 1");
+    run_menu_item(&mut app, "Collect into array", 0);
+    assert_eq!(app.session.response.jq_text(), "[ .data.items[] ]");
+    assert!(app.session.response.jq_bar().error.is_none());
+    assert_eq!(app.session.response.jq_output_count(), 1);
+}
+
+/// #337: text typed into the bar whose run hasn't landed is not the tree
+/// on screen, so a verb clicked on that tree replaces it, and one ctrl+z
+/// in the bar brings the typed text back.
+#[tokio::test]
+async fn a_verb_over_a_run_in_flight_replaces_the_typed_text_and_ctrl_z_brings_it_back() {
+    let mut app = App::new_for_test();
+    ready_response(&mut app, JQ_BODY);
+    app.handle_key(alt('q'));
+    type_str(&mut app, ".data.items | map(.id)");
+    assert!(app.session.response.jq_bar().pending.is_some(), "the run is in flight");
+    assert_eq!(app.session.response.jq_tree_code(), None, "the body tree is on screen");
+    right_click_row(&mut app, "\"items\"");
+    run_menu_item(&mut app, "Pluck field\u{2026}", 1);
+    assert_eq!(app.session.response.jq_text(), ".data.items | map(.status)");
+    app.capture_undo();
+    assert!(app.session.response.jq_focused(), "the bar has the caret");
+    app.handle_key(ctrl('z'));
+    app.sync_jq();
+    assert_eq!(app.session.response.jq_text(), ".data.items | map(.id)");
+}
+
+/// #337: as above with the bar blurred before the right-click: the blur
+/// records the typed text as its own step, so one undo brings it back.
+/// `capture_undo` runs after each event, as the event loop runs it.
+#[tokio::test]
+async fn a_verb_over_a_run_in_flight_in_a_blurred_bar_is_undone_in_one_step() {
+    let mut app = App::new_for_test();
+    ready_response(&mut app, JQ_BODY);
+    app.capture_undo();
+    app.handle_key(alt('q'));
+    app.capture_undo();
+    for c in ".data.items | map(.id)".chars() {
+        app.handle_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+        app.capture_undo();
+    }
+    // A click on the response body blurs the bar.
+    render_once(&mut app);
+    let pane = app.hits.rect_of(&Hit::Pane(PaneId::Response)).expect("response pane registered");
+    app.handle_mouse(left_down(pane.x + 1, pane.y + pane.height / 2));
+    app.capture_undo();
+    assert!(!app.session.response.jq_focused());
+    assert!(app.session.response.jq_bar().pending.is_some(), "the run is in flight");
+    assert_eq!(app.session.response.jq_tree_code(), None, "the body tree is on screen");
+    let steps = app.history.undo_len();
+    right_click_row(&mut app, "\"items\"");
+    app.capture_undo();
+    run_menu_item(&mut app, "Pluck field\u{2026}", 1);
+    app.capture_undo();
+    assert_eq!(app.session.response.jq_text(), ".data.items | map(.status)");
+    assert_eq!(app.history.undo_len(), steps + 1, "the verb is its own step");
+    app.update(Action::Undo);
+    app.sync_jq();
+    assert_eq!(app.session.response.jq_text(), ".data.items | map(.id)");
 }
 
 #[test]
@@ -27749,6 +27867,7 @@ fn pluck_and_where_open_a_key_chooser_that_writes_the_verb() {
     let mut app = App::new_for_test();
     ready_response(&mut app, JQ_BODY);
     app.update(Action::JqPluckPrompt {
+        base: String::new(),
         path: ".data.items".into(),
         keys: vec!["id".into(), "status".into()],
     });
@@ -27763,7 +27882,11 @@ fn pluck_and_where_open_a_key_chooser_that_writes_the_verb() {
     assert_eq!(app.session.response.view().unwrap().view_text(), "[\n  \"active\",\n  \"off\"\n]");
 
     app.update(Action::JqApply("".into()));
-    app.update(Action::JqWherePrompt { path: ".data.items".into(), keys: vec!["status".into()] });
+    app.update(Action::JqWherePrompt {
+        base: String::new(),
+        path: ".data.items".into(),
+        keys: vec!["status".into()],
+    });
     let Some(Modal::Chooser(c)) = app.modals.top() else { panic!("chooser") };
     let pick = c.items[0].actions.clone();
     app.update(Action::Close);
@@ -27784,14 +27907,10 @@ fn pluck_and_where_open_a_key_chooser_that_writes_the_verb() {
 fn verbs_on_a_filter_ending_in_a_comment_land_after_it() {
     let mut app = App::new_for_test();
     ready_response(&mut app, JQ_BODY);
-    app.update(Action::JqApply(".data.items # the list".into()));
-    app.update(Action::JqPluckPrompt { path: ".".into(), keys: vec!["status".into()] });
-    let Some(Modal::Chooser(c)) = app.modals.top() else { panic!("chooser") };
-    let pick = c.items[0].actions.clone();
-    app.update(Action::Close);
-    for a in pick {
-        app.update(a);
-    }
+    let list = ".data.items # the list";
+    app.update(Action::JqApply(list.into()));
+    right_click_row(&mut app, "[");
+    run_menu_item(&mut app, "Pluck field\u{2026}", 1);
     assert_eq!(app.session.response.jq_text(), ".data.items # the list\n| map(.status)");
     assert_eq!(app.session.response.view().unwrap().view_text(), "[\n  \"active\",\n  \"off\"\n]");
 
@@ -27813,20 +27932,16 @@ fn verbs_on_a_filter_ending_in_a_comment_land_after_it() {
     assert!(app.session.response.jq_bar().error.is_none());
     assert!(!app.session.response.view().unwrap().view_text().contains("off"));
 
-    app.update(Action::JqApply(".data.items # the list".into()));
-    app.update(Action::JqWherePrompt { path: ".".into(), keys: vec!["status".into()] });
-    let Some(Modal::Chooser(c)) = app.modals.top() else { panic!("chooser") };
-    let pick = c.items[0].actions.clone();
-    app.update(Action::Close);
-    for a in pick {
-        app.update(a);
-    }
+    app.update(Action::JqApply(list.into()));
+    right_click_row(&mut app, "[");
+    run_menu_item(&mut app, "Where field\u{2026}", 1);
     let teed = ".data.items # the list\n| map(select(.status == ";
     assert_eq!(app.session.response.jq_text(), format!("{teed}))"));
     assert_eq!(app.session.response.jq_bar().input.cursor(), teed.chars().count());
 
     app.update(Action::JqApply(".data.items[] # each".into()));
-    app.update(Action::JqCollect);
+    right_click_row(&mut app, "\"id\": 1");
+    run_menu_item(&mut app, "Collect into array", 0);
     assert_eq!(app.session.response.jq_text(), "[ .data.items[] # each\n]");
     assert!(app.session.response.jq_bar().error.is_none());
     assert_eq!(app.session.response.jq_output_count(), 1);
@@ -28044,6 +28159,45 @@ fn a_tee_up_on_a_view_goes_to_the_scratch() {
     assert_eq!(view_filter(&app, "names"), ".data.items[].status");
     app.capture_undo(); // the event's end
     one_ctrl_z_brings_back_the_view(&mut app, ".data.items[].status");
+}
+
+/// #337 (spec 8): Collect into array lands in the scratch like every other
+/// verb, so a picked view is never rewritten: not when the view's own
+/// filter made the tree, and not when a broken view left another filter's
+/// tree up, whose text would otherwise be written into the view.
+#[test]
+fn collect_on_a_view_goes_to_the_scratch_and_leaves_the_view_as_it_was() {
+    let mut app = views_app("jq = \".old\"\njq_current = \"names\"");
+    right_click_row(&mut app, "\"active\"");
+    run_menu_item(&mut app, "Collect into array", 0);
+    assert_eq!(app.editor.jq_current, None, "the scratch is current");
+    assert_eq!(app.editor.jq, "[ .data.items[].status ]");
+    assert_eq!(view_filter(&app, "names"), ".data.items[].status", "the view is untouched");
+    assert_eq!(app.session.response.jq_output_count(), 1);
+    assert!(app.capture_undo());
+    app.update(Action::Undo);
+    assert_eq!(app.editor.jq_current.as_deref(), Some("names"));
+    assert_eq!(app.editor.jq, ".old");
+
+    // A saved view with a syntax error, picked over the scratch's two
+    // outputs: the scratch's tree stays up, and Collect wraps its filter.
+    let mut app = views_app(
+        "jq = \".data.items[].status\"\n\n[[jq_view]]\nname = \"broken\"\nfilter = \".foo(\"",
+    );
+    app.update(Action::PickJqView("broken".into()));
+    assert!(app.capture_undo(), "the pick is its own step");
+    assert_eq!(app.session.response.jq_text(), ".foo(");
+    assert!(app.session.response.jq_bar().error.is_some());
+    right_click_row(&mut app, "\"active\"");
+    run_menu_item(&mut app, "Collect into array", 0);
+    assert_eq!(app.editor.jq_current, None, "the scratch is current");
+    assert_eq!(app.editor.jq, "[ .data.items[].status ]");
+    assert_eq!(view_filter(&app, "broken"), ".foo(", "the view keeps its own text");
+    assert!(app.capture_undo());
+    app.update(Action::Undo);
+    assert_eq!(app.editor.jq_current.as_deref(), Some("broken"));
+    assert_eq!(app.editor.jq, "", "the pick had emptied the scratch (amendment C12)");
+    assert_eq!(view_filter(&app, "broken"), ".foo(");
 }
 
 /// Spec 8: in the focused bar, one ctrl+z after a menu action or an AI
