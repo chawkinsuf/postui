@@ -26,11 +26,12 @@ change the project file format.
 - Collect into array on a saved view no longer rewrites the view: like the
   tree's other menu items, it puts its filter in the bar with no view
   picked.
-- A response selection that lies inside one empty line, such as a mouse
-  sweep from an empty line onto the start of the next, no longer copies an
-  empty string over the clipboard at ctrl+c; ctrl+c works as it does with
-  nothing selected, and the right-click menu's Copy and Extract items are
-  greyed out. A selection that spans a line break still copies it. In the
+- A mouse sweep in the response from an empty line onto the start of the
+  next selects nothing, so ctrl+c no longer copies an empty string over
+  the clipboard. A keyboard selection of one empty line (shift+↑/↓, or `V`)
+  has nothing to copy either: ctrl+c works as it does with nothing
+  selected, and the right-click menu's Copy and Extract items are greyed
+  out. A selection that spans a line break still copies it. In the
   Vim profile, ctrl+c over `V` on one empty line ends the selection and
   copies nothing, as Vim's ctrl+c ends Visual mode.
 

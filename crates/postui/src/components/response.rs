@@ -2693,9 +2693,9 @@ impl ReadyView {
     }
 
     /// The selected text, lines joined with `\n`, each line's part as it
-    /// paints. `None` without a selection, or when it covers no text (for
-    /// example, a selection of one empty row). Only the text is `None`: the
-    /// selection stays, as `V` on one empty row must. A CRLF body's lines
+    /// paints. `None` without a selection, or when it covers no text (`V`
+    /// on one empty row). Only the text is `None`: the selection stays, as
+    /// `V` on one empty row must. A CRLF body's lines
     /// hold no `\r`, so its copy is `\n`-joined too, as a vim yank is
     /// ([`RawBody`]).
     fn selected_text(&self) -> Option<String> {
@@ -4481,6 +4481,11 @@ impl Response {
             // The row's last grapheme, as `cell_at` clamps a click past it.
             |row| v.display_line_text(row).map_or(0, |t| last_grapheme(&t)),
         );
+        // A sweep that ends on its anchor in an empty row (pressed there,
+        // dragged onto the next row's first cell) covers no text, so it
+        // selects nothing, as a drag back onto its anchor does (#297).
+        let sel = sel
+            .filter(|(a, h)| a != h || v.display_line_text(a.row).is_some_and(|t| !t.is_empty()));
         view.sel = sel.map(|(a, h)| ((a.row, a.col), (h.row, h.col)));
         true
     }
@@ -6771,17 +6776,25 @@ mod tests {
     }
 
     /// Task #297: a sweep from an empty row onto the next row's first cell
-    /// ends at the empty row's end, so it covers no text and has nothing to
-    /// copy, as the tooltip's sweep (#294).
+    /// ends at the empty row's end, so it covers no text and selects
+    /// nothing, as a drag back onto its anchor does. Esc then clears the
+    /// arrows search, as with nothing selected.
     #[test]
     fn a_sweep_from_an_empty_row_onto_the_next_rows_first_cell_selects_nothing() {
         let mut r = ready("abc\n\ndef");
+        search_for(&mut r, SearchSyntax::Literal, "abc");
         let (area, _) = render_buf(&mut r);
         assert!(r.begin_selection_at(area.x + 5, area.y + 1));
         assert!(r.drag_selection_to(area.x, area.y + 2));
+        assert_eq!(r.view().unwrap().sel, None);
         assert_eq!(r.selected_text(), None);
         assert!(r.drag_selection_to(area.x + 1, area.y + 2));
         assert_eq!(r.selected_text().as_deref(), Some("\nde"), "one cell further");
+        assert!(r.drag_selection_to(area.x, area.y + 2));
+        assert_eq!(r.view().unwrap().sel, None, "back onto the first cell");
+        assert!(r.view().unwrap().search.is_some());
+        r.handle_key(key(KeyCode::Esc));
+        assert!(r.view().unwrap().search.is_none(), "the first Esc clears the search");
     }
 
     /// Task #297: `V` on one empty row covers no text either, so ctrl+c
