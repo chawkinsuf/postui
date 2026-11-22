@@ -599,12 +599,16 @@ fn the_tab_says_what_goes_in_each_input() {
         let ghost = app.hits.rect_of(&Hit::TableCell { row: 0, col: 0 }).unwrap();
         assert_eq!(text_in(&buf, ghost).trim(), "", "{profile:?}");
         // The empty status says the same with no other check as with one
-        // (#338): it names no command.
+        // (#338): it names no command, closed or open and emptied.
         for toml in
             ["url = \"http://x.test/\"\n", "url = \"http://x.test/\"\n[checks]\njq = ['.a']\n"]
         {
             let mut app = checks_app(toml, profile);
             assert_eq!(well_of(&mut app, 0).0, "any code below 400", "{profile:?}: {toml}");
+            app.editor.table.set_selected(Some(Stop::Head(0)));
+            feed(&mut app, open(profile));
+            app.editor.table.editing.as_mut().expect("an open input").input.set_text("");
+            assert_eq!(well_of(&mut app, 0).0, "any code below 400", "{profile:?}: {toml} open");
         }
     }
 }
