@@ -246,7 +246,7 @@ scalars for menu purposes):
 | array of objects | **Pluck field…** | chooser of first-element keys → apply `<path> \| map(.key)` |
 | array of objects | **Where field…** | chooser of keys → tee up `<path> \| map(select(.key == ▮))` |
 | scalar inside an array element | **Only items where `key` == `value`** | apply `<array path> \| map(select(<rel path> == <value literal>))` |
-| any, when the current filter yields >1 output | **Collect into array** | wrap the bar text: `[ <text> ]` |
+| any, when the current filter yields >1 output | **Collect into array** | wrap the filter whose outputs are on screen: `[ <text> ]` |
 | any | **Describe a filter…** | see AI section |
 
 "Apply" writes the expression and runs it. "Tee up" writes it, focuses the
@@ -516,7 +516,12 @@ because they're easy to get wrong reading the code cold:
 - Structural verbs compose onto `ReadyView::jq_tree_code` — the filter
   whose output is actually on screen — not the bar text, so a verb
   clicked on the body under a null-note (or on the previous good tree
-  under a syntax error) starts from the right document. Enter does not "commit" anything separately;
+  under a syntax error) starts from the right document.
+  *Amended 2026-11-21 (task #337, `mine`):* Pluck field, Where field and
+  Collect into array follow this too; before, they read the bar text. The
+  menu puts the filter it was built on in their actions, so a pick in
+  the chooser composes onto that filter even if the tree changed while
+  the menu or chooser was open. Enter does not "commit" anything separately;
   the filter is already live on every keystroke. The 󰈲 button paints
   pressed (inverted) while a filter is on.
   *Amended 2026-10-14 (task #3, your request):* pressed means the bar is

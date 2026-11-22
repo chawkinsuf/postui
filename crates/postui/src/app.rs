@@ -6661,10 +6661,9 @@ impl App {
                 }
                 true
             }
-            Action::JqPluckPrompt { path, keys } => {
+            Action::JqPluckPrompt { base, path, keys } => {
                 use crate::components::chooser::{ChooserItem, ChooserState};
                 use postui_core::jq::{PathSeg, compose, render_path};
-                let bar = self.session.response.jq_text().to_string();
                 let items = keys
                     .into_iter()
                     .map(|k| {
@@ -6673,7 +6672,7 @@ impl App {
                         ChooserItem {
                             label: k,
                             detail: None,
-                            actions: vec![Action::JqApply(compose(&bar, &path, Some(&expr)))],
+                            actions: vec![Action::JqApply(compose(&base, &path, Some(&expr)))],
                             ..Default::default()
                         }
                     })
@@ -6681,16 +6680,15 @@ impl App {
                 self.push_modal(Modal::Chooser(ChooserState::new("Pluck field", items)));
                 true
             }
-            Action::JqWherePrompt { path, keys } => {
+            Action::JqWherePrompt { base, path, keys } => {
                 use crate::components::chooser::{ChooserItem, ChooserState};
                 use postui_core::jq::{PathSeg, compose, render_path};
-                let bar = self.session.response.jq_text().to_string();
                 let items = keys
                     .into_iter()
                     .map(|k| {
                         let key = render_path(&[PathSeg::Key(k.clone())]);
                         let expr = format!("map(select({key} == ))");
-                        let text = compose(&bar, &path, Some(&expr));
+                        let text = compose(&base, &path, Some(&expr));
                         let cursor = text.chars().count() - 2; // before "))"
                         ChooserItem {
                             label: k,
@@ -6703,8 +6701,8 @@ impl App {
                 self.push_modal(Modal::Chooser(ChooserState::new("Where field", items)));
                 true
             }
-            Action::JqCollect => {
-                let text = postui_core::jq::collect_into_array(self.session.response.jq_text());
+            Action::JqCollect { base } => {
+                let text = postui_core::jq::collect_into_array(&base);
                 let cursor = text.chars().count();
                 self.session.response.set_jq_text_with_cursor(&text, cursor);
                 true
@@ -11304,11 +11302,15 @@ impl App {
                 if !keys.is_empty() {
                     items.push(gated(
                         "Pluck field\u{2026}",
-                        Action::JqPluckPrompt { path: path.clone(), keys: keys.clone() },
+                        Action::JqPluckPrompt {
+                            base: bar.to_string(),
+                            path: path.clone(),
+                            keys: keys.clone(),
+                        },
                     ));
                     items.push(gated(
                         "Where field\u{2026}",
-                        Action::JqWherePrompt { path: path.clone(), keys },
+                        Action::JqWherePrompt { base: bar.to_string(), path: path.clone(), keys },
                     ));
                 }
             }
@@ -11334,7 +11336,10 @@ impl App {
             }
         }
         if multi {
-            items.push(MenuItem::new("Collect into array", Action::JqCollect));
+            items.push(MenuItem::new(
+                "Collect into array",
+                Action::JqCollect { base: bar.to_string() },
+            ));
         }
         let program = crate::ai::program_name(&self.ui_settings.ai_cmd);
         if crate::ai::program_available(&self.ui_settings.ai_cmd) {

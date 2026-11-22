@@ -27456,6 +27456,7 @@ fn right_click_on_an_array_line_offers_the_array_verbs_above_the_text_menu() {
     assert_eq!(
         menu_action(&app, "Pluck field\u{2026}"),
         Some(Action::JqPluckPrompt {
+            base: String::new(),
             path: ".data.items".into(),
             keys: vec!["id".into(), "status".into()]
         })
@@ -27498,6 +27499,60 @@ fn verbs_compose_onto_the_filter_whose_output_is_on_screen_not_the_bar_text() {
     assert!(app.session.response.jq_bar().error.is_some());
     right_click_row(&mut app, "\"items\"");
     assert_eq!(menu_action(&app, "Count"), Some(Action::JqApply(".data | .items | length".into())));
+}
+
+/// Runs the menu item `label` on the open menu, then, when it opened a
+/// chooser, picks the chooser's item `pick`.
+fn run_menu_item(app: &mut App, label: &str, pick: usize) {
+    let action = menu_action(app, label).unwrap_or_else(|| panic!("{label} is enabled"));
+    app.update(Action::Close);
+    app.update(action);
+    if let Some(Modal::Chooser(c)) = app.modals.top() {
+        let actions = c.items[pick].actions.clone();
+        app.update(Action::Close);
+        for a in actions {
+            app.update(a);
+        }
+    }
+}
+
+/// #337: Pluck, Where and Collect compose onto the same filter as the
+/// other verbs, the one whose tree is on screen, not the bar's text.
+#[test]
+fn pluck_where_and_collect_compose_onto_the_filter_whose_output_is_on_screen() {
+    let mut app = App::new_for_test();
+    ready_response(&mut app, JQ_BODY);
+    // A null-yielding filter: the body shows under a note, so the verbs
+    // start from the body.
+    app.update(Action::JqApply(".nope".into()));
+    right_click_row(&mut app, "\"items\"");
+    run_menu_item(&mut app, "Pluck field\u{2026}", 1);
+    assert_eq!(app.session.response.jq_text(), ".data.items | map(.status)");
+    assert_eq!(app.session.response.view().unwrap().view_text(), "[\n  \"active\",\n  \"off\"\n]");
+
+    app.update(Action::JqApply(".nope".into()));
+    right_click_row(&mut app, "\"items\"");
+    run_menu_item(&mut app, "Where field\u{2026}", 1);
+    assert_eq!(app.session.response.jq_text(), ".data.items | map(select(.status == ))");
+
+    // A syntax error keeps the previous good tree, `.data`'s output.
+    app.update(Action::JqApply(".data".into()));
+    app.update(Action::JqApply(".data | select(".into()));
+    assert!(app.session.response.jq_bar().error.is_some());
+    right_click_row(&mut app, "\"items\"");
+    run_menu_item(&mut app, "Pluck field\u{2026}", 1);
+    assert_eq!(app.session.response.jq_text(), ".data | .items | map(.status)");
+
+    // Two outputs on screen under a broken filter: Collect wraps the
+    // filter that made them.
+    app.update(Action::JqApply(".data.items[]".into()));
+    app.update(Action::JqApply(".data.items[] | .nope(".into()));
+    assert!(app.session.response.jq_bar().error.is_some());
+    right_click_row(&mut app, "\"id\": 1");
+    run_menu_item(&mut app, "Collect into array", 0);
+    assert_eq!(app.session.response.jq_text(), "[ .data.items[] ]");
+    assert!(app.session.response.jq_bar().error.is_none());
+    assert_eq!(app.session.response.jq_output_count(), 1);
 }
 
 #[test]
@@ -27677,6 +27732,7 @@ fn pluck_and_where_open_a_key_chooser_that_writes_the_verb() {
     let mut app = App::new_for_test();
     ready_response(&mut app, JQ_BODY);
     app.update(Action::JqPluckPrompt {
+        base: String::new(),
         path: ".data.items".into(),
         keys: vec!["id".into(), "status".into()],
     });
@@ -27691,7 +27747,11 @@ fn pluck_and_where_open_a_key_chooser_that_writes_the_verb() {
     assert_eq!(app.session.response.view().unwrap().view_text(), "[\n  \"active\",\n  \"off\"\n]");
 
     app.update(Action::JqApply("".into()));
-    app.update(Action::JqWherePrompt { path: ".data.items".into(), keys: vec!["status".into()] });
+    app.update(Action::JqWherePrompt {
+        base: String::new(),
+        path: ".data.items".into(),
+        keys: vec!["status".into()],
+    });
     let Some(Modal::Chooser(c)) = app.modals.top() else { panic!("chooser") };
     let pick = c.items[0].actions.clone();
     app.update(Action::Close);
@@ -27712,8 +27772,13 @@ fn pluck_and_where_open_a_key_chooser_that_writes_the_verb() {
 fn verbs_on_a_filter_ending_in_a_comment_land_after_it() {
     let mut app = App::new_for_test();
     ready_response(&mut app, JQ_BODY);
-    app.update(Action::JqApply(".data.items # the list".into()));
-    app.update(Action::JqPluckPrompt { path: ".".into(), keys: vec!["status".into()] });
+    let list = ".data.items # the list";
+    app.update(Action::JqApply(list.into()));
+    app.update(Action::JqPluckPrompt {
+        base: list.into(),
+        path: ".".into(),
+        keys: vec!["status".into()],
+    });
     let Some(Modal::Chooser(c)) = app.modals.top() else { panic!("chooser") };
     let pick = c.items[0].actions.clone();
     app.update(Action::Close);
@@ -27741,8 +27806,12 @@ fn verbs_on_a_filter_ending_in_a_comment_land_after_it() {
     assert!(app.session.response.jq_bar().error.is_none());
     assert!(!app.session.response.view().unwrap().view_text().contains("off"));
 
-    app.update(Action::JqApply(".data.items # the list".into()));
-    app.update(Action::JqWherePrompt { path: ".".into(), keys: vec!["status".into()] });
+    app.update(Action::JqApply(list.into()));
+    app.update(Action::JqWherePrompt {
+        base: list.into(),
+        path: ".".into(),
+        keys: vec!["status".into()],
+    });
     let Some(Modal::Chooser(c)) = app.modals.top() else { panic!("chooser") };
     let pick = c.items[0].actions.clone();
     app.update(Action::Close);
@@ -27754,7 +27823,7 @@ fn verbs_on_a_filter_ending_in_a_comment_land_after_it() {
     assert_eq!(app.session.response.jq_bar().input.cursor(), teed.chars().count());
 
     app.update(Action::JqApply(".data.items[] # each".into()));
-    app.update(Action::JqCollect);
+    app.update(Action::JqCollect { base: ".data.items[] # each".into() });
     assert_eq!(app.session.response.jq_text(), "[ .data.items[] # each\n]");
     assert!(app.session.response.jq_bar().error.is_none());
     assert_eq!(app.session.response.jq_output_count(), 1);

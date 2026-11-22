@@ -4,6 +4,17 @@ Notable changes to postui, newest first. Versions follow
 [Semantic Versioning](https://semver.org/); before 1.0, a release may still
 change the project file format.
 
+## [Unreleased]
+
+### Fixed
+
+- The response tree's Pluck field, Where field and Collect into array now
+  build on the filter whose output is on screen, as the tree's other menu
+  items do. While the jq bar held a filter that showed nothing new (one
+  that gave `null`, or one with an error that left the last good tree up),
+  they built on the bar's text instead, so Pluck field gave `null` again
+  and Collect into array gave an error.
+
 ## [0.5.1] - 2026-11-21
 
 A request's `[checks]` status can now name ranges and comparisons, such as
