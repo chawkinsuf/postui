@@ -2416,8 +2416,8 @@ impl App {
 
     /// Lands a menu action's or the AI's filter (`JqApply`, `JqTeeUp`,
     /// `JqAiFinished`) in the bar as the scratch, with no view picked: such
-    /// an action never rewrites a saved view (spec 8). The text was built
-    /// from the bar, so from the current view's filter.
+    /// an action never rewrites a saved view (spec 8), even when the text
+    /// was built on the view's own filter.
     ///
     /// With no view picked the text joins the bar's edit session, as it
     /// always has. Coming off a view, the switch must be one app-history
@@ -6661,10 +6661,9 @@ impl App {
                 }
                 true
             }
-            Action::JqPluckPrompt { path, keys } => {
+            Action::JqPluckPrompt { base, path, keys } => {
                 use crate::components::chooser::{ChooserItem, ChooserState};
                 use postui_core::jq::{PathSeg, compose, render_path};
-                let bar = self.session.response.jq_text().to_string();
                 let items = keys
                     .into_iter()
                     .map(|k| {
@@ -6673,7 +6672,7 @@ impl App {
                         ChooserItem {
                             label: k,
                             detail: None,
-                            actions: vec![Action::JqApply(compose(&bar, &path, Some(&expr)))],
+                            actions: vec![Action::JqApply(compose(&base, &path, Some(&expr)))],
                             ..Default::default()
                         }
                     })
@@ -6681,16 +6680,15 @@ impl App {
                 self.push_modal(Modal::Chooser(ChooserState::new("Pluck field", items)));
                 true
             }
-            Action::JqWherePrompt { path, keys } => {
+            Action::JqWherePrompt { base, path, keys } => {
                 use crate::components::chooser::{ChooserItem, ChooserState};
                 use postui_core::jq::{PathSeg, compose, render_path};
-                let bar = self.session.response.jq_text().to_string();
                 let items = keys
                     .into_iter()
                     .map(|k| {
                         let key = render_path(&[PathSeg::Key(k.clone())]);
                         let expr = format!("map(select({key} == ))");
-                        let text = compose(&bar, &path, Some(&expr));
+                        let text = compose(&base, &path, Some(&expr));
                         let cursor = text.chars().count() - 2; // before "))"
                         ChooserItem {
                             label: k,
@@ -6701,12 +6699,6 @@ impl App {
                     })
                     .collect();
                 self.push_modal(Modal::Chooser(ChooserState::new("Where field", items)));
-                true
-            }
-            Action::JqCollect => {
-                let text = postui_core::jq::collect_into_array(self.session.response.jq_text());
-                let cursor = text.chars().count();
-                self.session.response.set_jq_text_with_cursor(&text, cursor);
                 true
             }
             Action::ReloadProjectFiles => {
@@ -11280,12 +11272,15 @@ impl App {
         };
         let line = tree.line(full);
         // Compose onto the filter whose output is on screen, not the bar
-        // text: while a null-yielding or broken filter leaves another tree
-        // up, the clicked path belongs to *that* tree.
-        let bar = response.jq_tree_code().unwrap_or("");
+        // text: while a null-yielding or broken filter, or a run that hasn't
+        // landed yet, leaves another tree up, the clicked path belongs to
+        // *that* tree; piped through the bar's text it would name something
+        // else. So every verb here replaces the bar's text, typed text whose
+        // run is still in flight included.
+        let base = response.jq_tree_code().unwrap_or("");
         let path = tree.jq_path_of(full);
         let multi = response.jq_output_count() > 1;
-        let apply = |expr: Option<&str>| Action::JqApply(compose(bar, &path, expr));
+        let apply = |expr: Option<&str>| Action::JqApply(compose(base, &path, expr));
         let gated = |label: &str, action: Action| {
             if multi {
                 MenuItem::disabled(format!("{label}  (collect into array first)"))
@@ -11304,11 +11299,15 @@ impl App {
                 if !keys.is_empty() {
                     items.push(gated(
                         "Pluck field\u{2026}",
-                        Action::JqPluckPrompt { path: path.clone(), keys: keys.clone() },
+                        Action::JqPluckPrompt {
+                            base: base.to_string(),
+                            path: path.clone(),
+                            keys: keys.clone(),
+                        },
                     ));
                     items.push(gated(
                         "Where field\u{2026}",
-                        Action::JqWherePrompt { path: path.clone(), keys },
+                        Action::JqWherePrompt { base: base.to_string(), path: path.clone(), keys },
                     ));
                 }
             }
@@ -11325,7 +11324,7 @@ impl App {
                     items.push(gated(
                         &format!("Only items where {key_label} == {shown}"),
                         Action::JqApply(compose(
-                            bar,
+                            base,
                             &array_path,
                             Some(&format!("map(select({rel_path} == {value}))")),
                         )),
@@ -11334,7 +11333,10 @@ impl App {
             }
         }
         if multi {
-            items.push(MenuItem::new("Collect into array", Action::JqCollect));
+            items.push(MenuItem::new(
+                "Collect into array",
+                Action::JqApply(postui_core::jq::collect_into_array(base)),
+            ));
         }
         let program = crate::ai::program_name(&self.ui_settings.ai_cmd);
         if crate::ai::program_available(&self.ui_settings.ai_cmd) {

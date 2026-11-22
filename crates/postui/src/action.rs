@@ -1391,20 +1391,23 @@ pub enum Action {
         error: String,
     },
     /// Structural menu's "Pluck field…" on an array: opens a chooser of
-    /// `keys`; picking `k` applies `compose(bar, path, "map(.k)")`.
+    /// `keys`; picking `k` applies `compose(base, path, "map(.k)")`. `base`
+    /// is the filter whose tree the menu was built on
+    /// (`Response::jq_tree_code`, empty for the body tree), which `path`
+    /// belongs to.
     JqPluckPrompt {
+        base: String,
         path: String,
         keys: Vec<String>,
     },
     /// Structural menu's "Where field…" on an array: opens a chooser of
-    /// `keys`; picking `k` tees up `compose(bar, path, "map(select(.k == ))")`
-    /// with the cursor before the closing `)`.
+    /// `keys`; picking `k` tees up `compose(base, path, "map(select(.k == ))")`
+    /// with the cursor before the closing `)`. `base` as for Pluck.
     JqWherePrompt {
+        base: String,
         path: String,
         keys: Vec<String>,
     },
-    /// Structural menu's "Collect into array": wraps the bar text in `[ … ]`.
-    JqCollect,
 }
 
 impl Action {
