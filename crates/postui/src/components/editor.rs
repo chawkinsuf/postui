@@ -71,6 +71,10 @@ pub struct CheckField {
 pub const CHECK_FIELDS: [CheckField; TableSpec::CHECKS.heads] = [
     CheckField {
         label: "status",
+        // One form whatever the other checks are. With no check at all a
+        // send in the app judges nothing (spec P1) and only `run` and
+        // `suite` apply this rule; the well no longer names them (#338,
+        // spec H1).
         placeholder: "any code below 400",
         // What empty means is the placeholder's to say.
         hint: "Codes that pass, e.g. 200, 201-204, < 400",

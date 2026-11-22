@@ -722,7 +722,7 @@ Variable Manager's fields, the jq bar, the body) is a surface with none.
 
 | # | Rule | Source |
 |---|---|---|
-| H1 | An empty field draws, in the muted colour inside its well, what empty means: `no limit` for a time limit; for status, `any code below 400` while another check is set, and `run and suite: any code below 400` while none is. With no check at all a send judges nothing in the app (no response Checks tab, P1), while `run` and `suite` still apply the below-400 rule (R3), so the well names them; once a check is set both apply it. The checks counted are the committed ones, as the tab's count is: an input still open counts once it closes. Open and empty, the same words show with the caret on their first character, as a dialog's `(not set)` does. Amended 2026-11-21 (#338): the status well has one form, `any code below 400`, whatever the other checks are; the `run and suite:` form is gone. | mine; the status well's two forms: mine (review rounds 1 and 2, 2026-11-17; round 1's `no status check` was untrue for `run` and `suite`); one form: you (#338: "Remove the “run and suite:” from the placeholder text.") |
+| H1 | An empty field draws, in the muted colour inside its well, what empty means: `no limit` for a time limit; for status, `any code below 400`, whatever the other checks are. Open and empty, the same words show with the caret on their first character, as a dialog's `(not set)` does. With no check at all a send judges nothing in the app (no response Checks tab, P1), and only `run` and `suite` apply the below-400 rule (R3); the well doesn't name them. Amended 2026-11-21 (#338): until then the status well read `run and suite: any code below 400` while no other check was set, to name the commands that apply the rule then; the user had that prefix removed. | mine; the status well's two forms: mine (review rounds 1 and 2, 2026-11-17; round 1's `no status check` was untrue for `run` and `suite`); one form: you (#338: "Remove the “run and suite:” from the placeholder text.") |
 | H2 | The two time-limit fields are labelled `first byte (ms)` and `last byte (ms)`. "Last byte" is the total time: from the send until the response has fully arrived (`Response::elapsed`), the limit the file calls `max_elapsed_ms`. The response's Checks tab and `run`/`suite` keep their words (`first byte 812 ms, limit 500 ms`, `total 900 ms, …`). | you: "how about 'first byte (ms)' and 'last byte (ms)'" (Q3) |
 | H3 | The list of jq checks says it is jq: its header reads `JQ CHECK`, its add row `+ Add jq check`, the footer's add chip `add jq check`. A new check's empty input shows, muted, `a jq filter that must give true`. | mine |
 | H4 | The footer's centre line shows the text of the input under the keyboard cursor, closed or open, on every text input that has hover text (the list above, with a jq check row and `+ Add jq check` added; those two show it on hover too). | you: "show the hover text for an input when it is selected"; which inputs: mine (approved) (Q1: A); the jq rows: mine |
@@ -760,9 +760,10 @@ fields and so on); the keyboard cursor's text for buttons and toggles
   table of words; a check row's text is a new arm there.
 - **As built (2026-11-17, mine).** The placeholder is
   `LineInput::placeholder_line` (the value popup's `(not set)` draws through
-  it too); `CHECK_FIELDS` holds a `CheckField { label, placeholder, alone,
-  hint }` each, `alone` being what the well shows instead while no other
-  check is set (`None` for the limits, whose words don't change). The
+  it too); `CHECK_FIELDS` holds a `CheckField { label, placeholder, hint }`
+  each, and the empty well shows its `placeholder` (until #338, 2026-11-21,
+  a field also held `alone`, the status well's words while no other check
+  was set). The
   open name cell's line is made by the table's row painter and handed to
   `paint_cell_edit`. A jq row's text comes from
   `TableSpec::cell_hint` (`None` on the other tables), read by `hint_for`'s
