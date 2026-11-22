@@ -3149,7 +3149,9 @@ impl App {
     /// New variable prompt, filled with the name. It only declares the
     /// variable, since the token is already in the text (#332). It opens
     /// the same wherever the caret is, so it never has to guess where a
-    /// pick from the insert picker would land.
+    /// pick from the insert picker would land. A name that can't be
+    /// declared, such as a selector's own name or a reserved table name,
+    /// opens it too, and confirming it is refused with an error toast.
     fn open_define_flow(&mut self, name: &str) -> bool {
         self.push_modal(Modal::Prompt {
             title: "New variable".into(),

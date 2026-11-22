@@ -32390,6 +32390,43 @@ fn an_undefined_names_edit_pill_with_nowhere_to_insert_only_declares_it() {
     assert_eq!(app.focus, PaneId::Sidebar);
 }
 
+/// A token holding a selector's own name, not one of its fields, resolves
+/// to nothing, so its edit pill opens the same New variable prompt.
+/// Confirming it is refused, since the name is taken, and nothing changes.
+#[test]
+fn an_undefined_names_edit_pill_on_a_selectors_own_name_is_refused_on_confirm() {
+    let (mut app, dir, _out) = tooltip_app("account");
+    let vars = dir.path().join("variables.toml");
+    let mut text = std::fs::read_to_string(&vars).unwrap();
+    text.push_str("\n[selectors.account]\nfields = [\"account_id\", \"account_key\"]\n");
+    std::fs::write(&vars, &text).unwrap();
+    app.update(Action::ReloadProjectFiles);
+    assert!(app.variables().selectors.contains_key("account"));
+    hover_token(&mut app, "account");
+    assert_eq!(
+        app.hint_ctx(&Hit::TipEdit("account".into())).tip_edit,
+        crate::hint::TipEditVerb::Define
+    );
+    click_hit(&mut app, Hit::TipEdit("account".into()));
+    assert!(
+        matches!(
+            app.modals.top(),
+            Some(Modal::Prompt { kind: PromptKind::NewVariable, input, .. })
+                if input.text() == "account"
+        ),
+        "the New variable prompt, filled with the name"
+    );
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(
+        app.toasts.messages().contains(&"\"account\" already exists"),
+        "{:?}",
+        app.toasts.messages()
+    );
+    assert_eq!(std::fs::read_to_string(&vars).unwrap(), text, "variables.toml unchanged");
+    assert!(!app.variables().vars.contains_key("account"));
+    assert_eq!(app.editor.url.text(), "{{account}}/x", "the URL as it was");
+}
+
 /// A field takes a token, but the pointer's tip is on a token away from the
 /// caret: the pill only declares the name, and nothing goes in at the
 /// caret (#332). Here the body holds the caret while the URL's token is
