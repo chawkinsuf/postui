@@ -27543,6 +27543,14 @@ fn pluck_where_and_collect_compose_onto_the_filter_whose_output_is_on_screen() {
     run_menu_item(&mut app, "Pluck field\u{2026}", 1);
     assert_eq!(app.session.response.jq_text(), ".data | .items | map(.status)");
 
+    app.update(Action::JqApply(".data".into()));
+    app.update(Action::JqApply(".data | select(".into()));
+    right_click_row(&mut app, "\"items\"");
+    run_menu_item(&mut app, "Where field\u{2026}", 1);
+    let text = ".data | .items | map(select(.status == ))";
+    assert_eq!(app.session.response.jq_text(), text);
+    assert_eq!(app.session.response.jq_bar().input.cursor(), text.chars().count() - 2);
+
     // Two outputs on screen under a broken filter: Collect wraps the
     // filter that made them.
     app.update(Action::JqApply(".data.items[]".into()));
@@ -27572,6 +27580,40 @@ async fn a_verb_over_a_run_in_flight_replaces_the_typed_text_and_ctrl_z_brings_i
     app.capture_undo();
     assert!(app.session.response.jq_focused(), "the bar has the caret");
     app.handle_key(ctrl('z'));
+    app.sync_jq();
+    assert_eq!(app.session.response.jq_text(), ".data.items | map(.id)");
+}
+
+/// #337: as above with the bar blurred before the right-click: the blur
+/// records the typed text as its own step, so one undo brings it back.
+/// `capture_undo` runs after each event, as the event loop runs it.
+#[tokio::test]
+async fn a_verb_over_a_run_in_flight_in_a_blurred_bar_is_undone_in_one_step() {
+    let mut app = App::new_for_test();
+    ready_response(&mut app, JQ_BODY);
+    app.capture_undo();
+    app.handle_key(alt('q'));
+    app.capture_undo();
+    for c in ".data.items | map(.id)".chars() {
+        app.handle_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+        app.capture_undo();
+    }
+    // A click on the response body blurs the bar.
+    render_once(&mut app);
+    let pane = app.hits.rect_of(&Hit::Pane(PaneId::Response)).expect("response pane registered");
+    app.handle_mouse(left_down(pane.x + 1, pane.y + pane.height / 2));
+    app.capture_undo();
+    assert!(!app.session.response.jq_focused());
+    assert!(app.session.response.jq_bar().pending.is_some(), "the run is in flight");
+    assert_eq!(app.session.response.jq_tree_code(), None, "the body tree is on screen");
+    let steps = app.history.undo_len();
+    right_click_row(&mut app, "\"items\"");
+    app.capture_undo();
+    run_menu_item(&mut app, "Pluck field\u{2026}", 1);
+    app.capture_undo();
+    assert_eq!(app.session.response.jq_text(), ".data.items | map(.status)");
+    assert_eq!(app.history.undo_len(), steps + 1, "the verb is its own step");
+    app.update(Action::Undo);
     app.sync_jq();
     assert_eq!(app.session.response.jq_text(), ".data.items | map(.id)");
 }

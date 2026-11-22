@@ -11276,7 +11276,7 @@ impl App {
         // landed yet, leaves another tree up, the clicked path belongs to
         // *that* tree; piped through the bar's text it would name something
         // else. So every verb here replaces the bar's text, typed text whose
-        // run is still in flight included, and ctrl+z brings that text back.
+        // run is still in flight included.
         let bar = response.jq_tree_code().unwrap_or("");
         let path = tree.jq_path_of(full);
         let multi = response.jq_output_count() > 1;

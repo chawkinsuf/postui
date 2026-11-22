@@ -525,8 +525,7 @@ because they're easy to get wrong reading the code cold:
   the chooser composes onto that filter even if the tree changed while
   the menu or chooser was open. Text typed into the bar whose run hasn't
   landed (a large body's run in flight) is not the tree on screen either,
-  so these verbs replace it, as the others already did; ctrl+z brings it
-  back.
+  so these verbs replace it, as the others already did.
   *Then (task #337, after review block 1, `mine (approved)`):* Collect
   into array is built in the menu as an apply of `[ <filter> ]`, as Count
   is, so it lands in the scratch like every other verb and never rewrites

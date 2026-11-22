@@ -12,7 +12,7 @@ change the project file format.
   build on the filter whose output is on screen, as the tree's other menu
   items do. While the jq bar held a filter that showed nothing new (one
   that gave `null`, or one with an error that left the last good tree up),
-  they built on the bar's text instead and gave an error.
+  they built on the bar's text instead.
 - Collect into array on a saved view no longer rewrites the view: like the
   tree's other menu items, it leaves the view as it was and puts its
   filter in the bar with no view picked. One undo brings the view back.
