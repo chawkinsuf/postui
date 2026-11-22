@@ -689,6 +689,18 @@ enum CreateOutcome {
     Opened,
 }
 
+/// The field `Action::InsertVarText` puts a `{{token}}` into
+/// (`App::var_insert_target`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VarInsertTarget {
+    /// The open URL line.
+    Url,
+    /// The open cell on the Params, Headers or Vars tab.
+    Cell,
+    /// The body.
+    Body,
+}
+
 /// Picks the startup root and what to do about it, given the registry, an
 /// optional CLI-supplied root, and the platform's default project
 /// directory. Only touches the filesystem via `is_project`'s single-file
@@ -3150,6 +3162,50 @@ impl App {
         }
         self.push_modal(Modal::VarPicker(state));
         true
+    }
+
+    /// The create flow for a name defined nowhere, from
+    /// `Action::OpenVarTokenPopup`: the insert picker seeded with the
+    /// name, whose "new variable…" row declares it and puts its token in
+    /// the field. With no field to take a token (#332), every pick there
+    /// would end in "nowhere to insert", so the New variable prompt opens
+    /// instead, filled with the name, and only declares it: the token is
+    /// already in the text.
+    fn open_define_flow(&mut self, name: &str) -> bool {
+        if self.var_insert_target().is_some() {
+            return self.open_insert_var_picker(false, Some(name));
+        }
+        self.push_modal(Modal::Prompt {
+            title: "New variable".into(),
+            input: LineInput::new(name),
+            kind: PromptKind::NewVariable,
+            revealed: false,
+        });
+        true
+    }
+
+    /// Where `Action::InsertVarText` puts a `{{token}}` outside a field the
+    /// vim engine runs: the open URL line, an open cell on the Params,
+    /// Headers or Vars tab, or the body. `None` is "nowhere to insert".
+    fn var_insert_target(&self) -> Option<VarInsertTarget> {
+        if self.focus != PaneId::Editor {
+            return None;
+        }
+        if self.editor.url_open() {
+            return Some(VarInsertTarget::Url);
+        }
+        if self.editor.sub_focus != SubFocus::Content {
+            return None;
+        }
+        match self.editor.active_tab {
+            EditorTab::Params | EditorTab::Headers | EditorTab::Vars
+                if self.editor.table.editing.is_some() =>
+            {
+                Some(VarInsertTarget::Cell)
+            }
+            EditorTab::Body => Some(VarInsertTarget::Body),
+            _ => None,
+        }
     }
 
     /// Bookkeeping for the tooltip's two dwells: how long (wall-clock) the
@@ -6995,7 +7051,7 @@ impl App {
                             .find(|(_, s)| s.fields.contains(&name))
                             .map(|(n, _)| n.clone())
                         else {
-                            return self.open_insert_var_picker(false, Some(&name));
+                            return self.open_define_flow(&name);
                         };
                         return self.open_select_picker(name, selector);
                     }
@@ -7023,14 +7079,14 @@ impl App {
                     None => {}
                 }
                 // Undeclared: a request-scoped or stray env value still has
-                // a value to edit; a name defined nowhere gets the insert
-                // picker, whose "new variable…" row is the create flow.
+                // a value to edit; a name defined nowhere gets the create
+                // flow.
                 let has_value = self.editor.variables.contains_key(&name)
                     || self.resolved().values.contains_key(&name);
                 if has_value {
                     self.open_edit_value_popup(&name)
                 } else {
-                    self.open_insert_var_picker(false, Some(&name))
+                    self.open_define_flow(&name)
                 }
             }
             Action::ConfirmEditVarValue { name, value, destination } => {
@@ -7162,27 +7218,23 @@ impl App {
                 if self.vim_insert(&text, whole) {
                     return true;
                 }
-                if self.focus == PaneId::Editor && self.editor.url_open() {
-                    self.editor.url.put_var(&text, whole);
-                } else if self.focus == PaneId::Editor
-                    && matches!(
-                        self.editor.active_tab,
-                        EditorTab::Params | EditorTab::Headers | EditorTab::Vars
-                    )
-                    && self.editor.sub_focus == SubFocus::Content
-                    && self.editor.table.editing.is_some()
-                {
-                    let edit = self.editor.table.editing.as_mut().unwrap();
-                    edit.input.put_var(&text, whole);
-                } else if self.focus == PaneId::Editor
-                    && self.editor.active_tab == EditorTab::Body
-                    && self.editor.sub_focus == SubFocus::Content
-                {
-                    self.editor.body_put_var(&text, whole);
-                    self.turn_on_body_vars();
-                } else {
-                    self.toasts
-                        .push("nowhere to insert — focus a text field first", ToastKind::Warning);
+                match self.var_insert_target() {
+                    Some(VarInsertTarget::Url) => self.editor.url.put_var(&text, whole),
+                    Some(VarInsertTarget::Cell) => {
+                        if let Some(edit) = self.editor.table.editing.as_mut() {
+                            edit.input.put_var(&text, whole);
+                        }
+                    }
+                    Some(VarInsertTarget::Body) => {
+                        self.editor.body_put_var(&text, whole);
+                        self.turn_on_body_vars();
+                    }
+                    None => {
+                        self.toasts.push(
+                            "nowhere to insert — focus a text field first",
+                            ToastKind::Warning,
+                        );
+                    }
                 }
                 true
             }

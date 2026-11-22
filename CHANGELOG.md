@@ -12,6 +12,13 @@ change the project file format.
   `any code below 400`, without the `run and suite:` it began with while
   the request had no other check.
 
+### Fixed
+
+- The edit button on the tooltip of a variable that isn't defined, with no
+  text field open, now asks for the new variable's name and creates it. It
+  used to open the insert list, where every choice, creating the variable
+  included, ended in a "nowhere to insert" warning.
+
 ## [0.5.1] - 2026-11-21
 
 A request's `[checks]` status can now name ranges and comparisons, such as
