@@ -251,11 +251,12 @@ time, then `match` or `differs`, with what differs under it, and a bar for
 each side shows how far it has got; the screen stays with the slower side.
 The totals end with each side's time over the requests that passed their
 checks on both sides. Times are shown, never compared. In `-i`, the Compare
-row turns a compare run on, and Tab on a row with two values moves from
-changing both sides at once to side B alone, then side A alone. A row whose
-two values differ starts on side B. After one side's environment is changed
-alone, the selector rows that changed with it and now differ start on that
-side.
+row turns a compare run on, and the rows with two values change on both
+sides at once. Tab on such a row moves to side B alone, then side A alone,
+then both again, and the other rows follow: the side stays as you move
+between them, until the next Tab. The cursor's row highlights the value on
+that side, or both. On both, a row whose two values differ takes side A's
+next value on both sides.
 
 A request passes only when both sides pass their checks and the two
 responses match, so two sides that fail alike still fail. A request that is
