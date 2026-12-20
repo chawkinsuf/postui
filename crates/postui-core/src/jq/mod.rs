@@ -407,18 +407,36 @@ pub fn check(code: &str) -> Result<(), JqError> {
     with_compiled(code, |_| Ok(()))
 }
 
-/// The filter that removes `entry` from a value, or gives the value back
-/// unchanged when jq can't apply it there. jaq's `del` fails on a path
-/// that finds nothing (`del(.a.b)` on `{}`, `del(.items[].id)` where
-/// `items` is a string), where jq's gives the value back; the `try` gives
-/// back the value in every such case (#346, probed on jaq-core 3.1.1).
+/// The filter that removes `entry` from a value as jq's `del` does
+/// (`delpaths([path(entry)])`): every path it finds is deleted, the last in
+/// sort order first, so deleting an array item doesn't move the items
+/// still to delete. Probed on jaq-core 3.1.1 (#346), jaq's own builtins
+/// don't do that:
+/// - jaq's `del(f)` is `f |= empty`, which fails on a path through a null
+///   (`.items[].id` over `[{"id":1},null]`) and so removes nothing at all,
+///   and deletes `.[0,1]` one index after the other (`[1,2,3]` gives
+///   `[2]`, jq's `[3]`).
+/// - jaq's `delpaths` fails on a path through a null too, and walks the
+///   whole value once per path (1.8 s for 10,000 paths in a debug build).
+///
+/// So the paths are taken with `path`, those whose parent is null dropped
+/// (jq deletes nothing there and goes on), and the rest deleted in one
+/// `del`. An entry jq can't apply to the value at all, whose `path` fails
+/// (`.items[].id` where `items` is a string), removes nothing from it: the
+/// rule of spec §8.3, which the outer `try` keeps.
 fn removal(entry: &str) -> String {
-    format!(". as $v | try del({entry}) catch $v")
+    format!(
+        ". as $v | try ((. as $w | [path({entry})] | unique \
+         | map(select(. as $p | $w | getpath($p[:-1]) != null)) | reverse) as $ps \
+         | del(getpath($ps[]))) catch $v"
+    )
 }
 
 /// `doc` with every path of `paths` removed from each value, as jq's `del`
 /// removes it. A path that finds nothing, or that jq can't apply to a value,
-/// removes nothing from that value. `Err` only when the run is stopped at `limit`.
+/// removes nothing from that value. `Err` when the run is stopped at `limit`,
+/// or when the removal doesn't give back one value for each value (`.` as a
+/// path deletes the whole value), rather than a document that lost values.
 /// Callers check that each path compiles first (`skip_compiles`).
 ///
 /// One run removes every path, in order, so `limit` covers the whole
@@ -435,18 +453,29 @@ pub fn without(
     with_compiled(&code, |filter| {
         with_limit(limit, None, |stop| {
             let mut values = Vec::with_capacity(doc.0.len());
-            // The `try` catches every error a value's removal can raise.
+            // The `try` catches every error jq raises on a value; one that
+            // gets past it ends the run rather than dropping the value.
             for_each_output(filter, doc, stop, |item| {
-                values.extend(item.ok());
+                values.push(item?);
                 Ok(ControlFlow::Continue(()))
             })?;
+            if values.len() != doc.0.len() {
+                return Err(JqError::Runtime {
+                    message: format!(
+                        "removing the skip paths left {} of {} values",
+                        values.len(),
+                        doc.0.len()
+                    ),
+                });
+            }
             Ok(JqDocument(values.into()))
         })
     })
 }
 
-/// Whether `entry` is usable as a skip path: it compiles alone and inside `del(…)`.
-/// Alone, so an entry can't close the `del(` it is put in (`.a) | (.b`).
+/// Whether `entry` is usable as a skip path: it compiles alone and inside
+/// the removal filter (`path(…)`). Alone, so an entry can't close the
+/// `path(` it is put in (`.a) | (.b`).
 pub fn skip_compiles(entry: &str) -> Result<(), JqError> {
     check(entry)?;
     check(&removal(entry))
@@ -1153,6 +1182,62 @@ mod tests {
         let limit = std::time::Duration::from_millis(50);
         let err = without(&doc(), &[".[last(range(1e12))]".to_string()], limit).unwrap_err();
         assert_eq!(err.stopped_at(), Some(limit), "{err:?}");
+    }
+
+    /// jaq's own `del` fails on a path through a null and removes nothing;
+    /// jq's deletes every path it finds (#346 review round 1).
+    #[test]
+    fn a_path_through_a_null_removes_what_it_finds_and_the_next_path_still_applies() {
+        for (body, paths, want) in [
+            (
+                r#"{"items":[{"m":{"t":1}},{"m":null}],"z":1}"#,
+                &[".items[].m.t", ".z"][..],
+                r#"{"items":[{"m":{}},{"m":null}]}"#,
+            ),
+            (
+                r#"{"items":[{"id":1},null],"z":1}"#,
+                &[".items[].id", ".z"],
+                r#"{"items":[{},null]}"#,
+            ),
+            (
+                r#"{"items":[{"m":{"t":{"u":1}}},{"m":null},{"m":{"t":null}}]}"#,
+                &[".items[].m.t.u"],
+                r#"{"items":[{"m":{"t":{}}},{"m":null},{"m":{"t":null}}]}"#,
+            ),
+            // As jq's `del`: every path at once, so removing one item
+            // doesn't move the next (jaq's own `del` gives `[2]`).
+            ("[1,2,3]", &[".[0,1]"], "[3]"),
+            ("[1,2,3]", &[".[0,0]"], "[2,3]"),
+        ] {
+            let got = without_all(&JqDocument::parse(body).unwrap(), paths);
+            assert!(
+                same(&got, &JqDocument::parse(want).unwrap()),
+                "{body}: {:?}",
+                outputs(".", &got)
+            );
+        }
+    }
+
+    /// A removal that leaves a value with no output fails the call rather
+    /// than shortening the document.
+    #[test]
+    fn a_removal_that_drops_a_whole_value_is_an_error() {
+        let err =
+            without(&JqDocument::parse("1 2").unwrap(), &[".".to_string()], LIMIT).unwrap_err();
+        assert_eq!(err.stopped_at(), None, "{err:?}");
+        assert_eq!(err.message(), "removing the skip paths left 0 of 2 values");
+    }
+
+    /// jaq's `delpaths` walks the whole document once per path (1.8 s for
+    /// 10,000 paths in a debug build, measured); the removal walks it once.
+    #[test]
+    fn a_path_found_in_many_items_is_removed_in_one_walk() {
+        let items: Vec<String> = (0..20_000).map(|n| format!(r#"{{"id":{n},"n":"x"}}"#)).collect();
+        let big = JqDocument::parse(&format!(r#"{{"items":[{}]}}"#, items.join(","))).unwrap();
+        let started = std::time::Instant::now();
+        let got = without_all(&big, &[".items[].id"]);
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
+        assert_eq!(outputs("[.items[] | select(has(\"id\"))] | length", &got), ["0"]);
     }
 
     #[test]
