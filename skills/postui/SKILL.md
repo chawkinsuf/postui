@@ -99,6 +99,13 @@ postui suite [--space S] [--env E] [--select SELECTOR=OPTION]... [--var NAME=VAL
   when there's no terminal; pass `--plain` if your shell runs under a
   pseudo-terminal. Don't use `-i` (it opens a picker for a person). Use
   `--jobs N` (N at once) only when the requests don't depend on each other.
+- `suite --against E` or `--compare exact|shape` is a compare run: every
+  request goes to two sides at once (two environments, or one with
+  different selections or variables), and a request fails unless both
+  sides pass their checks and the two responses match. It sends every
+  request twice, so each request's side effects happen twice: a request
+  that creates, changes or deletes something does it on both sides. Its
+  flags, the `[compare]` skip lists and its JSON are in `reference.md`.
 - A request's `[checks]` (see the reference) say what a right answer is:
   `status` the statuses that pass (codes, ranges like `"200-299"` and
   comparisons like `"< 400"`), `max_ttfb_ms` and `max_elapsed_ms` time
@@ -111,7 +118,8 @@ postui suite [--space S] [--env E] [--select SELECTOR=OPTION]... [--var NAME=VAL
   looking.
 - Exit codes: 0 fine; 1 a status of 400 or more (without a `status` check),
   a failed check, a send or prepare error, a failed jq filter, or (suite)
-  any of these; 2 a mistake in the command or the project.
+  any of these, or two responses that differ in a compare run; 2 a mistake
+  in the command or the project.
 - Sends time out after 30 s by default (`--timeout 0` for none).
 
 `run` and `suite` write nothing into the project.

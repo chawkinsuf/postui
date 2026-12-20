@@ -68,6 +68,9 @@ name = "Staging"
   --jq`/`--view`, and the TUI's jq bar and its key completion. Quitting the
   TUI doesn't wait for a run still going. A top-level key, above the
   tables. Leave it out unless a filter over a large body needs longer.
+- `[compare]`: what a compare run leaves out of every request's comparison,
+  `skip_headers` and `skip` ([A compare run](#a-compare-run)). A request
+  file's own `[compare]` adds to it.
 
 ## variables.toml
 
@@ -265,6 +268,8 @@ jq = [
   in each pays for the connection and later ones reuse it, and `--jobs N`
   runs requests side by side, which can slow each one. A limit never cuts a
   request short; `--timeout` does that.
+- `[compare]`: this request's own `skip_headers` and `skip`, added to
+  `project.toml`'s ([A compare run](#a-compare-run)).
 - postui adds `Accept: application/json` unless the request sets `Accept`,
   and the HTTP client adds `Host`, `Content-Length` and the like.
 - Any other key is an error: `check` names the file.
@@ -291,3 +296,114 @@ whole value instead (`base_url = "https://staging.example.com"`).
 
 `postui vars` shows each variable's source; `postui run <slug> --dry-run`
 shows the request filled in.
+
+## A compare run
+
+```
+postui suite [--env E] [--against E] [--compare exact|shape]
+             [--select SELECTOR=OPTION]... [--select-a …]... [--select-b …]...
+             [--var NAME=VALUE]... [--var-a …]... [--var-b …]...
+             [--space S] [-j N] [--plain] [--json] [-o FILE] [--timeout SECS]
+```
+
+- A `suite` given `--against` or `--compare` sends every request on two
+  sides at once. Side A uses `--env` (else the environment postui has open),
+  side B `--against` (else side A's environment). `--compare` is `exact`
+  (the default) or `shape`.
+- `--select` and `--var` set both sides; `--select-a` and `--var-a` side A
+  only, `--select-b` and `--var-b` side B only. A selector or variable is
+  given once a side: `--select region=east --select-a region=west` is an
+  error. A one-side flag needs `--against` or `--compare`. Without flags,
+  each side has the user's saved selections for its environment.
+- `-j N` is N at once on each side, and neither side waits for the other.
+- Every request is sent twice, once a side: a request that creates, changes
+  or deletes something does it on both. Two sides on one server share its
+  load, so each is timed while the server also serves the other.
+- A request passes only when both sides pass their checks and the two
+  responses match; two sides that fail alike still fail. Times are shown,
+  never compared. Exit 1 when any request failed.
+- `exact` compares the status, every header (names in any case, a repeated
+  header as its values in order) except `date`, `age`, `content-length` and
+  `skip_headers`, and the body. A body is JSON only when it is valid UTF-8
+  and parses (a stream value by value; SSE by its events' JSON data only,
+  so event names, ids and `[DONE]` aren't compared). Two JSON bodies compare
+  as values after the `skip` paths are removed: key order doesn't count,
+  array order and length do. Two other bodies compare as bytes; JSON on one
+  side only differs.
+- `shape` compares the status, `content-type`'s media type, and, when both
+  bodies are JSON, their structure, never values: an array's items merge
+  into one shape (length doesn't count, an empty array matches any), a key
+  some items lack counts as there, and a place only null on one side
+  matches anything. A key one side never has differs, and so do different
+  kinds (a string against a number, or always a string against sometimes a
+  number).
+- `[compare]` (in `project.toml` and request files, added together):
+  `skip_headers`, header names, and `skip`, jq paths removed from both JSON
+  bodies as jq's `del` removes them:
+
+  ```toml
+  [compare]
+  skip_headers = ["x-request-id", "etag"]
+  skip = ['.timestamp', '.items[].id']
+  ```
+
+  A path that finds nothing in a body, or can't apply to it, removes
+  nothing. jaq refuses some paths jq accepts, and those remove nothing from
+  that body: a slice of a null or missing value (`.items[].tags[1:]` where
+  some `tags` is null), and any float index, even `1.0` or `2/2`. A path
+  that doesn't compile fails the request's comparison, and `check` reports
+  it. Removing is bound by `jq_limit_ms`; one stopped there fails the
+  comparison. Any other key is an error. postui 0.5.1 and older can't read
+  a file holding the table. Run with two identical sides (`--compare exact`
+  alone) to see which fields change between calls: those go in the lists.
+- Sides are named by their environments' display names when those differ,
+  else `A` and `B`. The text gives a row a request (each side's status and
+  time, `match`, `differs` or `-` when there was no comparison, the method
+  and slug), each side's send error or failed checks (`<side>: …`) and what
+  differs under it, then the totals and each side's time over the requests
+  that passed their checks on both sides.
+- `--json`:
+
+  ```json
+  {
+    "compare": "exact",
+    "sides": [{"label": "v1", "environment": "v1"}, {"label": "v2", "environment": "v2"}],
+    "space": null,
+    "jobs": 3,
+    "results": [
+      {
+        "request": "main/users/list",
+        "method": "GET",
+        "sides": [
+          {"url": "…", "status": 200, "ttfb_ms": 70, "elapsed_ms": 80, "size": 512,
+           "error": null, "checks": [], "passed": true},
+          {"url": "…", "status": 200, "ttfb_ms": 300, "elapsed_ms": 310, "size": 512,
+           "error": null, "checks": [], "passed": true}
+        ],
+        "match": false,
+        "differences": [
+          {"kind": "body", "at": ".items[3].email", "a": "\"x@a\"", "b": "\"x@b\"",
+           "line": "body differs at .items[3].email"}
+        ],
+        "more_differences": 0,
+        "passed": false
+      }
+    ],
+    "totals": {"requests": 40, "passed": 32, "failed": 8, "elapsed_ms": 14700,
+               "compared_requests": 36, "compared_ms": [14290, 36150]},
+    "warnings": [],
+    "output_file": null
+  }
+  ```
+
+  A result's `sides`, side A first, each hold that side's URL, status,
+  times, size, error and checks as an ordinary suite result does, and
+  whether that side passed. `match` is `null` when a side had no response.
+  Each difference has `kind` (`status`, `header`, `body`, `shape` or
+  `skip`), `at` (the header name, the body path, `line N` for text, the
+  skip entry, or `null`), `a` and `b` (the two values as short text,
+  masked and clipped; for a key or header on one side only, that side's
+  value and `null` on the other), and `line`, the line the text prints. At
+  most 100 are listed; `more_differences` counts the rest.
+  `totals.compared_ms` is each side's `elapsed_ms` summed over the
+  `compared_requests` that passed their checks on both sides, side A first.

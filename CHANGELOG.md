@@ -6,6 +6,26 @@ change the project file format.
 
 ## [Unreleased]
 
+### Added
+
+- A compare run: `postui suite --against <env>` (or `--compare exact|shape`)
+  sends every request to two sides at once, each an environment with its
+  own selections and variables, and says for each request whether the two
+  responses match. `exact`, the default, compares the status, the headers
+  and the body; `shape` compares the status, the media type and the body's
+  structure, for two services with different data. A request passes only
+  when both sides pass their checks and the responses match. At a terminal
+  both sides' columns fill in as their responses land, with a progress bar
+  for each side; `--plain` and `--json` report the same, and `-i` has a
+  Compare row. `--select-a`, `--select-b`, `--var-a` and `--var-b` set one
+  side, and `--jobs` counts per side. A `[compare]` table in `project.toml`
+  or a request file lists the headers (`skip_headers`) and body paths
+  (`skip`) a comparison leaves out, and `postui check` reports a `skip`
+  path that doesn't compile. Every request is sent twice, so one that
+  creates or deletes something does it on both sides. postui 0.5.1 and
+  older can't read a request file or `project.toml` that holds a
+  `[compare]` table; a file without one reads as before.
+
 ### Changed
 
 - An empty status check on the request's Checks tab now always reads

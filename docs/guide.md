@@ -227,3 +227,84 @@ of them. Any string reads as the request's Checks tab reads its text, so
 `postui suite` and `postui run` both evaluate them and say which failed. In
 the app, the request's Checks tab edits them and the response's Checks tab
 shows how the last send did.
+
+A compare run sends every request to two sides at once and says, for each,
+whether the two responses match. A side is an environment with its selector
+picks and variables, so the two sides can be two environments, or one
+environment with different picks:
+
+```sh
+# two environments, compared exactly
+postui suite --env v1 --against v2
+# one environment, two options of a selector
+postui suite --compare exact --select-a region=east --select-b region=west
+# two different services: status, media type and structure only
+postui suite --env legacy --against rewrite --compare shape
+```
+
+Side A uses `--env` (or the environment postui has open), side B uses
+`--against`, or side A's environment without it. `--select` and `--var` set
+both sides; `--select-a`, `--select-b`, `--var-a` and `--var-b` set one. Each
+side works down the list on its own, `--jobs N` at a time, and never waits
+for the other. At a terminal, each row shows both sides' mark, status and
+time, then `match` or `differs`, with what differs under it, and a bar for
+each side shows how far it has got; the screen stays with the slower side.
+The totals end with each side's time over the requests that passed their
+checks on both sides. Times are shown, never compared. In `-i`, the Compare
+row turns a compare run on, and Tab on a row with two values moves between
+changing both sides at once, side A alone and side B alone.
+
+A request passes only when both sides pass their checks and the two
+responses match, so two sides that fail alike still fail. A request that is
+meant to fail says so in its checks (`status = 404`), and then both sides
+pass.
+
+`exact`, the default, compares the status, every header but the skipped
+ones (names compare without case), and the body. A JSON body compares as
+values: key order and whitespace don't count, array order and length do,
+and a stream compares value by value. A body counts as JSON only when it is
+valid UTF-8 and parses; any other body compares as bytes, and a JSON body
+against one that isn't differs.
+
+`shape` is for two services with different data: it compares the status,
+the media type of `content-type`, and the body's structure, never its
+values. An array's items merge into one shape, so its length doesn't count
+and an empty array matches any array; a key some items lack still counts as
+there, and a key one side never has differs. A null is data: a place where
+one side has only nulls matches whatever the other side has there. Other
+kinds must agree, so a string against a number differs, and so does a field
+that is always a string on one side and sometimes a number on the other.
+Unless both bodies are JSON, `shape` compares nothing in them.
+
+A `[compare]` table says what a comparison leaves out:
+
+```toml
+[compare]
+skip_headers = ["x-request-id", "etag"]
+skip = ['.timestamp', '.items[].id']
+```
+
+It can go in `project.toml`, for every request, and in a request file, for
+that one; the two lists add together. `skip_headers` names headers not to
+compare, beside `date`, `age` and `content-length`, which never are. `skip`
+lists jq paths removed from both JSON bodies first, as jq's `del` removes
+them; a path that finds nothing in a body, or can't apply to it
+(`.items[]` where `items` is a string), removes nothing from it. A path
+that doesn't compile fails the request's comparison, and `postui check`
+reports it. Each removal is bound by the jq time limit (`jq_limit_ms`), and
+one stopped at it fails the comparison. A run with two identical sides
+shows what changes from one call to the next, which is what goes in these
+lists. An ordinary run ignores the table, but postui 0.5.1 and older can't
+read a file that has one.
+
+Two known limits. A server-sent events stream is compared by its events'
+JSON data only: event names, ids, comments and events whose data isn't JSON
+(`[DONE]`) are not compared. And jaq, the jq engine postui uses, refuses some
+skip paths that jq accepts, and such a path removes nothing from that body: a
+slice of a value that is null or missing (`.items[].tags[1:]` where some
+item's `tags` is null), and any float index, even a whole one like `1.0` or
+a computed `2/2`.
+
+Every request is sent twice, so a request that creates or deletes something
+does it on both sides. And two sides on one server share its load: each is
+timed while the server is also serving the other.
