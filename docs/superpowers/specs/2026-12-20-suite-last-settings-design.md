@@ -77,7 +77,7 @@ defaulted to `exact`). `--env`, `--space` and `--against` are still
 | L1 | After Enter in `suite -i`, the next `suite -i` on that project starts from the settings that run used | you |
 | L2 | A setting given on the command line wins over the last run's | you |
 | L3 | Row by row: the typed flag, else the last run's value, else today's default. `--compare` is the Compare row, `--space` Space, `--env` side A's Environment, `--against` side B's, `--select` a selector on both sides, `--select-a`/`--select-b` on one, `--jobs` At once. `--against` without `--compare` turns Compare on and keeps the last run's strictness if that was a compare run, else `exact`. A selector row, on each side: the typed `--select` if that side's environment has its option, else the last run's pick if it has that, else what the app has saved there | mine (the selector sentence: review round 1) |
-| L4 | What is remembered: Compare (`off`, `exact`, `shape`), Space, each side's Environment, each side's selector picks, At once. Not `--var`, `--var-a`, `--var-b` (they may be secrets, and the form never shows them), nor `--timeout`, `-o`, `--plain`, `--show-secrets`. Nor that a selector was left at `(none)`: see Costs | mine |
+| L4 | What is remembered: Compare (`off`, `exact`, `shape`), Space, each side's Environment, each side's selector picks, At once, and a compare run's Speed row (task #355, added 2026-12-20: `speed` when not `factor`; mine, applying L1). Not `--var`, `--var-a`, `--var-b` (they may be secrets, and the form never shows them), nor `--timeout`, `-o`, `--plain`, `--show-secrets`. Nor that a selector was left at `(none)`: see Costs | mine |
 | L5 | Saved when Enter is pressed, whatever the run then does (a failure, a Ctrl+C mid-run). Esc, `q` and Ctrl+C in the form save nothing | mine (approved), 2026-12-20, question 2: A. Not picked: saved only after a run that finishes |
 | L6 | Only `-i` reads or writes it. `postui suite` without `-i`, and `postui run`, are as before and write nothing | mine (approved), 2026-12-20, question 3: A, for `postui suite` without `-i` (the ticket is about `-i`). Not picked: plain `postui suite` starts from the remembered settings too. `postui run` was not asked about: mine |
 | L7 | Kept per project, in the project's local folder: `.postui/suite.toml`, a file of its own | mine (approved), 2026-12-20, question 1: A. Not picked: the user's config folder, keyed by the project's path |
@@ -142,6 +142,7 @@ has saved.
 compare = "exact"   # left out for an ordinary run
 space = "admin"     # left out for all
 jobs = 3
+speed = "diff"      # a compare run's Speed row, left out at factor (task #355)
 
 [a]
 environment = "v1"

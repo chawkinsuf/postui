@@ -1606,9 +1606,10 @@ fn suite_compare_plain_text() {
     assert_eq!(out.status.code(), Some(1), "{out:?}");
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
     assert!(text.starts_with("suite  environment v1 / v2  space (all)  compare exact\n"), "{text}");
+    // #355: the factor before `match`, the default `--speed`.
     assert_eq!(
-        untimed(row_of(&text, "main/same")),
-        [["200", "#", "ms", "200", "#", "ms", "match", "GET", "main/same"]],
+        unfactored(row_of(&text, "main/same")),
+        [["200", "#", "ms", "200", "#", "ms", "#x", "match", "GET", "main/same"]],
         "{text}"
     );
     // #354: the rows are headed by each side's label, over its status.
@@ -1622,8 +1623,8 @@ fn suite_compare_plain_text() {
     }
     let diff = row_of(&text, "main/diff");
     assert_eq!(
-        untimed(diff),
-        [["200", "#", "ms", "200", "#", "ms", "differs", "GET", "main/diff"]],
+        unfactored(diff),
+        [["200", "#", "ms", "200", "#", "ms", "#x", "differs", "GET", "main/diff"]],
         "{text}"
     );
     // What differs is under its row, indented.
@@ -1634,19 +1635,52 @@ fn suite_compare_plain_text() {
         "{text}"
     );
     assert!(text.contains("\n2 requests, 1 passed, 1 failed, "), "{text}");
-    let last = text.lines().last().unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    let [.., sums, speed] = lines.as_slice() else { panic!("{text}") };
     assert!(
-        last.starts_with("v1 ")
-            && last.contains(" ms, v2 ")
-            && last.ends_with(" ms over the 2 requests that passed their checks on both sides"),
+        sums.starts_with("v1 ")
+            && sums.contains(" ms, v2 ")
+            && sums.ends_with(" ms over the 2 requests that passed their checks on both sides"),
         "{text}"
     );
+    // #355: side B's time against side A's, with the counts of the two.
+    // Two sums that land on the same millisecond read `v2 and v1 equal`.
+    let overall = speed.starts_with("v2 and v1 equal overall, ")
+        || (speed.starts_with("v2 ") && speed.contains(" v1 overall, "));
+    assert!(overall, "{text}");
+    let counted: usize = ["slower on ", "faster on ", "equal on "]
+        .iter()
+        .filter_map(|what| speed.split(what).nth(1))
+        .map(|rest| rest.split([' ', ',']).next().unwrap().parse::<usize>().unwrap())
+        .sum();
+    assert_eq!(counted, 2, "{text}");
     let sorted = |mut seen: Vec<String>| {
         seen.sort();
         seen
     };
     assert_eq!(sorted(a.seen()), ["GET /ok", "GET /ok"]);
     assert_eq!(sorted(b.seen()), ["GET /ok", "GET /other"]);
+
+    // `--speed none`: the rows and the totals as before #355.
+    let out = home.run(&[
+        "suite",
+        "-p",
+        s(&root),
+        "--env",
+        "v1",
+        "--against",
+        "v2",
+        "--plain",
+        "--speed",
+        "none",
+    ]);
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert_eq!(
+        untimed(row_of(&text, "main/same")),
+        [["200", "#", "ms", "200", "#", "ms", "match", "GET", "main/same"]],
+        "{text}"
+    );
+    assert!(text.trim_end().ends_with("passed their checks on both sides"), "{text}");
 
     // Side B given v1's path: every request matches.
     let out = home.run(&[
@@ -1698,6 +1732,14 @@ fn suite_compare_json() {
     assert_eq!(by("main/same")["match"], true);
     assert_eq!(by("main/same")["passed"], true);
     assert_eq!(by("main/diff")["match"], false);
+    // #355: which side was faster, on each request and in the totals.
+    for slug in ["main/same", "main/diff"] {
+        let faster = by(slug)["faster"].as_str().unwrap_or_default();
+        assert!(["a", "b", "same"].contains(&faster), "{slug}: {v}");
+    }
+    let counts = &v["totals"]["faster"];
+    let n = |side: &str| counts[side].as_u64().unwrap();
+    assert_eq!(n("a") + n("b") + n("same"), 2, "{v}");
     assert_eq!(by("main/diff")["passed"], false);
     assert!(!by("main/diff")["differences"].as_array().unwrap().is_empty(), "{v}");
     assert_eq!(by("main/diff")["sides"][0]["status"], 200);
@@ -1758,6 +1800,29 @@ fn suite_compare_writes_the_report_with_o() {
     assert!(v["output_file"].is_null(), "{v}");
     let warnings = v["warnings"].as_array().unwrap();
     assert!(warnings.iter().any(|w| w.as_str().unwrap().starts_with("could not write")), "{v}");
+}
+
+/// [`untimed`], with a row's time factor (`1.02x slower`, or `equal`) as
+/// `#x` (#355): it changes from run to run.
+fn unfactored(text: &str) -> Vec<Vec<String>> {
+    let factor = |word: &str| word.strip_suffix('x').is_some_and(|n| n.parse::<f64>().is_ok());
+    untimed(text)
+        .into_iter()
+        .map(|words| {
+            let mut out = Vec::new();
+            let mut words = words.into_iter().peekable();
+            while let Some(word) = words.next() {
+                let worded = matches!(words.peek().map(String::as_str), Some("slower" | "faster"));
+                if word == "equal" || (factor(&word) && worded) {
+                    words.next_if(|w| w == "slower" || w == "faster");
+                    out.push("#x".to_string());
+                } else {
+                    out.push(word);
+                }
+            }
+            out
+        })
+        .collect()
 }
 
 /// `text` with every time (a number before `ms`) as `#` and the columns'

@@ -13,6 +13,7 @@ use super::super::paint::{
     pad_right, plain, printable, seg, status_tone, time, toned,
 };
 use super::board::Cell;
+use super::speed::{self, Speed};
 use super::{ComparePlan, CompareResult};
 use crate::cli::out::count;
 use crate::ui::cells;
@@ -203,13 +204,20 @@ fn cell(cell: &Cell, now: Instant, frame: usize) -> Vec<Seg> {
 /// says the run ended before it was. `lead` is the rows' ([`lead`]): the
 /// name is padded to what the row's indent and method leave of it. `now`
 /// and `frame` drive the running times and spinners. The name is the
-/// segment [`fit`](super::super::paint::fit) shortens.
+/// segment [`fit`](super::super::paint::fit) shortens. `speed` says what
+/// the time column after side B's cell shows (#355): it stands before
+/// `match`, `differs` or `skipped`, blank on a row not compared, so those
+/// keep their column; a row with none of them has no column. It never
+/// shrinks: on a narrow terminal the band leaves it out whole
+/// ([`band_speed`]).
+#[allow(clippy::too_many_arguments)]
 pub(super) fn row(
     line: &Line,
     cells: Option<&[Cell; 2]>,
     done: Option<&CompareResult>,
     skipped: bool,
     lead: usize,
+    speed: Speed,
     now: Instant,
     frame: usize,
 ) -> Vec<Seg> {
@@ -258,17 +266,38 @@ pub(super) fn row(
     row.extend(cell(&sides[0], now, frame));
     row.push(toned(" │ ", Tone::Dim));
     row.extend(cell(&sides[1], now, frame));
-    if skipped {
-        row.push(toned("  ", Tone::Dim));
-        row.push(toned("skipped", Tone::Dim));
+    let tail = if skipped {
+        vec![toned("  ", Tone::Dim), toned("skipped", Tone::Dim)]
     } else {
         match done.and_then(CompareResult::matched) {
-            Some(true) => row.extend([plain("  "), toned("match", Tone::Ok)]),
-            Some(false) => row.extend([plain("  "), toned("differs", Tone::Bad)]),
-            None => {}
+            Some(true) => vec![plain("  "), toned("match", Tone::Ok)],
+            Some(false) => vec![plain("  "), toned("differs", Tone::Bad)],
+            None => Vec::new(),
         }
+    };
+    if !tail.is_empty() {
+        // No colour: a slower side fails nothing (R13).
+        let times = done.and_then(CompareResult::times).filter(|_| !skipped);
+        row.push(plain(speed::column(times, speed)));
+        row.extend(tail);
     }
     row
+}
+
+/// How wide [`row`] makes a finished request's row with `speed`, its name
+/// padded to `lead` and ending in `differs` or `skipped`, the longest of
+/// what ends a row: the lead, the icon and the gaps, both cells and the
+/// divider, the time column and the end.
+fn row_width(lead: usize, speed: Speed) -> usize {
+    lead + 5 + CELL_COL + 3 + CELL_COL + cells(&speed::column(None, speed)) + 2 + "differs".len()
+}
+
+/// What the band's rows show of the time column on a terminal `cols` wide
+/// (#355): `speed`, or none when a row with it would be wider. The column
+/// is display only, so it goes before the name and the verdict, whole and
+/// on every row alike.
+pub(super) fn band_speed(lead: usize, speed: Speed, cols: usize) -> Speed {
+    if row_width(lead, speed) > cols { Speed::Off } else { speed }
 }
 
 /// The lines under a final row, each indented 4 more than the row (`depth`
@@ -332,6 +361,12 @@ pub(super) fn side_totals(labels: &[String; 2], ms: [u64; 2], requests: usize) -
             Tone::Dim,
         ),
     ]
+}
+
+/// The finish's line under [`side_totals`]: side B's time against side
+/// A's (#355, R12), indented as it is, plain (R13).
+pub(super) fn speed_totals(summary: String) -> Vec<Seg> {
+    vec![plain(" ".repeat(8)), plain(summary)]
 }
 
 #[cfg(test)]
@@ -419,10 +454,17 @@ mod tests {
         ["v1".into(), "v2".into()]
     }
 
-    /// The row of a finished request named `Get user`, in a 10-column name.
+    /// The row of a finished request named `Get user`, in a 10-column name,
+    /// with no time column: `none` is the row as it was before #355.
     fn done_row(done: &CompareResult) -> String {
+        speed_row(done, Speed::Off)
+    }
+
+    /// [`done_row`] with the time column `speed` shows.
+    fn speed_row(done: &CompareResult, speed: Speed) -> String {
         let cells = landed(done);
-        text(&row(&request("Get user"), Some(&cells), Some(done), false, 20, Instant::now(), 0))
+        let now = Instant::now();
+        text(&row(&request("Get user"), Some(&cells), Some(done), false, 20, speed, now, 0))
     }
 
     /// The display column `text`'s `│` stands in.
@@ -514,16 +556,16 @@ mod tests {
             Cell::Landed(sent(200, 200)),
             Cell::Running { since: now - Duration::from_millis(2100) },
         ];
-        let r = row(&request("Update"), Some(&cells), None, false, 16, now, 2);
+        let r = row(&request("Update"), Some(&cells), None, false, 16, Speed::Both, now, 2);
         assert_eq!(text(&r), "    ⠹ GET    Update  ✓ 200  200 ms  │ ⠹       2.1 s ");
         assert_eq!(r[1].tone, Some(Tone::Spin));
         let waiting = [Cell::Waiting, Cell::Waiting];
-        let r = row(&request("Search"), Some(&waiting), None, false, 16, now, 2);
+        let r = row(&request("Search"), Some(&waiting), None, false, 16, Speed::Both, now, 2);
         assert_eq!(text(&r), "    · GET    Search  ·              │ ·             ");
         assert!(r[..6].iter().all(|s| s.tone == Some(Tone::Dim)));
         // One side landed, the other not started: the row has started.
         let cells = [Cell::Landed(sent(200, 60)), Cell::Waiting];
-        let r = row(&request("Search"), Some(&cells), None, false, 16, now, 2);
+        let r = row(&request("Search"), Some(&cells), None, false, 16, Speed::Both, now, 2);
         assert_eq!(text(&r), "    ⠹ GET    Search  ✓ 200   60 ms  │ ·             ");
     }
 
@@ -536,7 +578,7 @@ mod tests {
         let done = result([broken.clone(), broken], None);
         let cells = landed(&done);
         let line = Line::Request { depth: 1, index: 0, method: None, name: "x".into() };
-        let r = row(&line, Some(&cells), Some(&done), false, 9, Instant::now(), 0);
+        let r = row(&line, Some(&cells), Some(&done), false, 9, Speed::Both, Instant::now(), 0);
         assert_eq!(text(&r), "  !        x  main/x.toml: TOML parse error");
         let lines: Vec<String> =
             under(&done, &labels(), 1).iter().map(|s| text(std::slice::from_ref(s))).collect();
@@ -548,8 +590,149 @@ mod tests {
     #[test]
     fn a_skipped_row() {
         let cells = [Cell::Landed(sent(200, 60)), Cell::Skipped];
-        let r = row(&request("Search"), Some(&cells), None, true, 16, Instant::now(), 0);
-        assert_eq!(text(&r), "    – GET    Search  ✓ 200   60 ms  │ –               skipped");
+        let skipped = |speed| {
+            text(&row(&request("Search"), Some(&cells), None, true, 16, speed, Instant::now(), 0))
+        };
+        assert_eq!(
+            skipped(Speed::Off),
+            "    – GET    Search  ✓ 200   60 ms  │ –               skipped"
+        );
+        // #355: the time column is blank, so `skipped` stays where `match`
+        // is.
+        assert_eq!(
+            skipped(Speed::Factor),
+            "    – GET    Search  ✓ 200   60 ms  │ –                             skipped"
+        );
+    }
+
+    /// #355: the time column after side B's cell, before `match`, for each
+    /// option; `none` is the row as it was.
+    #[test]
+    fn the_time_column_for_each_option() {
+        let done = result([sent(200, 122), sent(200, 353)], Some(&[]));
+        let rows = Speed::ALL.map(|speed| speed_row(&done, speed));
+        assert_eq!(
+            rows,
+            [
+                "    ✓ GET    Get user    ✓ 200  122 ms  │ ✓ 200  353 ms   2.89× slower  match",
+                "    ✓ GET    Get user    ✓ 200  122 ms  │ ✓ 200  353 ms   +231 ms  match",
+                "    ✓ GET    Get user    ✓ 200  122 ms  │ ✓ 200  353 ms   2.89× slower  +231 ms  \
+                 match",
+                "    ✓ GET    Get user    ✓ 200  122 ms  │ ✓ 200  353 ms   match",
+            ]
+        );
+        let equal = result([sent(200, 41), sent(200, 41)], Some(&[]));
+        assert_eq!(
+            speed_row(&equal, Speed::Both),
+            "    ✓ GET    Get user    ✓ 200   41 ms  │ ✓ 200   41 ms   equal            0 ms  match"
+        );
+        let faster = result([sent(200, 1442), sent(200, 191)], Some(&["body differs at .v"]));
+        assert_eq!(
+            speed_row(&faster, Speed::Both),
+            "    ✗ GET    Get user    ✓ 200   1.4 s  │ ✓ 200  191 ms   7.55× faster   -1.3 s  differs"
+        );
+    }
+
+    /// #355, R8: a row where a side failed its checks gets a blank column of
+    /// its width, so `match` and `differs` stay in their column; a row with
+    /// a side not sent has nothing after the cells and no column.
+    #[test]
+    fn a_row_not_compared_keeps_the_column_blank() {
+        let mut a = sent(404, 35);
+        a.checks = checked(&[200], &[], 404, "");
+        let mut b = sent(404, 40);
+        b.checks = checked(&[200], &[], 404, "");
+        let failed = result([a, b], Some(&[]));
+        let compared = result([sent(200, 35), sent(200, 40)], Some(&[]));
+        for speed in Speed::ALL {
+            let (blank, shown) = (speed_row(&failed, speed), speed_row(&compared, speed));
+            let at = |row: &str| cells(&row[..row.find("match").unwrap()]);
+            assert_eq!(at(&blank), at(&shown), "{speed:?}");
+            assert_eq!(cells(&blank), cells(&shown), "{speed:?}");
+        }
+        assert_eq!(
+            speed_row(&failed, Speed::Factor),
+            "    ✗ GET    Get user    ✗ 404   35 ms  │ ✗ 404   40 ms                 match"
+        );
+        let unsent = result([sent(200, 90), unsent("connection refused")], None);
+        assert_eq!(
+            speed_row(&unsent, Speed::Both),
+            "    ✗ GET    Get user    ✓ 200   90 ms  │ ! not sent    "
+        );
+    }
+
+    /// #355: `row_width` is the width of a row that ends in `differs` or
+    /// `skipped`, for each option, at any depth; a row that ends in `match`
+    /// is narrower.
+    #[test]
+    fn row_width_is_a_finished_rows() {
+        let differs = result([sent(200, 122), sent(200, 353)], Some(&["body differs at .v"]));
+        let matched = result([sent(200, 122), sent(200, 353)], Some(&[]));
+        let skipped = [Cell::Landed(sent(200, 60)), Cell::Skipped];
+        let now = Instant::now();
+        for speed in Speed::ALL {
+            for (depth, lead) in [(1, 12), (2, 20), (3, 40)] {
+                let line = request_at(depth, "Get user");
+                let width = |r: Vec<Seg>| cells(&text(&r));
+                let row_of = |done: &CompareResult| {
+                    width(row(&line, Some(&landed(done)), Some(done), false, lead, speed, now, 0))
+                };
+                let at = format!("{speed:?} at depth {depth}");
+                assert_eq!(row_of(&differs), row_width(lead, speed), "{at}");
+                let skip = row(&line, Some(&skipped), None, true, lead, speed, now, 0);
+                assert_eq!(width(skip), row_width(lead, speed), "{at}");
+                assert!(row_of(&matched) < row_width(lead, speed), "{at}");
+            }
+        }
+    }
+
+    /// #355: on a terminal too narrow for a row with the time column, the
+    /// band leaves the column out, whole, before the name or the verdict
+    /// gives way.
+    #[test]
+    fn a_narrow_band_leaves_out_the_time_column() {
+        for speed in Speed::ALL {
+            let width = row_width(20, speed);
+            assert_eq!(band_speed(20, speed, width), speed, "{speed:?}");
+            assert_eq!(band_speed(20, speed, width - 1), Speed::Off, "{speed:?}");
+        }
+        let done = result([sent(200, 122), sent(200, 353)], Some(&["body differs at .v"]));
+        let cells = landed(&done);
+        let line = request("A long request name");
+        let speed = band_speed(30, Speed::Both, 80);
+        let mut r = row(&line, Some(&cells), Some(&done), false, 30, speed, Instant::now(), 0);
+        fit(&mut r, 80);
+        assert_eq!(
+            text(&r),
+            "    ✗ GET    A long request name   ✓ 200  122 ms  │ ✓ 200  353 ms   differs"
+        );
+    }
+
+    /// #355, R13: the column has no colour: a slower side fails nothing.
+    #[test]
+    fn the_time_column_has_no_colour() {
+        let done = result([sent(200, 122), sent(200, 353)], Some(&[]));
+        let cells = landed(&done);
+        let r = row(
+            &request("x"),
+            Some(&cells),
+            Some(&done),
+            false,
+            11,
+            Speed::Both,
+            Instant::now(),
+            0,
+        );
+        let column = r.iter().find(|s| text(std::slice::from_ref(*s)).contains("slower")).unwrap();
+        assert_eq!(column.tone, None);
+    }
+
+    #[test]
+    fn the_speed_totals_line() {
+        assert_eq!(
+            text(&speed_totals("v2 1.40× slower than v1 overall".into())),
+            "        v2 1.40× slower than v1 overall"
+        );
     }
 
     /// §11: under a final row, each side's send error and failed checks,
@@ -590,6 +773,7 @@ mod tests {
             one_env,
             space: None,
             strictness: Strictness::Exact,
+            speed: Speed::Factor,
             jobs,
             differing: Vec::new(),
             one_side_vars: Vec::new(),
@@ -850,7 +1034,18 @@ mod tests {
         let rows: Vec<String> = lines
             .iter()
             .filter(|line| matches!(line, Line::Request { .. }))
-            .map(|line| text(&row(line, Some(&cells), Some(&done), false, 18, Instant::now(), 0)))
+            .map(|line| {
+                text(&row(
+                    line,
+                    Some(&cells),
+                    Some(&done),
+                    false,
+                    18,
+                    Speed::Off,
+                    Instant::now(),
+                    0,
+                ))
+            })
             .collect();
         assert_eq!(
             rows,
@@ -885,8 +1080,9 @@ mod tests {
         let cells = landed(&done);
         let rows = |lines: &[Line]| -> Vec<String> {
             let lead = lead(lines);
+            let now = Instant::now();
             let row =
-                |line| text(&row(line, Some(&cells), Some(&done), false, lead, Instant::now(), 0));
+                |line| text(&row(line, Some(&cells), Some(&done), false, lead, Speed::Off, now, 0));
             lines.iter().map(row).collect()
         };
         let header = |lines: &[Line]| column_lines(&plan([Some("v1"), Some("v2")], 3), lead(lines));
@@ -945,7 +1141,11 @@ mod tests {
     fn match_and_differs_are_colored() {
         let draw = |done: &CompareResult| {
             let cells = landed(done);
-            paint(&row(&request("x"), Some(&cells), Some(done), false, 11, Instant::now(), 0), true)
+            let now = Instant::now();
+            paint(
+                &row(&request("x"), Some(&cells), Some(done), false, 11, Speed::Both, now, 0),
+                true,
+            )
         };
         let matched = draw(&result([sent(200, 1), sent(200, 1)], Some(&[])));
         assert!(matched.contains("\x1b[32mmatch\x1b[0m"), "{matched:?}");
@@ -957,9 +1157,10 @@ mod tests {
     #[test]
     fn space_and_folder_lines() {
         let now = Instant::now();
-        let space = row(&Line::Space { name: "main".into() }, None, None, false, 0, now, 0);
+        let speed = Speed::Both;
+        let space = row(&Line::Space { name: "main".into() }, None, None, false, 0, speed, now, 0);
         assert_eq!(text(&space), "main");
         let folder = Line::Folder { depth: 1, name: "accounts".into() };
-        assert_eq!(text(&row(&folder, None, None, false, 0, now, 0)), "  accounts/");
+        assert_eq!(text(&row(&folder, None, None, false, 0, speed, now, 0)), "  accounts/");
     }
 }
