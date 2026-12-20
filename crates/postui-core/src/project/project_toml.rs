@@ -777,4 +777,31 @@ mod tests {
         assert!(p.meta().default_headers.is_empty());
         assert_eq!(p.journal_len(), 2);
     }
+
+    /// Suite compare spec §9 (C17): every write to `project.toml` keeps the
+    /// `[compare]` table as read, though nothing in the app shows it.
+    #[test]
+    fn project_edits_keep_the_compare_table() {
+        let (dir, _p) = fixture();
+        let table = "[compare]\nskip_headers = [\"x-request-id\"]\n";
+        let text = read(&dir, "project.toml").unwrap();
+        std::fs::write(dir.path().join("project.toml"), format!("{text}\n{table}")).unwrap();
+        let mut p = reopen(&dir);
+        assert_eq!(p.meta().compare.skip_headers, ["x-request-id"]);
+        let kept = |p: &Project, after: &str| {
+            let text = read(&dir, "project.toml").unwrap();
+            assert!(text.contains(table), "after {after}:\n{text}");
+            assert_eq!(p.meta().compare.skip_headers, ["x-request-id"], "after {after}");
+        };
+        p.rename_space("auth", "Accounts").unwrap();
+        kept(&p, "a space rename");
+        p.move_environment("dev", 1).unwrap();
+        kept(&p, "an environment reorder");
+        let mut h = IndexMap::new();
+        h.insert("X-Client".to_string(), on("postui"));
+        p.set_default_headers(&h).unwrap();
+        kept(&p, "a default-headers write");
+        p.set_project_name(Some("Orders")).unwrap();
+        kept(&p, "a name write");
+    }
 }
