@@ -60,6 +60,9 @@ pub(in crate::cli) struct ComparePlan {
     pub labels: [String; 2],
     /// Each side's environment, by display name.
     pub envs: [Option<String>; 2],
+    /// Both sides use one environment, or neither has one. Two
+    /// environments can show one name, so `envs` doesn't say.
+    pub one_env: bool,
     pub space: Option<String>,
     pub strictness: Strictness,
     pub jobs: usize,
@@ -393,8 +396,9 @@ pub async fn compare_suite(
     let n = slugs.len();
 
     let envs = [&sa, &sb].map(|s| s.env.as_deref().map(|env| mask.apply(&s.project.env_name(env))));
+    let one_env = sa.env == sb.env;
     let labels = match &envs {
-        [Some(a), Some(b)] if sa.env != sb.env => [a.clone(), b.clone()],
+        [Some(a), Some(b)] if !one_env => [a.clone(), b.clone()],
         _ => ["A".to_string(), "B".to_string()],
     };
     let (picks_a, picks_b) = (picks(&sa), picks(&sb));
@@ -427,6 +431,7 @@ pub async fn compare_suite(
     let plan = ComparePlan {
         labels: labels.clone(),
         envs,
+        one_env,
         space: space.map(|space| mask.apply(&sa.project.space_name(space))),
         strictness: compare.strictness,
         jobs,
@@ -874,6 +879,8 @@ mod tests {
         labels: Vec<String>,
         differing: Vec<(String, Option<String>, Option<String>)>,
         one_side_vars: Vec<(String, [bool; 2])>,
+        /// The live view's header line, then its column header's lines.
+        head: Vec<String>,
         events: Vec<String>,
     }
 
@@ -882,6 +889,9 @@ mod tests {
             self.labels = plan.labels.to_vec();
             self.differing = plan.differing.clone();
             self.one_side_vars = plan.one_side_vars.clone();
+            let columns = paint::columns(plan, paint::lead(&plan.lines));
+            let head = std::iter::once(paint::header(plan)).chain(columns);
+            self.head = head.map(|line| super::super::paint::paint(&line, false)).collect();
             self.events.push("begin".into());
         }
         fn started(&mut self, side: Side, index: usize) {
@@ -1402,6 +1412,41 @@ mod tests {
         run(dir.path(), &opts("v1"), &against("v1"), 1, &mut watch).await;
         assert_eq!(watch.labels, ["A", "B"]);
         assert!(watch.differing.is_empty(), "{:?}", watch.differing);
+    }
+
+    /// #354: two environments that show one name are two sides, told apart
+    /// by their slugs: the header line names no environment and the column
+    /// header has one under each side. One environment on both sides is on
+    /// the header line, the sides `A` and `B`.
+    #[tokio::test]
+    async fn two_environments_with_one_name_are_not_one() {
+        let dir = tempfile::tempdir().unwrap();
+        two_sided(dir.path(), "http://127.0.0.1:9", "http://127.0.0.1:9", &[("r0", "")]);
+        put(
+            dir.path(),
+            "project.toml",
+            "name = \"T\"\nspaces = [\"main\"]\n\n[environment.v1]\nname = \"Prod\"\n\n\
+             [environment.v2]\nname = \"Prod\"\n",
+        );
+        let mut watch = Recorder::default();
+        run(dir.path(), &opts("v1"), &against("v2"), 1, &mut watch).await;
+        assert_eq!(
+            watch.head,
+            [
+                "postui suite  space all  compare exact · 1 requests · one at a time each side",
+                "          env  Prod           │ Prod",
+            ]
+        );
+        let mut watch = Recorder::default();
+        run(dir.path(), &opts("v1"), &against("v1"), 1, &mut watch).await;
+        assert_eq!(
+            watch.head,
+            [
+                "postui suite  env Prod  space all  compare exact · 1 requests · one at a time \
+                 each side",
+                "         side  A              │ B",
+            ]
+        );
     }
 
     /// §12: the plain text and the JSON of the pass table's run, its times

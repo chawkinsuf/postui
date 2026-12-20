@@ -316,6 +316,7 @@ mod tests {
         ComparePlan {
             labels: ["v1".into(), "v2".into()],
             envs: [Some("v1".into()), Some("v2".into())],
+            one_env: false,
             space: None,
             strictness: Strictness::Exact,
             jobs,

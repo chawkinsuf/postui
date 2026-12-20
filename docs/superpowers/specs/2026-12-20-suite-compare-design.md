@@ -443,12 +443,21 @@ main
     that differs from the saved one, `compare …` and the counts. `env
     <A> ↔ <B>`, the picks that differ and the one-side variables are no
     longer on it: the column header has them, so nothing is said twice.
+  - *Review round 1 (mine):* whether the sides use one environment is
+    the environments' own (their slugs), not their display names. Two
+    environments given one display name in `project.toml` are two sides:
+    the header line names no environment, and the column header's `env`
+    line shows the name under each side. Their labels are both that name,
+    as before (§5).
   - **Both sides' cells start in one column on every row,** whatever
-    folder the request is in: a row's name is padded by what its indent
-    is short of the deepest row's. Before, each level of nesting pushed a
-    row's cells two columns right, and no header could stand over them.
-    Only the compare view changes; an ordinary run's rows are as they
-    were (C24).
+    folder the request is in and whatever its method: a row's name is
+    padded out to where the widest row's ends, a row's indent, method and
+    name counted together. Before, each level of nesting pushed a row's
+    cells two columns right, and no header could stand over them. Only
+    the compare view changes; an ordinary run's rows are as they were
+    (C24). *Review round 1 (mine):* the method counts too. `OPTIONS` is a
+    column wider than the six a method is padded to, so its name starts a
+    column later, as in an ordinary run, and its cells no longer do.
   - **Printed once,** before the list, and final from then on: it heads
     the finished table in scrollback.
   - **Kept on screen through a tall run.** The printed one scrolls away
@@ -779,8 +788,8 @@ Added with #354's column header (§11, §12), 2026-12-20:
 13. `env <A> ↔ <B>`, the differing picks and the one-side variables left
     the header line for the column header.
 14. A one-side variable shows as `set` or `–` a side, never its value.
-15. Both sides' cells start in one column at every folder depth, in the
-    compare view only.
+15. Both sides' cells start in one column at every folder depth and for
+    every method, in the compare view only.
 16. The column header prints once above the list; when the list is too
     tall for that one to stay on screen, it is also redrawn at the head
     of the band, above the rows still going, until the finish.
@@ -788,6 +797,8 @@ Added with #354's column header (§11, §12), 2026-12-20:
     clipped to the terminal's width, never wrapped.
 18. The plain text gets a line of side labels over its rows, and nothing
     about picks or variables.
+19. Two environments with one display name are shown as two sides, the
+    name under each, not as one environment (review round 1).
 
 ## 19. Left to the builder
 
