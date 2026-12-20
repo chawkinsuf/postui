@@ -411,6 +411,55 @@ main
   with both options (`region east ↔ west`), every variable given by a
   one-side flag by name only, and, as today, a pick both sides share
   that differs from the saved one (mine).
+- *2026-12-20, #354* (you: "Can we add a header to the columns when the
+  suite compare is running so it's more clear which side is which
+  settings."; the form below: mine). **A column header** stands between
+  the header line and the list: one line for each thing that differs
+  between the sides, its name on the left, side A's value over side A's
+  cells, `│`, side B's value over side B's.
+
+  ```
+  postui suite  space all  compare exact · 40 requests · 3 at a time each side
+
+                    env  v1             │ v2
+                 region  east           │ west
+              var model  set            │ –
+  main
+    accounts/
+      ✓ GET    Get user  ✓ 200  120 ms  │ ✓ 200  131 ms   match
+    ✓ GET    Health      ✓ 200   80 ms  │ ✓ 200   95 ms   match
+  ```
+
+  - **Its lines,** in this order. The side labels (§5), in bold: an `env`
+    line when the labels are the environments' names; a `side` line with
+    `A` and `B` when they are not, followed by an `env` line if the two
+    environments still differ. Then a line for each selector whose pick
+    differs, named by the selector, with each side's option (`(none)`
+    where a side has no pick). Then a line for each variable a one-side
+    flag gave, named `var <name>`: `set` under a side that was given it,
+    `–` under one that wasn't. The value is not printed, as before.
+  - **The header line keeps what both sides share:** `env <name>` when
+    both sides use one environment, the space, a pick both sides share
+    that differs from the saved one, `compare …` and the counts. `env
+    <A> ↔ <B>`, the picks that differ and the one-side variables are no
+    longer on it: the column header has them, so nothing is said twice.
+  - **Both sides' cells start in one column on every row,** whatever
+    folder the request is in: a row's name is padded by what its indent
+    is short of the deepest row's. Before, each level of nesting pushed a
+    row's cells two columns right, and no header could stand over them.
+    Only the compare view changes; an ordinary run's rows are as they
+    were (C24).
+  - **Printed once,** before the list, and final from then on: it heads
+    the finished table in scrollback. It is not redrawn with the band, so
+    on a run taller than the screen it scrolls away with the list, as the
+    header line does; the bars keep each side's label on screen.
+  - **Widths,** in display columns. Side A's value is clipped to its
+    cell's 14 columns and the name to the room left of the cells, each
+    ending in `…`. Side B's value comes last, so it can run on; it is
+    clipped to the terminal's width. A column header line never wraps. On
+    a terminal narrower than the rows, the rows are as before (a final
+    row wraps, a band row's name is clipped), so there they no longer
+    stand under the header.
 - **A row:** the request's icon, method and name as today, then side
   A's cell, `│`, side B's cell, then `match` (green) or `differs` (red)
   once both sides have a response. No URL (mine: there are two).
@@ -473,6 +522,20 @@ v1 14290 ms, v2 36150 ms over the 36 requests that passed their checks on both s
 ```
 
 No URL or size columns (they are in the JSON).
+
+*2026-12-20, #354 (mine):* the rows are headed by one line with each
+side's label (§5) over that side's status and time, so the text's columns
+are named as the live view's are:
+
+```
+suite  environment v1 / v2  space (all)  compare exact  jobs 3
+  v1           v2
+  200  120 ms  200  131 ms  match    GET     main/users/get
+```
+
+A run with no result prints no such line. The text does not list the
+picks that differ or the one-side variables; it never did, and the JSON's
+shape is unchanged.
 
 **JSON** (mine):
 
@@ -666,6 +729,7 @@ the live view; the picker; the docs.
 | C22 | Side labels are the environments' names when they differ, else `A` and `B` | mine |
 | C23 | The picker gets a Compare row and two-value rows stepped together or one side at a time | you: "set them for both at once if they are the same or to test them individually if needed"; the form: mine |
 | C24 | An ordinary run is unchanged | mine |
+| C25 | A column header over the two sides' cells says which side has which settings (#354) | you: "add a header to the columns when the suite compare is running so it's more clear which side is which settings"; its lines, widths and the plain text's label line: mine |
 
 ## 18. `mine` choices, for veto
 
@@ -696,6 +760,22 @@ Calls made while writing this that the user has not seen:
 11. An `exact` run compares an SSE body by its events' JSON data only;
     event names, ids, comments and non-JSON events are not compared
     (§8.1).
+
+Added with #354's column header (§11, §12), 2026-12-20:
+
+12. The header is one line per thing that differs (side labels, picks,
+    one-side variables), not one line of labels alone.
+13. `env <A> ↔ <B>`, the differing picks and the one-side variables left
+    the header line for the column header.
+14. A one-side variable shows as `set` or `–` a side, never its value.
+15. Both sides' cells start in one column at every folder depth, in the
+    compare view only.
+16. The column header prints once and scrolls away with the list; it is
+    not kept on screen or repeated.
+17. Side A's value is clipped to 14 columns; a column header line is
+    clipped to the terminal's width, never wrapped.
+18. The plain text gets a line of side labels over its rows, and nothing
+    about picks or variables.
 
 ## 19. Left to the builder
 
