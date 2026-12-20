@@ -732,7 +732,8 @@ fn sides(o: &Options, opts: RunOpts) -> Result<(RunOpts, Option<Box<CompareOpts>
             one_side_vars.push(name.clone());
         }
     }
-    Ok((a, Some(Box::new(CompareOpts { strictness, b, one_side_vars }))))
+    let (against, selects_b) = (o.against.clone(), o.selects_b.clone());
+    Ok((a, Some(Box::new(CompareOpts { strictness, b, one_side_vars, against, selects_b }))))
 }
 
 /// `both` (what `--select` or `--var` gave) then `one`, a side's own: a
@@ -1551,6 +1552,9 @@ mod tests {
         assert_eq!(compare.b.vars, pairs(&[("k", "v")]));
         assert_eq!(compare.strictness, Strictness::Exact);
         assert_eq!(compare.one_side_vars, ["m"]);
+        // The facts the `-i` picker needs, as given.
+        assert_eq!(compare.against.as_deref(), Some("v2"));
+        assert_eq!(compare.selects_b, pairs(&[("r", "w")]));
         // Side B sends as side A does.
         assert_eq!((compare.b.show_secrets, compare.b.timeout), (a.show_secrets, a.timeout));
         let (a, compare) =
@@ -1567,7 +1571,11 @@ mod tests {
         let compare = compare.expect("a compare run");
         assert_eq!(a.env.as_deref(), Some("dev"));
         assert_eq!(compare.b.env.as_deref(), Some("dev"));
+        assert_eq!(compare.against, None);
         assert_eq!(compare.strictness, Strictness::Shape);
+        // `--env x --against x` still gave `--against`.
+        let same = compare_parts(&["suite", "--env", "dev", "--against", "dev"]).1.unwrap();
+        assert_eq!(same.against.as_deref(), Some("dev"));
         assert_eq!(
             compare_parts(&["suite", "--compare=exact"]).1.unwrap().strictness,
             Strictness::Exact

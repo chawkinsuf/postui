@@ -200,16 +200,32 @@ impl Cell {
         let n = self.values.len();
         self.at = if forward { (self.at + 1) % n } else { (self.at + n - 1) % n };
     }
+
+    /// `values[i]` when it is an option: not the `(none)` placeholder.
+    fn option(&self, i: usize) -> Option<&str> {
+        (!(self.none && i == 0)).then(|| self.values[i].as_str())
+    }
+
+    /// Where option `option` is, the placeholder never matching.
+    fn find(&self, option: &str) -> Option<usize> {
+        (0..self.values.len()).find(|&i| self.option(i) == Some(option))
+    }
+
+    /// Whether the two have an option in common.
+    fn shares(&self, other: &Cell) -> bool {
+        (0..self.values.len()).any(|i| self.option(i).is_some_and(|o| other.find(o).is_some()))
+    }
 }
 
-/// Steps `a` to its next value (or the one before), wrapping in its own
-/// order, that `b` has too, and `b` to that value: a two-value row stepped
-/// on both (spec §13).
+/// Steps `a` to its next option (or the one before), wrapping in its own
+/// order, that `b` has too, and `b` to that option: a two-value row stepped
+/// on both, through the options both sides have (spec §13). The `(none)`
+/// placeholder is no option.
 fn step_both(a: &mut Cell, b: &mut Cell, forward: bool) {
     let n = a.values.len();
     for k in 1..=n {
         let i = if forward { (a.at + k) % n } else { (a.at + n - k) % n };
-        if let Some(j) = b.values.iter().position(|v| *v == a.values[i]) {
+        if let Some(j) = a.option(i).and_then(|option| b.find(option)) {
             (a.at, b.at) = (i, j);
             return;
         }
@@ -253,12 +269,12 @@ impl Row {
         Row { label: label.to_string(), kind, cells, focus: Focus::A }
     }
 
-    /// Where Tab stops: both, when the two have an option in common, then
-    /// each side that has a value.
+    /// Where Tab stops: both, when the two have an option in common (the
+    /// `(none)` placeholder is none), then each side that has a value.
     fn stops(&self) -> Vec<Focus> {
         let [a, b] = &self.cells;
         let common = match (a, b) {
-            (Some(a), Some(b)) => a.values.iter().any(|v| b.values.contains(v)),
+            (Some(a), Some(b)) => a.shares(b),
             _ => false,
         };
         [(common, Focus::Both), (a.is_some(), Focus::A), (b.is_some(), Focus::B)]
@@ -267,11 +283,12 @@ impl Row {
             .collect()
     }
 
-    /// Where the focus starts: on both when the two values are the same,
-    /// else on the first side with a value.
+    /// Where the focus starts: on both when the two values are the same
+    /// and both is a stop, else on the first side with a value.
     fn start(&self) -> Focus {
+        let both = self.stops().contains(&Focus::Both);
         match &self.cells {
-            [Some(a), Some(b)] if a.value() == b.value() => Focus::Both,
+            [Some(a), Some(b)] if both && a.value() == b.value() => Focus::Both,
             [Some(_), _] => Focus::A,
             _ => Focus::B,
         }
@@ -286,10 +303,9 @@ pub(super) struct Form {
     /// values are read with when its environment changes. Side B's are the
     /// compare run's given, else side A's.
     selects: [Vec<(String, String)>; 2],
-    /// What turning Compare on applies over a copy of side A: side B's
-    /// `--select`s that side A doesn't share (its `--select-b`s), and its
-    /// `--against` environment.
-    b_own: Vec<(String, String)>,
+    /// What turning Compare on applies over a copy of side A: the
+    /// `--select-b`s and the `--against` environment, as given.
+    selects_b: Vec<(String, String)>,
     against: Option<usize>,
     rows: Vec<Row>,
     cursor: usize,
@@ -320,9 +336,10 @@ impl Form {
             Some(wanted) => Some(find_env(&catalog, wanted)?),
             None => env_at,
         };
-        // Side B's environment is side A's `--env` unless `--against` gave
-        // another.
-        let against = compare.filter(|c| c.b.env != opts.env).and(b_env_at);
+        let against = match compare.and_then(|c| c.against.as_deref()) {
+            Some(wanted) => Some(find_env(&catalog, wanted)?),
+            None => None,
+        };
         let space_at = match space {
             None => 0,
             Some(wanted) => {
@@ -357,11 +374,12 @@ impl Form {
         let at = if jobs > AT_ONCE { AT_ONCE } else { jobs.max(1) - 1 };
         rows.push(Row::plain("At once", Kind::Jobs, counts, at));
         let b = compare.map_or(opts, |c| &c.b);
-        let b_own = b.selects.iter().filter(|pick| !opts.selects.contains(pick)).cloned().collect();
+        let selects_b = compare.map(|c| c.selects_b.clone()).unwrap_or_default();
         let selects = [opts.selects.clone(), b.selects.clone()];
         // The cursor starts on the row below Compare: the form's first
         // without it.
-        let mut form = Form { catalog, selects: selects.clone(), b_own, against, rows, cursor: 1 };
+        let mut form =
+            Form { catalog, selects: selects.clone(), selects_b, against, rows, cursor: 1 };
         form.layout(selects.map(Some));
         Ok(form)
     }
@@ -533,8 +551,8 @@ impl Form {
     }
 
     /// Compare turned on or off. On, side B starts as a copy of side A: in
-    /// side A's environment, or `--against`'s, with side A's picks and side
-    /// B's own `--select`s over them (spec §13). Off, side B is dropped.
+    /// side A's environment, or `--against`'s, with side A's picks and the
+    /// `--select-b`s over them (spec §13). Off, side B is dropped.
     fn turn(&mut self, on: bool) {
         if let Some(env) = self.env_row() {
             let against = self.against;
@@ -547,7 +565,7 @@ impl Form {
         }
         let copy = on.then(|| {
             let mut copy = self.picked(0);
-            copy.extend(self.b_own.iter().cloned());
+            copy.extend(self.selects_b.iter().cloned());
             copy
         });
         self.layout([None, copy]);
@@ -673,8 +691,9 @@ impl Form {
     /// environment (when the project has any) and the selections replaced,
     /// how many go at once, and with Compare on the compare run: its
     /// strictness, side B as side A is (from `compare`'s side B, else
-    /// `opts`) and `compare`'s one-side names. Each side keeps the `vars`
-    /// it was given.
+    /// `opts`), `compare`'s one-side names, and the `--against` (by slug)
+    /// and `--select-b`s the form holds. Each side keeps the `vars` it was
+    /// given.
     pub(super) fn picks(
         &self,
         opts: &RunOpts,
@@ -698,6 +717,8 @@ impl Form {
             strictness,
             b: side(1, compare.map_or(opts, |c| &c.b)),
             one_side_vars: compare.map(|c| c.one_side_vars.clone()).unwrap_or_default(),
+            against: self.against.map(|at| self.catalog.envs[at].slug.clone()),
+            selects_b: self.selects_b.clone(),
         });
         (space, side(0, opts), jobs, compare)
     }
@@ -942,10 +963,18 @@ mod tests {
     /// The compare run `sides` makes of side A's `a`, `--against env` (or
     /// `--compare` alone with `None`) and `selects_b` as `--select-b`s.
     fn compare_of(a: &RunOpts, env: Option<&str>, selects_b: &[(&str, &str)]) -> CompareOpts {
+        let selects_b: Vec<(String, String)> =
+            selects_b.iter().map(|(s, o)| (s.to_string(), o.to_string())).collect();
         let mut b = a.clone();
         b.env = env.map(str::to_string).or(a.env.clone());
-        b.selects.extend(selects_b.iter().map(|(s, o)| (s.to_string(), o.to_string())));
-        CompareOpts { strictness: Strictness::Exact, b, one_side_vars: Vec::new() }
+        b.selects.extend(selects_b.iter().cloned());
+        CompareOpts {
+            strictness: Strictness::Exact,
+            b,
+            one_side_vars: Vec::new(),
+            against: env.map(str::to_string),
+            selects_b,
+        }
     }
 
     fn form_with(catalog: Catalog, a: &RunOpts, compare: Option<&CompareOpts>) -> Form {
@@ -1415,8 +1444,10 @@ mod tests {
         assert_eq!(catalog.counts, [2, 1]);
     }
 
-    /// The catalog of the project at `root`, as `pick` reads it: from the
-    /// session for `selects`.
+    /// The catalog of the project at `root`, read from a session opened
+    /// with `selects`, so the selections it holds are those with `selects`
+    /// applied. (`pick` itself reads it from a session with none: see
+    /// `form_of`.)
     fn catalog_of(root: &std::path::Path, selects: &[(&str, &str)]) -> Catalog {
         let g = Global { project: Some(root.to_str().unwrap().into()), json: false };
         let mut s = session(&g, &opts(None, selects)).unwrap();
@@ -1780,7 +1811,7 @@ mod tests {
         assert_eq!(value(&form_with(pair(), &a, Some(&shape)), "Compare"), "shape");
         // `--compare --select-a region=north`: side B is as saved.
         let a_only = opts(None, &[("region", "north")]);
-        let b = CompareOpts { b: opts(None, &[]), ..c.clone() };
+        let b = CompareOpts { b: opts(None, &[]), ..compare_of(&a, None, &[]) };
         assert_eq!(
             values(&form_with(pair(), &a_only, Some(&b)), "region"),
             pair_of("north", "east")
@@ -1866,11 +1897,7 @@ mod tests {
         // `--env dev --compare exact --select-a customer=acme
         // --select-a locale=en`.
         let a = opts(Some("dev"), &[("customer", "acme"), ("locale", "en")]);
-        let c = CompareOpts {
-            strictness: Strictness::Exact,
-            b: opts(Some("dev"), &[]),
-            one_side_vars: Vec::new(),
-        };
+        let c = CompareOpts { b: opts(Some("dev"), &[]), ..compare_of(&a, None, &[]) };
         let form = form_of(&g, None, &a, Some(&c), 1).unwrap();
         assert_eq!(values(&form, "customer"), pair_of("acme", "globex"));
         assert_eq!(values(&form, "locale"), pair_of("en", "(none)"));
@@ -1886,6 +1913,75 @@ mod tests {
             refused(&opts(Some("qa"), &[]), opts(None, &[])),
             "side A: no such environment \"qa\"; the environments are dev, prod"
         );
+    }
+
+    /// Ruling R22: turning Compare off and on again starts side B from the
+    /// flags as given, carried in from the parse: `--against`'s
+    /// environment and the `--select-b`s over a copy of side A. The picks
+    /// hand both back as the form holds them.
+    #[test]
+    fn turning_compare_on_again_applies_against_and_select_b_as_given() {
+        let a = opts(None, &[]);
+        let c = compare_of(&a, Some("v2"), &[("region", "west")]);
+        let mut form = form_with(pair(), &a, Some(&c));
+        // Off; side A to v2, its region to south; on again.
+        presses(&mut form, &[Key::Up, Key::Left, Key::Down, Key::Right]);
+        presses(&mut form, &[Key::Down, Key::Down, Key::Down, Key::Right]);
+        presses(&mut form, &[Key::Up, Key::Up, Key::Up, Key::Up, Key::Right]);
+        assert_eq!(values(&form, "Environment"), pair_of("v2", "v2"));
+        assert_eq!(values(&form, "region"), pair_of("south", "west"));
+        let compare = form.picks(&a, Some(&c)).3.unwrap();
+        assert_eq!(compare.against.as_deref(), Some("v2"));
+        assert_eq!(compare.selects_b, [pair_of("region", "west")]);
+    }
+
+    /// `--env v1 --against v1`: `--against` was given, so side B goes back
+    /// to v1 when Compare is turned on again, whatever side A is on.
+    #[test]
+    fn an_against_naming_side_as_environment_is_still_against() {
+        let a = opts(Some("v1"), &[]);
+        let c = compare_of(&a, Some("v1"), &[]);
+        let mut form = form_with(pair(), &a, Some(&c));
+        assert_eq!(values(&form, "Environment"), pair_of("v1", "v1"));
+        presses(&mut form, &[Key::Up, Key::Left, Key::Down, Key::Right, Key::Up, Key::Right]);
+        assert_eq!(values(&form, "Environment"), pair_of("v2", "v1"));
+    }
+
+    /// `--compare --select-a region=west --select-b region=west`: the
+    /// `--select-b` is side B's whatever side A has, so it still applies
+    /// when Compare is turned on again after side A's region is stepped.
+    #[test]
+    fn a_select_b_equal_to_a_select_a_still_applies() {
+        let a = opts(None, &[("region", "west")]);
+        let c = compare_of(&opts(None, &[]), None, &[("region", "west")]);
+        let mut form = form_with(pair(), &a, Some(&c));
+        assert_eq!(values(&form, "region"), pair_of("west", "west"));
+        presses(&mut form, &[Key::Up, Key::Left]);
+        presses(&mut form, &[Key::Down, Key::Down, Key::Down, Key::Down, Key::Right]);
+        presses(&mut form, &[Key::Up, Key::Up, Key::Up, Key::Up, Key::Right]);
+        assert_eq!(values(&form, "region"), pair_of("north", "west"));
+    }
+
+    /// Spec §13, "a row with no option in common has no *both*": the
+    /// `(none)` placeholder is no option, so two unset selectors with no
+    /// option in common start on A and Tab goes between A and B.
+    #[test]
+    fn two_unset_selectors_with_no_option_in_common_have_no_both() {
+        let mut c = pair();
+        c.envs[0].selectors[1] = sel("region", &["east"], None);
+        c.envs[1].selectors[1] = sel("region", &["south"], None);
+        let a = opts(None, &[]);
+        let mut form = form_with(c, &a, Some(&compare_of(&a, Some("v2"), &[])));
+        to(&mut form, "region");
+        assert_eq!(values(&form, "region"), pair_of("(none)", "(none)"));
+        assert_eq!(focused(&form, "region"), ["(none)"]);
+        form.press(Key::Right);
+        assert_eq!(values(&form, "region"), pair_of("east", "(none)"));
+        form.press(Key::Tab);
+        form.press(Key::Right);
+        assert_eq!(values(&form, "region"), pair_of("east", "south"));
+        form.press(Key::Tab);
+        assert_eq!(focused(&form, "region"), ["east"]);
     }
 
     #[test]

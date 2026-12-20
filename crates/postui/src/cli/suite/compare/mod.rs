@@ -42,6 +42,13 @@ pub struct CompareOpts {
     pub b: RunOpts,
     /// The names given by `--var-a`/`--var-b`.
     pub one_side_vars: Vec<String>,
+    /// `--against` as given, if it was; `b.env` is it, else side A's
+    /// `--env`. The `-i` picker starts side B on it when Compare is turned
+    /// on.
+    pub against: Option<String>,
+    /// The `--select-b`s as given; `b.selects` holds them after the
+    /// `--select`s. The `-i` picker applies them when Compare is turned on.
+    pub selects_b: Vec<(String, String)>,
 }
 
 /// What a compare run is about to do, for a [`CompareWatch`]. Every string
@@ -790,7 +797,13 @@ mod tests {
     }
 
     fn against(env: &str) -> CompareOpts {
-        CompareOpts { strictness: Strictness::Exact, b: opts(env), one_side_vars: vec![] }
+        CompareOpts {
+            strictness: Strictness::Exact,
+            b: opts(env),
+            one_side_vars: vec![],
+            against: Some(env.to_string()),
+            selects_b: vec![],
+        }
     }
 
     fn global(root: &Path) -> Global {
