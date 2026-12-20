@@ -289,15 +289,13 @@ impl Row {
             .collect()
     }
 
-    /// Where the focus starts: on both when the two values are the same
-    /// and both is a stop, else on the first side with a value.
+    /// Where the focus starts: on the first of its stops, both counting
+    /// only when the two values are the same. So a row whose two values
+    /// differ starts on side B, the side Tab goes to from both, and its
+    /// both, if it has one, is two Tabs on (task #351, spec §13).
     fn start(&self) -> Focus {
-        let both = self.stops().contains(&Focus::Both);
-        match &self.cells {
-            [Some(a), Some(b)] if both && a.value() == b.value() => Focus::Both,
-            [Some(_), _] => Focus::A,
-            _ => Focus::B,
-        }
+        let same = matches!(&self.cells, [Some(a), Some(b)] if a.value() == b.value());
+        self.stops().into_iter().find(|focus| same || *focus != Focus::Both).unwrap_or(Focus::A)
     }
 }
 
@@ -1626,15 +1624,43 @@ mod tests {
         form.press(Key::Tab);
         assert_eq!(focused(&form, "Environment"), ["Prod"]);
         assert!(text(&form).last().unwrap().contains("  tab side  "));
-        // Two different values start on A, and Tab goes on from there: both,
-        // then B.
+        // Two different values start on B, and Tab goes on from there: A,
+        // then both.
         let mut apart = form_with(catalog(), &a, Some(&compare_of(&a, Some("prod"), &[])));
         to(&mut apart, "Environment");
+        assert_eq!(focused(&apart, "Environment"), ["Prod"]);
+        apart.press(Key::Tab);
         assert_eq!(focused(&apart, "Environment"), ["Dev"]);
         apart.press(Key::Tab);
         assert_eq!(focused(&apart, "Environment"), ["Dev", "Prod"]);
-        apart.press(Key::Tab);
-        assert_eq!(focused(&apart, "Environment"), ["Prod"]);
+    }
+
+    /// Task #351, review round 1: a row whose two values differ starts on
+    /// side B. After side B's environment is changed, → on a selector row
+    /// that now differs steps side B alone; one Tab from there is side A
+    /// alone, and both is the second.
+    #[test]
+    fn a_row_whose_values_differ_starts_on_side_b() {
+        let a = opts(None, &[]);
+        let mut form = form_with(pair(), &a, Some(&compare_of(&a, None, &[])));
+        // Side B's environment to v2: its region is v2's saved north.
+        to(&mut form, "Environment");
+        presses(&mut form, &[Key::Tab, Key::Right]);
+        assert_eq!(values(&form, "Environment"), pair_of("v1", "v2"));
+        assert_eq!(values(&form, "region"), pair_of("east", "north"));
+        to(&mut form, "region");
+        assert_eq!(focused(&form, "region"), ["north"]);
+        form.press(Key::Right);
+        assert_eq!(values(&form, "region"), pair_of("east", "south"));
+        form.press(Key::Tab);
+        assert_eq!(focused(&form, "region"), ["east"]);
+        form.press(Key::Right);
+        assert_eq!(values(&form, "region"), pair_of("west", "south"));
+        form.press(Key::Tab);
+        assert_eq!(focused(&form, "region"), ["west", "south"]);
+        // customer is acme on both sides still: it stays on both.
+        to(&mut form, "customer");
+        assert_eq!(focused(&form, "customer"), ["acme", "acme"]);
     }
 
     /// On both, ←/→ steps the two together through the options both sides
@@ -1671,14 +1697,14 @@ mod tests {
         assert_eq!(focused(&form, "region"), ["west"]);
         presses(&mut form, &[Key::Right, Key::Right]);
         assert_eq!(values(&form, "region"), pair_of("east", "south"));
-        // The environment too: v1 and v2 start on A; B alone back to v1.
+        // The environment too: v1 and v2 start on B; B alone back to v1.
         to(&mut form, "Environment");
-        presses(&mut form, &[Key::Tab, Key::Tab, Key::Left]);
+        form.press(Key::Left);
         assert_eq!(values(&form, "Environment"), pair_of("v1", "v1"));
     }
 
-    /// A row whose two sides have no option in common has no both: Tab
-    /// goes between A and B.
+    /// A row whose two sides have no option in common has no both: it
+    /// starts on B, and Tab goes between B and A.
     #[test]
     fn no_common_option_has_no_both() {
         let mut c = pair();
@@ -1689,11 +1715,11 @@ mod tests {
         let mut form = form_with(c, &a, Some(&compare_of(&a, Some("v2"), &[])));
         to(&mut form, "region");
         assert_eq!(values(&form, "region"), pair_of("east", "south"));
-        assert_eq!(focused(&form, "region"), ["east"]);
-        form.press(Key::Tab);
         assert_eq!(focused(&form, "region"), ["south"]);
         form.press(Key::Tab);
         assert_eq!(focused(&form, "region"), ["east"]);
+        form.press(Key::Tab);
+        assert_eq!(focused(&form, "region"), ["south"]);
     }
 
     /// The selector rows are side A's own, then side B's, then the shared
@@ -1896,7 +1922,7 @@ mod tests {
                 "  ↑↓ move  ←→ change  tab side  enter run  esc cancel",
             ]
         );
-        assert_eq!(focused(&form, "region"), ["east"]);
+        assert_eq!(focused(&form, "region"), ["west"]);
     }
 
     /// Review focus 5 for the form: with Compare on, each line is one
@@ -2012,7 +2038,7 @@ mod tests {
 
     /// Spec §13, "a row with no option in common has no *both*": the
     /// `(none)` placeholder is no option, so two unset selectors with no
-    /// option in common start on A and Tab goes between A and B.
+    /// option in common start on B and Tab goes between B and A.
     #[test]
     fn two_unset_selectors_with_no_option_in_common_have_no_both() {
         let mut c = pair();
@@ -2024,12 +2050,12 @@ mod tests {
         assert_eq!(values(&form, "region"), pair_of("(none)", "(none)"));
         assert_eq!(focused(&form, "region"), ["(none)"]);
         form.press(Key::Right);
-        assert_eq!(values(&form, "region"), pair_of("east", "(none)"));
+        assert_eq!(values(&form, "region"), pair_of("(none)", "south"));
         form.press(Key::Tab);
         form.press(Key::Right);
         assert_eq!(values(&form, "region"), pair_of("east", "south"));
         form.press(Key::Tab);
-        assert_eq!(focused(&form, "region"), ["east"]);
+        assert_eq!(focused(&form, "region"), ["south"]);
     }
 
     #[test]

@@ -550,7 +550,8 @@ postui suite  my-api
   below). On *both*, ←/→ steps the two values
   together through the options both sides have. On *A* or *B* it steps
   that side alone. A row starts on *both* when its two values are the
-  same, else on *A*. A row with no option in common has no *both*.
+  same, else on *B* (on *A* until task #351, below). A row with no
+  option in common has no *both*.
 - Changing a side's environment rebuilds that side's selector values, as
   changing the environment does today.
 - The run that follows is exactly the one the matching flags would give.
@@ -577,11 +578,16 @@ postui suite  my-api
   basically setting the left side when I am setting both if I plan to
   change one side." (you). So Tab goes *both* → *B* → *A* → *both*,
   where it went *both* → *A* → *B*. Three calls with it (mine): from
-  *A*, Tab goes to *both* and then *B*, the one cycle of the three that
-  has *both* → *B*, so a row that starts on *A* (its two values differ)
-  is two Tabs from *B* where it was one; no Shift+Tab is added to step
-  back; and where a row starts is as it was. A row with no *both* still
-  goes between *A* and *B*.
+  *A*, Tab goes to *both*, the one cycle of the three that has *both* →
+  *B*; no Shift+Tab is added to step back; and a row whose two values
+  differ now starts on *B* where it started on *A*, so a row still
+  starts on the first stop in Tab's order, *both* counting only when the
+  two values are the same. The last is review round 1's: left starting
+  on *A*, such a row's first Tab went to *both*, where ←/→ writes over
+  side B's value, and *B* was two Tabs away where it had been one. Its
+  cost: side A alone is one Tab away on such a row where it was none. A
+  row whose two sides have no option in common starts on *B* too and
+  goes between *B* and *A*.
 
 ## 14. Layers that change
 
