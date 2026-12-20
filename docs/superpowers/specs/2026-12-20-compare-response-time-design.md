@@ -187,6 +187,17 @@ of sending each request several times stays.
 - **A row too wide** for the terminal: the column never shrinks. It is
   kept as the cells are; the name gives way first, as now (and #353's
   description before the name), and only then is the row cut at the edge.
+  *Amended 2026-12-20, review round 1 (mine):* once the name was gone,
+  the cut at the edge took `match` / `differs` before any of the time
+  column, so the verdict, which decides the pass, went before a column
+  that is display only (R7). Now the band leaves the column out, whole
+  and on every row alike, when a row with it would be wider than the
+  terminal: a row that ends in `differs` or `skipped`, the widest end,
+  measured with the rows' shared lead (`paint::band_speed`). Then the
+  name gives way, and then the edge, as before #355. A row printed for
+  good is not fitted, so it keeps its column. Cost: a terminal a few
+  columns short loses the whole column in the band where the name could
+  have given those columns; the rows printed for good still have it.
 
 ## 5. Beside the other compare branches
 
@@ -227,7 +238,9 @@ each without changing it.
 - **#356** (rows still going lose their columns on a narrow terminal).
   The time column adds width, so a terminal that holds today's rows may
   not hold these; #356's fix, whatever it is, has the column as one more
-  thing kept whole.
+  thing kept whole. *Amended 2026-12-20, review round 1:* the band now
+  leaves the column out on a terminal too narrow for it (§4), one call
+  for all its rows, so #356 meets rows without it there.
 
 Whichever of these merges after another needs `main` merged in first;
 `compare/paint.rs`, `compare/mod.rs`, `picker.rs`, `cli/mod.rs` and the
@@ -253,6 +266,8 @@ the two merges second renumbers).
 - **`compare/paint.rs`:** `row` puts the column after side B's cell, as
   segments that do not shrink; `side_totals`' neighbour draws the new
   line. With #353 merged, `name_room` gains the column's width.
+  `band_speed` says whether the band's rows have room for the column
+  (§4, amended at review round 1).
 - **`compare/live.rs`:** passes the option to `row` and draws the line
   at the finish.
 - **`cli/mod.rs`:** `--speed <factor|diff|both|none>` for `suite` only,
@@ -275,8 +290,9 @@ the two merges second renumbers).
 - **Rows as text,** for each option: a compared row; a row with a side
   that failed its checks, one not sent, one still going and a broken file
   (blank, width kept, `match` / `differs` in its column); `none` is
-  today's row byte for byte. A row too wide keeps the column and loses the
-  name first.
+  today's row byte for byte. On a terminal too narrow for a row with the
+  column, the band's rows leave it out and keep the name and the verdict;
+  the row printed for good keeps it (amended at review round 1).
 - **The finish:** the line for each option, B slower, faster and equal
   overall, a count of 0 left out, one request (`request`, singular), and
   no line with `none` or with nothing compared.
@@ -321,6 +337,12 @@ the two merges second renumbers).
     "not remembered", applying #350's L1 and L4 as #353 does).
 11. The header line does not name the option (R18).
 12. `--speed` is accepted with `--json` and ignored, as `--brief` is.
+13. On a terminal too narrow for it, the band leaves the time column out
+    whole, on every row, before the name or the verdict gives way (§4,
+    amended at review round 1). Set aside: clipping the column with `…`
+    (a cut number, and `match` moving a column on rows clipped
+    differently), and the name giving way before the column (the name
+    is what says which request a time is for).
 
 ## 9. Plan
 

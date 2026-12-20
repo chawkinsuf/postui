@@ -14,7 +14,7 @@ use super::super::live::{FileNote, after_totals, put, wipe};
 use super::super::outline::Line;
 use super::super::paint::{Badge, Seg, Tone, fit, paint, printable, totals};
 use super::board::CompareBoard;
-use super::paint::{bar, columns, header, lead, row, side_totals, speed_totals, under};
+use super::paint::{band_speed, bar, columns, header, lead, row, side_totals, speed_totals, under};
 use super::{ComparePlan, CompareReport, CompareResult, CompareWatch, Reported, Speed, at};
 use crate::ui::cells;
 use crossterm::cursor::{Hide, Show};
@@ -117,8 +117,8 @@ impl<W: Write> CompareLive<W> {
         self.write(&buf);
     }
 
-    /// Line `at` of the list as segments.
-    fn row(&self, at: usize, now: Instant) -> Vec<Seg> {
+    /// Line `at` of the list as segments, its time column as `speed` says.
+    fn row(&self, at: usize, now: Instant, speed: Speed) -> Vec<Seg> {
         let line = &self.board.lines()[at];
         let (cells, done, skipped) = match line {
             Line::Request { index, .. } => (
@@ -128,7 +128,7 @@ impl<W: Write> CompareLive<W> {
             ),
             Line::Space { .. } | Line::Folder { .. } => (None, None, false),
         };
-        row(line, cells, done, skipped, self.lead, self.speed, now, self.frame)
+        row(line, cells, done, skipped, self.lead, speed, now, self.frame)
     }
 
     /// Wipes the band, prints the lines that just became final, each with
@@ -139,7 +139,7 @@ impl<W: Write> CompareLive<W> {
         wipe(&mut buf, self.drawn);
         let now = Instant::now();
         for at in self.board.take_final() {
-            let segs = self.row(at, now);
+            let segs = self.row(at, now, self.speed);
             put(&mut buf, &paint(&segs, self.color));
             if let Line::Request { index, depth, .. } = &self.board.lines()[at]
                 && let Some(done) = self.board.done(*index)
@@ -205,7 +205,10 @@ impl<W: Write> CompareLive<W> {
             more = 0;
         }
         let mut lines: Vec<String> = self.columns[..head].iter().cloned().map(fitted).collect();
-        lines.extend(range.map(|at| fitted(self.row(at, now))));
+        // Rows leave the time column out when it does not fit; a row
+        // printed for good keeps it (#355).
+        let speed = band_speed(self.lead, self.speed, cols);
+        lines.extend(range.map(|at| fitted(self.row(at, now, speed))));
         if more > 0 {
             lines.push(fitted(vec![Seg::new(format!("… {more} more"), Some(Tone::Dim), 0)]));
         }
@@ -778,6 +781,30 @@ mod tests {
             checked += 1;
         });
         assert!(checked > 0);
+    }
+
+    /// #355: on a terminal too narrow for a row with the time column, the
+    /// band's rows leave it out and keep their name and `match`; the row
+    /// printed for good has it. The width that holds it is a row's that
+    /// ends in `differs`, two columns wider than one that ends in `match`.
+    #[test]
+    fn a_narrow_band_leaves_out_the_time_column() {
+        let wide = matched_row(1);
+        let narrow = "  ✓ GET    req-01  ✓ 200  120 ms  │ ✓ 200  120 ms   match";
+        let full = cells(&wide) + 2;
+        for (cols, shown) in [(full, wide.as_str()), (full - 1, narrow)] {
+            let mut out = Vec::new();
+            let mut live = live(&mut out, false, cols as u16, 24);
+            live.begin(&plan(2, 2));
+            land(&mut live, Side::A, 0);
+            land(&mut live, Side::A, 1);
+            // Request 1 is done, behind request 0, still going on side B.
+            land(&mut live, Side::B, 1);
+            let band = band_lines(&live);
+            assert!(band.iter().any(|line| line == shown), "{cols}: {band:#?}");
+            land(&mut live, Side::B, 0);
+            assert_eq!(live.finals[2], wide, "{cols}");
+        }
     }
 
     /// §11: the finish is the totals line, then each side's time over the

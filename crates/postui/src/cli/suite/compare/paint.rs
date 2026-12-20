@@ -208,7 +208,8 @@ fn cell(cell: &Cell, now: Instant, frame: usize) -> Vec<Seg> {
 /// the time column after side B's cell shows (#355): it stands before
 /// `match`, `differs` or `skipped`, blank on a row not compared, so those
 /// keep their column; a row with none of them has no column. It never
-/// shrinks.
+/// shrinks: on a narrow terminal the band leaves it out whole
+/// ([`band_speed`]).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn row(
     line: &Line,
@@ -281,6 +282,22 @@ pub(super) fn row(
         row.extend(tail);
     }
     row
+}
+
+/// How wide [`row`] makes a finished request's row with `speed`, its name
+/// padded to `lead` and ending in `differs` or `skipped`, the longest of
+/// what ends a row: the lead, the icon and the gaps, both cells and the
+/// divider, the time column and the end.
+fn row_width(lead: usize, speed: Speed) -> usize {
+    lead + 5 + CELL_COL + 3 + CELL_COL + cells(&speed::column(None, speed)) + 2 + "differs".len()
+}
+
+/// What the band's rows show of the time column on a terminal `cols` wide
+/// (#355): `speed`, or none when a row with it would be wider. The column
+/// is display only, so it goes before the name and the verdict, whole and
+/// on every row alike.
+pub(super) fn band_speed(lead: usize, speed: Speed, cols: usize) -> Speed {
+    if row_width(lead, speed) > cols { Speed::Off } else { speed }
 }
 
 /// The lines under a final row, each indented 4 more than the row (`depth`
@@ -644,19 +661,50 @@ mod tests {
         );
     }
 
-    /// #355: a row too wide for the terminal gives up its name, never the
-    /// time column.
+    /// #355: `row_width` is the width of a row that ends in `differs` or
+    /// `skipped`, for each option, at any depth; a row that ends in `match`
+    /// is narrower.
     #[test]
-    fn a_narrow_row_keeps_the_time_column() {
-        let done = result([sent(200, 122), sent(200, 353)], Some(&[]));
+    fn row_width_is_a_finished_rows() {
+        let differs = result([sent(200, 122), sent(200, 353)], Some(&["body differs at .v"]));
+        let matched = result([sent(200, 122), sent(200, 353)], Some(&[]));
+        let skipped = [Cell::Landed(sent(200, 60)), Cell::Skipped];
+        let now = Instant::now();
+        for speed in Speed::ALL {
+            for (depth, lead) in [(1, 12), (2, 20), (3, 40)] {
+                let line = request_at(depth, "Get user");
+                let width = |r: Vec<Seg>| cells(&text(&r));
+                let row_of = |done: &CompareResult| {
+                    width(row(&line, Some(&landed(done)), Some(done), false, lead, speed, now, 0))
+                };
+                let at = format!("{speed:?} at depth {depth}");
+                assert_eq!(row_of(&differs), row_width(lead, speed), "{at}");
+                let skip = row(&line, Some(&skipped), None, true, lead, speed, now, 0);
+                assert_eq!(width(skip), row_width(lead, speed), "{at}");
+                assert!(row_of(&matched) < row_width(lead, speed), "{at}");
+            }
+        }
+    }
+
+    /// #355: on a terminal too narrow for a row with the time column, the
+    /// band leaves the column out, whole, before the name or the verdict
+    /// gives way.
+    #[test]
+    fn a_narrow_band_leaves_out_the_time_column() {
+        for speed in Speed::ALL {
+            let width = row_width(20, speed);
+            assert_eq!(band_speed(20, speed, width), speed, "{speed:?}");
+            assert_eq!(band_speed(20, speed, width - 1), Speed::Off, "{speed:?}");
+        }
+        let done = result([sent(200, 122), sent(200, 353)], Some(&["body differs at .v"]));
         let cells = landed(&done);
         let line = request("A long request name");
-        let mut r =
-            row(&line, Some(&cells), Some(&done), false, 30, Speed::Factor, Instant::now(), 0);
-        fit(&mut r, 72);
+        let speed = band_speed(30, Speed::Both, 80);
+        let mut r = row(&line, Some(&cells), Some(&done), false, 30, speed, Instant::now(), 0);
+        fit(&mut r, 80);
         assert_eq!(
             text(&r),
-            "    ✓ GET    A lo…  ✓ 200  122 ms  │ ✓ 200  353 ms   2.89× slower  match"
+            "    ✗ GET    A long request name   ✓ 200  122 ms  │ ✓ 200  353 ms   differs"
         );
     }
 
