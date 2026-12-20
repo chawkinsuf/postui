@@ -16,14 +16,17 @@ change the project file format.
   structure, for two services with different data. A request passes only
   when both sides pass their checks and the responses match. At a terminal
   both sides' columns fill in as their responses land, with a progress bar
-  for each side; `--plain` and `--json` report the same, and `-i` has a
-  Compare row. `--select-a`, `--select-b`, `--var-a` and `--var-b` set one
-  side, and `--jobs` counts per side. A `[compare]` table in `project.toml`
-  or a request file lists the headers (`skip_headers`) and body paths
-  (`skip`) a comparison leaves out, and `postui check` reports a `skip`
-  path that doesn't compile. Every request is sent twice, so one that
-  creates or deletes something does it on both sides. postui 0.5.1 and
-  older can't read a request file or `project.toml` that holds a
+  for each side, under a header that says which side is which: the two
+  environments (or `A` and `B`), each selector whose pick differs and each
+  variable only one side was given. `--plain` and `--json` report the
+  same, the plain text with each side's name over its columns, and `-i`
+  has a Compare row. `--select-a`, `--select-b`, `--var-a` and `--var-b`
+  set one side, and `--jobs` counts per side. A `[compare]` table in
+  `project.toml` or a request file lists the headers (`skip_headers`) and
+  body paths (`skip`) a comparison leaves out, and `postui check` reports
+  a `skip` path that doesn't compile. Every request is sent twice, so one
+  that creates or deletes something does it on both sides. postui 0.5.1
+  and older can't read a request file or `project.toml` that holds a
   `[compare]` table; a file without one reads as before.
 
 ### Changed

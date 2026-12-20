@@ -450,9 +450,20 @@ main
     Only the compare view changes; an ordinary run's rows are as they
     were (C24).
   - **Printed once,** before the list, and final from then on: it heads
-    the finished table in scrollback. It is not redrawn with the band, so
-    on a run taller than the screen it scrolls away with the list, as the
-    header line does; the bars keep each side's label on screen.
+    the finished table in scrollback.
+  - **Kept on screen through a tall run.** The printed one scrolls away
+    once more lines follow it than the screen holds. So when the column
+    header, the list, the blank line, the bars and the cursor's line
+    together are more than the terminal's rows, the column header is also
+    the head of the band, redrawn with it above the rows still going. It
+    goes with the band at the finish. The two are never on screen
+    together: a band that has it is either cut to the screen or follows
+    enough final lines to have pushed the printed one off. It takes its
+    lines from the band's budget, and on a terminal too short for it, a
+    row, `… N more`, the blank line and the bars, it is the first thing
+    to give way. The rule counts the list's lines only, so in a list that
+    just fits, lines under failed rows can still push the printed header
+    off near the end.
   - **Widths,** in display columns. Side A's value is clipped to its
     cell's 14 columns and the name to the room left of the cells, each
     ending in `…`. Side B's value comes last, so it can run on; it is
@@ -770,8 +781,9 @@ Added with #354's column header (§11, §12), 2026-12-20:
 14. A one-side variable shows as `set` or `–` a side, never its value.
 15. Both sides' cells start in one column at every folder depth, in the
     compare view only.
-16. The column header prints once and scrolls away with the list; it is
-    not kept on screen or repeated.
+16. The column header prints once above the list; when the list is too
+    tall for that one to stay on screen, it is also redrawn at the head
+    of the band, above the rows still going, until the finish.
 17. Side A's value is clipped to 14 columns; a column header line is
     clipped to the terminal's width, never wrapped.
 18. The plain text gets a line of side labels over its rows, and nothing

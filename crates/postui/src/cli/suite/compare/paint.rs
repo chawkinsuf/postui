@@ -1,14 +1,16 @@
-//! The compare live view's header, rows, the lines under a final row, the
-//! two progress bars and the finish's per-side line, as styled segments
-//! (suite compare spec 2026-12-20 §11). A row is the ordinary view's icon,
-//! method and name, then each side's cell and whether the two match. No
-//! row shows a URL: there are two. Nothing here touches a terminal.
+//! The compare live view's header, column header, rows, the lines under a
+//! final row, the two progress bars and the finish's per-side line, as
+//! styled segments (suite compare spec 2026-12-20 §11). A row is the
+//! ordinary view's icon, method and name, then each side's cell and whether
+//! the two match; the cells start in one column on every row, under the
+//! column header's values. No row shows a URL: there are two. Nothing here
+//! touches a terminal.
 
 use super::super::super::checks::total_failed;
 use super::super::outline::Line;
 use super::super::paint::{
-    METHOD_COL, NUM_COL, SPINNER, STATUS_COL, Seg, Tone, clip, line_row, pad_left, pad_right,
-    plain, printable, seg, status_tone, time, toned,
+    METHOD_COL, NAME_CAP, NUM_COL, SPINNER, STATUS_COL, Seg, Tone, clip, line_row, pad_left,
+    pad_right, plain, printable, seg, status_tone, time, toned,
 };
 use super::board::Cell;
 use super::{ComparePlan, CompareResult};
@@ -23,28 +25,19 @@ const CELL_COL: usize = 14;
 /// The bar's cells.
 const BAR_COL: usize = 20;
 
-/// The line above the list: the run, both sides, and how many go at once
-/// on each.
+/// The line above the list: the run, what both sides share (their
+/// environment when it is one, the space, a pick both changed), and how
+/// many go at once on each. What differs between the sides is the column
+/// header's ([`columns`]).
 pub(super) fn header(plan: &ComparePlan) -> Vec<Seg> {
-    let name = |name: &Option<String>| name.clone().unwrap_or_else(|| "(none)".to_string());
+    let mut row = vec![toned("postui suite", Tone::Bold)];
     let [a, b] = &plan.envs;
-    // One name when both sides use one environment.
-    let env = if a == b { name(a) } else { format!("{} ↔ {}", name(a), name(b)) };
-    let mut row = vec![
-        toned("postui suite", Tone::Bold),
-        toned("  env ", Tone::Dim),
-        plain(env),
-        toned("  space ", Tone::Dim),
-        plain(plan.space.as_deref().unwrap_or("all")),
-    ];
-    for (selector, a, b) in &plan.differing {
-        row.push(toned(format!("  {selector} "), Tone::Dim));
-        row.push(plain(format!("{} ↔ {}", name(a), name(b))));
+    if a == b {
+        row.push(toned("  env ", Tone::Dim));
+        row.push(plain(a.as_deref().unwrap_or("(none)")));
     }
-    for var in &plan.one_side_vars {
-        row.push(toned("  var ", Tone::Dim));
-        row.push(plain(var));
-    }
+    row.push(toned("  space ", Tone::Dim));
+    row.push(plain(plan.space.as_deref().unwrap_or("all")));
     for (selector, option) in &plan.changed {
         row.push(toned(format!("  {selector} "), Tone::Dim));
         row.push(plain(option));
@@ -58,6 +51,74 @@ pub(super) fn header(plan: &ComparePlan) -> Vec<Seg> {
     };
     row.push(toned(format!(" · {} requests · {at_once} each side", plan.total), Tone::Dim));
     row
+}
+
+/// The rows' lead: the widest a request's indent and name get together over
+/// `lines`, a name counted to its cap. [`row`] pads each name out to it, so
+/// both sides' cells start in one column whatever folder a request is in,
+/// and the column header ([`columns`]) can stand over them. The ordinary
+/// view pads every name alike, so its columns step right with each folder.
+pub(super) fn lead(lines: &[Line]) -> usize {
+    lines
+        .iter()
+        .filter_map(|l| match l {
+            Line::Request { depth, name, .. } => {
+                Some(depth * 2 + cells(&printable(name)).min(NAME_CAP))
+            }
+            _ => None,
+        })
+        .max()
+        .unwrap_or(0)
+}
+
+/// The column header, between the header line and the list (§11, #354):
+/// one line for each thing that differs between the sides, its name on the
+/// left, side A's value over side A's cells and side B's over side B's, for
+/// rows of `lead`.
+///
+/// The side labels come first: as an `env` line when they are the
+/// environments' names, else as a `side` line, with an `env` line after it
+/// if the environments differ all the same (a side without one). Then each
+/// selector whose pick differs, and each variable a one-side flag gave:
+/// `set` under a side given it, never its value.
+///
+/// Side A's value keeps to its cell and the name to the room left of the
+/// cells, so the divider stands over the rows'. Side B's value comes last
+/// and is what [`fit`](super::super::paint::fit) shortens.
+pub(super) fn columns(plan: &ComparePlan, lead: usize) -> Vec<Vec<Seg>> {
+    let name = |name: &Option<String>| name.clone().unwrap_or_else(|| "(none)".to_string());
+    let [a, b] = &plan.envs;
+    let envs = [name(a), name(b)];
+    let mut lines: Vec<(String, [String; 2])> = Vec::new();
+    if a == b || plan.labels != envs {
+        lines.push(("side".to_string(), plan.labels.clone()));
+    }
+    if a != b {
+        lines.push(("env".to_string(), envs));
+    }
+    for (selector, a, b) in &plan.differing {
+        lines.push((selector.clone(), [name(a), name(b)]));
+    }
+    let given = |given: bool| if given { "set" } else { "–" }.to_string();
+    for (var, sides) in &plan.one_side_vars {
+        lines.push((format!("var {var}"), sides.map(given)));
+    }
+    // A row's cells start `lead + METHOD_COL + 5` columns in: its lead, its
+    // icon and method, and their gaps. A line's name has that less the two
+    // columns before the cells.
+    let room = lead + METHOD_COL + 3;
+    let line = |at: usize, (what, [a, b]): (String, [String; 2])| {
+        // The first line is the side labels.
+        let tone = (at == 0).then_some(Tone::Bold);
+        vec![
+            toned(pad_left(&clip(&printable(&what), room), room), Tone::Dim),
+            plain("  "),
+            seg(pad_right(&clip(&printable(&a), CELL_COL), CELL_COL), tone, 0),
+            toned(" │ ", Tone::Dim),
+            seg(b, tone, 1),
+        ]
+    };
+    lines.into_iter().enumerate().map(|(at, shown)| line(at, shown)).collect()
 }
 
 /// One side's cell, [`CELL_COL`] wide: `·` waiting, a spinner and the time
@@ -99,21 +160,23 @@ fn cell(cell: &Cell, now: Instant, frame: usize) -> Vec<Seg> {
 
 /// One line of the list. `cells` and `done` are `None` for a space or
 /// folder line; `done` is the request once it is finished, and `skipped`
-/// says the run ended before it was. `now` and `frame` drive the running
-/// times and spinners. The name is the segment [`fit`](super::super::paint::fit)
-/// shortens.
+/// says the run ended before it was. `lead` is the rows' ([`lead`]): the
+/// name is padded to what the row's indent leaves of it. `now` and `frame`
+/// drive the running times and spinners. The name is the segment
+/// [`fit`](super::super::paint::fit) shortens.
 pub(super) fn row(
     line: &Line,
     cells: Option<&[Cell; 2]>,
     done: Option<&CompareResult>,
     skipped: bool,
-    name_col: usize,
+    lead: usize,
     now: Instant,
     frame: usize,
 ) -> Vec<Seg> {
     let Line::Request { depth, method, name, .. } = line else {
-        return line_row(line, None, name_col, now, frame);
+        return line_row(line, None, 0, now, frame);
     };
+    let name_col = lead.saturating_sub(depth * 2);
     let waiting = [Cell::Waiting, Cell::Waiting];
     let sides = cells.unwrap_or(&waiting);
     // A file that can't be read: one result for both sides, as the
@@ -235,7 +298,7 @@ mod tests {
     use super::super::super::super::checks::{checked, over};
     use super::super::super::super::mask::Mask;
     use super::super::super::SuiteResult;
-    use super::super::super::paint::paint;
+    use super::super::super::paint::{fit, paint};
     use super::super::{Shown, ShownDifference};
     use super::*;
     use postui_core::checks::Timing;
@@ -301,8 +364,13 @@ mod tests {
         [Cell::Landed(sides.sides[0].clone()), Cell::Landed(sides.sides[1].clone())]
     }
 
+    fn request_at(depth: usize, name: &str) -> Line {
+        Line::Request { depth, index: 0, method: Some(Method::Get), name: name.into() }
+    }
+
+    /// A request two levels in: its indent is 4 columns of a row's lead.
     fn request(name: &str) -> Line {
-        Line::Request { depth: 2, index: 0, method: Some(Method::Get), name: name.into() }
+        request_at(2, name)
     }
 
     fn labels() -> [String; 2] {
@@ -312,7 +380,12 @@ mod tests {
     /// The row of a finished request named `Get user`, in a 10-column name.
     fn done_row(done: &CompareResult) -> String {
         let cells = landed(done);
-        text(&row(&request("Get user"), Some(&cells), Some(done), false, 10, Instant::now(), 0))
+        text(&row(&request("Get user"), Some(&cells), Some(done), false, 14, Instant::now(), 0))
+    }
+
+    /// The display column `text`'s `│` stands in.
+    fn divider(text: &str) -> usize {
+        cells(&text[..text.find('│').unwrap_or_else(|| panic!("no │ in {text:?}"))])
     }
 
     /// §11: each state of a side's cell, 14 columns in every one.
@@ -399,16 +472,16 @@ mod tests {
             Cell::Landed(sent(200, 200)),
             Cell::Running { since: now - Duration::from_millis(2100) },
         ];
-        let r = row(&request("Update"), Some(&cells), None, false, 6, now, 2);
+        let r = row(&request("Update"), Some(&cells), None, false, 10, now, 2);
         assert_eq!(text(&r), "    ⠹ GET    Update  ✓ 200  200 ms  │ ⠹       2.1 s ");
         assert_eq!(r[1].tone, Some(Tone::Spin));
         let waiting = [Cell::Waiting, Cell::Waiting];
-        let r = row(&request("Search"), Some(&waiting), None, false, 6, now, 2);
+        let r = row(&request("Search"), Some(&waiting), None, false, 10, now, 2);
         assert_eq!(text(&r), "    · GET    Search  ·              │ ·             ");
         assert!(r[..6].iter().all(|s| s.tone == Some(Tone::Dim)));
         // One side landed, the other not started: the row has started.
         let cells = [Cell::Landed(sent(200, 60)), Cell::Waiting];
-        let r = row(&request("Search"), Some(&cells), None, false, 6, now, 2);
+        let r = row(&request("Search"), Some(&cells), None, false, 10, now, 2);
         assert_eq!(text(&r), "    ⠹ GET    Search  ✓ 200   60 ms  │ ·             ");
     }
 
@@ -421,7 +494,7 @@ mod tests {
         let done = result([broken.clone(), broken], None);
         let cells = landed(&done);
         let line = Line::Request { depth: 1, index: 0, method: None, name: "x".into() };
-        let r = row(&line, Some(&cells), Some(&done), false, 1, Instant::now(), 0);
+        let r = row(&line, Some(&cells), Some(&done), false, 3, Instant::now(), 0);
         assert_eq!(text(&r), "  !        x  main/x.toml: TOML parse error");
         let lines: Vec<String> =
             under(&done, &labels(), 1).iter().map(|s| text(std::slice::from_ref(s))).collect();
@@ -433,7 +506,7 @@ mod tests {
     #[test]
     fn a_skipped_row() {
         let cells = [Cell::Landed(sent(200, 60)), Cell::Skipped];
-        let r = row(&request("Search"), Some(&cells), None, true, 6, Instant::now(), 0);
+        let r = row(&request("Search"), Some(&cells), None, true, 10, Instant::now(), 0);
         assert_eq!(text(&r), "    – GET    Search  ✓ 200   60 ms  │ –               skipped");
     }
 
@@ -460,9 +533,16 @@ mod tests {
         );
     }
 
+    /// A plan whose sides use `envs`, labelled as a run labels them (§5):
+    /// by the environments' names when both have one and they differ, else
+    /// `A` and `B`.
     fn plan(envs: [Option<&str>; 2], jobs: usize) -> ComparePlan {
+        let labels = match envs {
+            [Some(a), Some(b)] if a != b => [a.to_string(), b.to_string()],
+            _ => ["A".to_string(), "B".to_string()],
+        };
         ComparePlan {
-            labels: ["v1".into(), "v2".into()],
+            labels,
             envs: envs.map(|e| e.map(str::to_string)),
             space: None,
             strictness: Strictness::Exact,
@@ -475,11 +555,14 @@ mod tests {
         }
     }
 
+    /// #354: the line keeps what both sides share. Two environments, the
+    /// picks that differ and the one-side variables are the column
+    /// header's.
     #[test]
-    fn the_header() {
+    fn the_header_keeps_what_both_sides_share() {
         assert_eq!(
             text(&header(&plan([Some("v1"), Some("v2")], 3))),
-            "postui suite  env v1 ↔ v2  space all  compare exact · 40 requests · 3 at a time each side"
+            "postui suite  space all  compare exact · 40 requests · 3 at a time each side"
         );
         assert_eq!(
             text(&header(&plan([Some("dev"), Some("dev")], 3))),
@@ -494,15 +577,181 @@ mod tests {
         );
         let mut p = plan([Some("v1"), Some("v2")], 3);
         p.differing = vec![("region".into(), Some("east".into()), Some("west".into()))];
-        p.one_side_vars = vec!["model".into()];
+        p.one_side_vars = vec![("model".into(), [true, false])];
         p.changed = vec![("customer".into(), "globex".into())];
         assert_eq!(
             text(&header(&p)),
-            "postui suite  env v1 ↔ v2  space all  region east ↔ west  var model  customer globex  \
-             compare exact · 40 requests · 3 at a time each side"
+            "postui suite  space all  customer globex  compare exact · 40 requests · 3 at a time \
+             each side"
         );
     }
 
+    /// The column header's lines as text, over rows whose lead is `lead`.
+    fn column_lines(plan: &ComparePlan, lead: usize) -> Vec<String> {
+        columns(plan, lead).iter().map(|line| text(line)).collect()
+    }
+
+    /// #354: two environments are one line, each name over its side's
+    /// cells.
+    #[test]
+    fn the_column_header_names_two_environments() {
+        let lines = column_lines(&plan([Some("v1"), Some("v2")], 3), 14);
+        assert_eq!(lines, ["                    env  v1             │ v2"]);
+        let done = result([sent(200, 120), sent(200, 131)], Some(&[]));
+        assert_eq!(divider(&lines[0]), divider(&done_row(&done)));
+    }
+
+    /// #354: one environment on both sides: the sides are `A` and `B`, then
+    /// a line for each pick that differs and each one-side variable, which
+    /// shows the sides given it and never its value.
+    #[test]
+    fn the_column_header_lists_what_differs() {
+        let mut p = plan([Some("dev"), Some("dev")], 3);
+        p.differing = vec![
+            ("region".into(), Some("east".into()), Some("west".into())),
+            ("tier".into(), None, Some("gold".into())),
+        ];
+        p.one_side_vars = vec![("model".into(), [true, false]), ("token".into(), [true, true])];
+        // A pick both sides share is the header line's, not a column's.
+        p.changed = vec![("customer".into(), "globex".into())];
+        assert_eq!(
+            column_lines(&p, 14),
+            [
+                "                   side  A              │ B",
+                "                 region  east           │ west",
+                "                   tier  (none)         │ gold",
+                "              var model  set            │ –",
+                "              var token  set            │ set",
+            ]
+        );
+        // Two environments: their line is the sides', and the rest follow.
+        let mut p = plan([Some("v1"), Some("v2")], 3);
+        p.differing = vec![("region".into(), Some("east".into()), Some("west".into()))];
+        p.one_side_vars = vec![("model".into(), [false, true])];
+        assert_eq!(
+            column_lines(&p, 14),
+            [
+                "                    env  v1             │ v2",
+                "                 region  east           │ west",
+                "              var model  –              │ set",
+            ]
+        );
+    }
+
+    /// A side without an environment: the labels are `A` and `B` (§5), and
+    /// an `env` line says what each side has.
+    #[test]
+    fn the_column_header_with_an_environment_on_one_side() {
+        assert_eq!(
+            column_lines(&plan([None, Some("v2")], 1), 14),
+            [
+                "                   side  A              │ B",
+                "                    env  (none)         │ v2",
+            ]
+        );
+    }
+
+    /// The side labels are bold, the names and the divider dim, the other
+    /// values plain.
+    #[test]
+    fn the_column_header_tones() {
+        let mut p = plan([Some("v1"), Some("v2")], 3);
+        p.differing = vec![("region".into(), Some("east".into()), Some("west".into()))];
+        let lines = columns(&p, 14);
+        let tones = |line: &[Seg]| line.iter().map(|s| s.tone).collect::<Vec<_>>();
+        let (dim, bold) = (Some(Tone::Dim), Some(Tone::Bold));
+        assert_eq!(tones(&lines[0]), [dim, None, bold, dim, bold]);
+        assert_eq!(tones(&lines[1]), [dim, None, None, dim, None]);
+    }
+
+    /// #354: side A's value keeps to its cell and a name to the room left of
+    /// the cells, each clipped with `…`, so the divider never moves; side
+    /// B's value comes last and is the one [`fit`] shortens.
+    #[test]
+    fn the_column_header_clips_to_its_columns() {
+        let mut p = plan([Some("staging-eu-west-blue"), Some("staging-eu-west-green")], 3);
+        p.differing = vec![(
+            "a-selector-with-a-long-name".into(),
+            Some("fourteen-wide!".into()),
+            Some("an-option-with-a-long-name".into()),
+        )];
+        let lines = column_lines(&p, 8);
+        assert_eq!(
+            lines,
+            [
+                "              env  staging-eu-we… │ staging-eu-west-green",
+                "a-selector-with-…  fourteen-wide! │ an-option-with-a-long-name",
+            ]
+        );
+        let mut line = columns(&p, 8).remove(0);
+        fit(&mut line, 44);
+        assert_eq!(text(&line), "              env  staging-eu-we… │ staging…");
+        // Narrower than the cells: the end is cut, the line still one line.
+        let mut line = columns(&p, 8).remove(0);
+        fit(&mut line, 30);
+        assert_eq!(text(&line), "              env  staging-eu-");
+    }
+
+    /// Widths are display columns: a wide name clips by its cells and a
+    /// control character shows as the `?` it is measured as, so the divider
+    /// stays over the rows'.
+    #[test]
+    fn the_column_header_measures_display_width() {
+        let p = plan([Some("日本語の環境テスト"), Some("a\tb")], 3);
+        let lines = column_lines(&p, 14);
+        assert_eq!(lines, ["                    env  日本語の環境…  │ a?b"]);
+        let mut p = plan([Some("a\tb"), Some("v2")], 3);
+        p.differing = vec![("日本語のセレクタ名前です長い".into(), Some("x".into()), None)];
+        let lines = column_lines(&p, 14);
+        assert_eq!(
+            lines,
+            [
+                "                    env  a?b            │ v2",
+                "日本語のセレクタ名前で…  x              │ (none)",
+            ]
+        );
+        let done = result([sent(200, 120), sent(200, 131)], Some(&[]));
+        for line in &lines {
+            assert_eq!(divider(line), divider(&done_row(&done)), "{line:?}");
+        }
+    }
+
+    /// #354: the lead is the widest indent and name together, a name
+    /// counted to its cap, and with it every row's cells start in one
+    /// column, under the column header's values, whatever its depth.
+    #[test]
+    fn cells_start_in_one_column_at_every_depth() {
+        let lines = [
+            Line::Space { name: "a space with a long name".into() },
+            request_at(1, "Health"),
+            Line::Folder { depth: 1, name: "accounts".into() },
+            request_at(2, "Get user"),
+            request_at(3, "x"),
+        ];
+        assert_eq!(lead(&lines), 12);
+        assert_eq!(lead(&[request_at(1, &"n".repeat(40)), request_at(4, "x")]), 34);
+        assert_eq!(lead(&[]), 0);
+
+        let done = result([sent(200, 120), sent(200, 131)], Some(&[]));
+        let cells = landed(&done);
+        let rows: Vec<String> = lines
+            .iter()
+            .filter(|line| matches!(line, Line::Request { .. }))
+            .map(|line| text(&row(line, Some(&cells), Some(&done), false, 12, Instant::now(), 0)))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                "  ✓ GET    Health      ✓ 200  120 ms  │ ✓ 200  131 ms   match",
+                "    ✓ GET    Get user  ✓ 200  120 ms  │ ✓ 200  131 ms   match",
+                "      ✓ GET    x       ✓ 200  120 ms  │ ✓ 200  131 ms   match",
+            ]
+        );
+        let header = column_lines(&plan([Some("v1"), Some("v2")], 3), 12);
+        for row in &rows {
+            assert_eq!(divider(row), divider(&header[0]), "{row:?}");
+        }
+    }
     /// R4: the filled cells are `done * 20 / total`, rounded.
     #[test]
     fn the_bar() {
@@ -540,7 +789,7 @@ mod tests {
     fn match_and_differs_are_colored() {
         let draw = |done: &CompareResult| {
             let cells = landed(done);
-            paint(&row(&request("x"), Some(&cells), Some(done), false, 1, Instant::now(), 0), true)
+            paint(&row(&request("x"), Some(&cells), Some(done), false, 5, Instant::now(), 0), true)
         };
         let matched = draw(&result([sent(200, 1), sent(200, 1)], Some(&[])));
         assert!(matched.contains("\x1b[32mmatch\x1b[0m"), "{matched:?}");
