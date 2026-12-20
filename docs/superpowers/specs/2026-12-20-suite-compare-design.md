@@ -526,8 +526,8 @@ No URL or size columns (they are in the JSON).
 postui suite  my-api
 
   Compare       ‹ exact      ›
-  Environment   ‹ v1         ›  ‹ v2         ›
 ▸ Space         ‹ all        ›
+  Environment   ‹ v1         ›  ‹ v2         ›
   customer      ‹ acme       ›  ‹ acme       ›
   region        ‹ east       ›  ‹ west       ›
   At once       ‹ 3          ›
@@ -560,6 +560,15 @@ postui suite  my-api
   compare run, and the form doesn't show them, so neither reaches an
   ordinary run, as `--against` and `--select-b` don't. A `--select-a`
   pick does: it is side A's value on its row, which the form shows.
+- *2026-12-20, task #352:* the Space row moved up, to sit right below
+  Compare: "When doing a compare, Space can only be set once but it is
+  sandwiched between two settings that can be set on either side. Move
+  Space up to after Compare. It's actually probably the first thing I
+  would want to set anyway." (you). The rows are now Compare, Space,
+  Environment, the selector rows, At once, and the drawing above shows
+  them so. Two calls with it (mine): the order is the same with Compare
+  `off`, so no row moves when Compare is switched; and the cursor still
+  starts on the row below Compare, which is now Space.
 
 ## 14. Layers that change
 
