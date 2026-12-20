@@ -80,9 +80,9 @@ pub enum Command {
         space: Option<String>,
         /// Side A's, in a compare run.
         opts: RunOpts,
-        /// `--against`/`--compare`: a compare run, and its side B. Boxed:
-        /// a second side's options would make every `Command` twice the
-        /// size.
+        /// `--against`/`--compare`: a compare run, its side B and whether
+        /// it is `--brief`. Boxed: a second side's options would make every
+        /// `Command` twice the size.
         compare: Option<Box<CompareOpts>>,
         output: Option<PathBuf>,
         /// `-j/--jobs`: how many requests are in flight at once (on each
@@ -310,7 +310,7 @@ fails.
 const SUITE_USAGE: &str = concat!(
     "\
 usage: postui suite [-p <dir|name>] [--space <space>] [--env <env>]
-                    [--against <env>] [--compare exact|shape]
+                    [--against <env>] [--compare exact|shape] [--brief]
                     [--select <sel>=<opt>]... [--var <name>=<value>]...
                     [--select-a …]... [--select-b …]...
                     [--var-a …]... [--var-b …]...
@@ -330,7 +330,8 @@ a value the server transforms is not. Exits 1 when any request failed.
 With --against or --compare it is a compare run: every request is sent on
 two sides, A (--env) and B (--against, else A's environment), and fails
 when the two responses differ as well. --jobs counts the requests in flight
-on each side.
+on each side. A row that differs says how much (status, 1 header, 5 fields)
+and has what differs under it; --brief prints the rows alone.
 
 ",
     project_flag!(),
@@ -347,6 +348,9 @@ on each side.
                             (status, headers and body; the default), or in
                             shape (status, media type and the body's
                             structure)
+  --brief                   in a compare run, print the rows only, a line a
+                            request: nothing under a row says what differs,
+                            which check failed or why a side was not sent
   --select-a, --select-b <sel>=<opt>
                             as --select, on side A or side B only
   --var-a, --var-b <name>=<value>
@@ -362,9 +366,10 @@ on each side.
   -i, --interactive         pick the environment, space, selector options
                             and jobs first (needs a terminal); its Compare
                             row makes it a compare run, with an environment
-                            and options for each side. It starts from what
-                            the last -i run used, kept in .postui/suite.toml;
-                            an option given here wins over that
+                            and options for each side and a Details row
+                            (hidden is --brief). It starts from what the
+                            last -i run used, kept in .postui/suite.toml; an
+                            option given here wins over that
   --plain                   plain text even at a terminal
   -o, --output <file>       also write the report to <file>: the plain text,
                             or the JSON with --json
@@ -532,7 +537,7 @@ const SPECS: [Spec; 13] = [
     Spec { name: "init",     flags: &["--json", "--name"],                                                                                                                                      positional: Some(Positional::Dir),     usage: INIT_USAGE },
     Spec { name: "run",      flags: &["--project", "--json", "--env", "--select", "--var", "--show-secrets", "--timeout", "--jq", "--view", "--output", "--dry-run", "--include", "--verbose"], positional: Some(Positional::Request), usage: RUN_USAGE },
     Spec { name: "suite",    flags: &["--project", "--json", "--space", "--env", "--select", "--var", "--show-secrets", "--timeout", "--output", "--jobs", "--interactive", "--plain",
-                                      "--against", "--compare", "--select-a", "--select-b", "--var-a", "--var-b", "--speed"],                                                                   positional: None,                      usage: SUITE_USAGE },
+                                      "--against", "--compare", "--select-a", "--select-b", "--var-a", "--var-b", "--speed", "--brief"],                                                        positional: None,                      usage: SUITE_USAGE },
     Spec { name: "edit begin",  flags: &["--project", "--json", "--note"],                                                                                                                      positional: None,                      usage: EDIT_BEGIN_USAGE },
     Spec { name: "edit end",    flags: &["--project", "--json", "--force"],                                                                                                                     positional: None,                      usage: EDIT_END_USAGE },
     Spec { name: "edit status", flags: &["--project", "--json"],                                                                                                                                positional: None,                      usage: EDIT_STATUS_USAGE },
@@ -739,8 +744,11 @@ fn sides(o: &Options, opts: RunOpts) -> Result<(RunOpts, Option<Box<CompareOpts>
         ("--var-b", &o.vars_b),
     ];
     if o.against.is_none() && o.compare.is_none() {
+        // `--speed` and `--brief` are about a compare run's rows; an
+        // ordinary run has no such rows (task #353, T9).
         let given = one_side.iter().find(|(_, given)| !given.is_empty()).map(|(flag, _)| *flag);
-        return match given.or(o.speed.is_some().then_some("--speed")) {
+        let given = given.or(o.speed.is_some().then_some("--speed"));
+        return match given.or(o.brief.then_some("--brief")) {
             Some(flag) => Err(format!("{flag} needs a compare run: give --against or --compare")),
             None => Ok((opts, None)),
         };
@@ -772,7 +780,8 @@ fn sides(o: &Options, opts: RunOpts) -> Result<(RunOpts, Option<Box<CompareOpts>
         }
     }
     let (against, selects_b) = (o.against.clone(), o.selects_b.clone());
-    let compare = CompareOpts { strictness, b, one_side_vars, against, selects_b, speed };
+    let brief = o.brief;
+    let compare = CompareOpts { strictness, b, one_side_vars, against, selects_b, speed, brief };
     Ok((a, Some(Box::new(compare))))
 }
 
@@ -829,6 +838,9 @@ struct Options {
     against: Option<String>,
     compare: Option<String>,
     speed: Option<String>,
+    /// `--brief`: a compare run's rows alone; [`sides`] refuses it on an
+    /// ordinary run.
+    brief: bool,
     jq: Option<String>,
     /// `--view` (`Some(None)`) or `--view=NAME`.
     view: Option<Option<String>>,
@@ -912,6 +924,7 @@ fn scan(spec: &Spec, args: &[&OsString]) -> Result<Options, String> {
             "--force" => Some(&mut o.force),
             "--user" => Some(&mut o.user),
             "--plain" => Some(&mut o.plain),
+            "--brief" => Some(&mut o.brief),
             "--interactive" => Some(&mut o.interactive),
             // `skill install`'s place, where every other command's is a
             // project to name.
@@ -1638,6 +1651,31 @@ mod tests {
             compare_parts(&["suite", "--compare=exact"]).1.unwrap().strictness,
             Strictness::Exact
         );
+    }
+
+    /// Task #353 (T2, T9): `--brief` is a compare run's, with `--against`
+    /// or `--compare`; on an ordinary run it is a mistake, as a one-side
+    /// flag is.
+    #[test]
+    fn brief_is_a_compare_runs_flag() {
+        let brief = |args: &[&str]| compare_parts(args).1.expect("a compare run").brief;
+        assert!(brief(&["suite", "--against", "v2", "--brief"]));
+        assert!(brief(&["suite", "--brief", "--compare", "shape"]));
+        assert!(!brief(&["suite", "--against", "v2"]));
+        // The JSON has no rows to shorten: the flag is taken and ignored.
+        assert!(brief(&["suite", "--compare", "exact", "--brief", "--json"]));
+        let err = |args: &[&str]| parsed(args).unwrap_err();
+        let needs = "--brief needs a compare run: give --against or --compare";
+        assert_eq!(err(&["suite", "--brief"]), needs);
+        assert_eq!(err(&["suite", "-i", "--brief"]), needs);
+        assert_eq!(
+            err(&["suite", "--against", "v2", "--brief", "--brief"]),
+            "--brief is given twice"
+        );
+        assert_eq!(err(&["suite", "--against", "v2", "--brief=yes"]), "--brief takes no value");
+        assert_eq!(err(&["run", "a", "--brief"]), "unknown option '--brief'");
+        let usage = help(&["suite", "--help"]);
+        assert!(usage.contains("[--brief]") && usage.contains("\n  --brief  "), "{usage}");
     }
 
     #[test]

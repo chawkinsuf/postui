@@ -386,6 +386,12 @@ check's are:
   `(and N more)` when there are more, and the first body line with its
   count. The JSON report carries the list (§12).
 - Side names in these lines are the side labels (§5).
+- *2026-12-20, task #353:* a row that differs also says how much, after
+  `differs`: `status, 1 header, 5 fields`, the counts being these lines'
+  (mine (approved): on every compare run). And `--brief` prints the rows
+  without the lines under them (you: "an option to just keep the simple
+  table as the output"). The rules are in
+  `2026-12-20-compare-table-only-design.md`.
 
 ## 11. The live view
 
@@ -587,6 +593,14 @@ main
   `2026-12-20-compare-response-time-design.md`.
 - Ctrl+C, `NO_COLOR`, the hidden cursor, clipping a band row to the
   width and wrapping a final row's lines: as the ordinary live view.
+- *2026-12-20, task #353* (`2026-12-20-compare-table-only-design.md`):
+  a row that differs reads `differs  1 header, 5 fields`, the
+  description last on the row and the first thing a row too wide gives
+  up. With `--brief` nothing is printed under a final row, a final row
+  is one line, not wrapped, and on a terminal too narrow the name column
+  narrows for every row alike so the columns still line up: "it should
+  keep the table format. anything that would break that format should be
+  excluded." (you).
 
 ## 12. Plain text and JSON
 
@@ -624,6 +638,12 @@ suite  environment v1 / v2  space (all)  compare exact  jobs 3
 A run with no result prints no such line. The text does not list the
 picks that differ or the one-side variables; it never did, and the JSON's
 shape is unchanged.
+
+*2026-12-20, task #353* (`2026-12-20-compare-table-only-design.md`): a
+row that differs has a last column after the slug, its description
+(`1 header, 5 fields`), and `--brief` leaves out the lines under the
+rows; the label line stays over them. The JSON is as it was, with the
+flag or without.
 
 **JSON** (mine):
 
@@ -803,6 +823,12 @@ postui suite  my-api
   starting at `--speed`, else the last `-i` run's (`.postui/suite.toml`
   keeps it when not `factor`), else `factor`. It goes with Compare off
   and comes back at where the form started it.
+- *2026-12-20, task #353* (mine (approved)): while Compare is on, a
+  `Details` row, `shown` or `hidden`, is the last row, below At once (and
+  below #355's Speed row since the two merged: mine). It is `--brief`
+  from the form, and has one value, so it ignores the side as At once
+  does. Like the other rows it starts at the typed `--brief`, else the
+  last `-i` run's value, else `shown` (mine, applying #350's L1).
 
 ## 14. Layers that change
 
@@ -912,6 +938,7 @@ the live view; the picker; the docs.
 | C24 | An ordinary run is unchanged | mine |
 | C25 | A column header over the two sides' cells says which side has which settings (#354) | you: "add a header to the columns when the suite compare is running so it's more clear which side is which settings"; at most a few lines ("set a limit for how many rows we show as a table header. Maybe 3 or 5?"), long names clipped ("just use an ellipsis if it's too long"), the header line unchanged ("leave the full header at the top even if it might repeat something in the table headers"): you; its lines, five as the limit, its place at the head of the band and the plain text's label line: mine |
 | C26 | A time column on each row and a line under the totals compare side B's time with side A's: a factor, a difference, both or none by `--speed`, default the factor; `equal` only when exactly equal (#355) | where: mine (approved), 1: A; both forms and the option: you, "A and B, an option for either or both or none i guess"; no band: you, "why not just always show x times slower / fast. if its exactly equal, it could say so."; the default: mine (approved), 1: A; the rest: mine (`2026-12-20-compare-response-time-design.md`) |
+| C27 | A row that differs says how much (`status, 1 header, 5 fields`); `--brief` prints the table only (task #353, `2026-12-20-compare-table-only-design.md`, T1 to T12) | you: "an option to just keep the simple table as the output instead of including the details of why they differ"; the rest as that spec's table says |
 
 ## 18. `mine` choices, for veto
 

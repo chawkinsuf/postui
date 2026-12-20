@@ -12,7 +12,8 @@
 //! 2026-12-20 §13): the Environment and selector rows then hold a value per
 //! side, stepped together or a side at a time, and the picks become each
 //! side's options as `--against`, `--compare` and the one-side flags would
-//! give them. A Speed row, the last, is then `--speed` (task #355). At
+//! give them. A Speed row is then `--speed` (task #355), and a Details
+//! row, the last, `--brief` (task #353). At
 //! `off` the form is the one above.
 
 use super::compare::{CompareOpts, Speed, on_side};
@@ -43,6 +44,9 @@ const LACKS: &str = "–";
 const AT_ONCE: usize = 16;
 /// The Compare row's values after `off`, in order.
 const STRICTNESS: [Strictness; 2] = [Strictness::Exact, Strictness::Shape];
+/// The Details row's values: the lines under a compare run's rows printed,
+/// or `--brief` (task #353).
+const DETAILS: [&str; 2] = ["shown", "hidden"];
 /// The Space row's place: below Compare, whether Compare is on or off, and
 /// above the rows that hold a value a side while it is on (task #352).
 const SPACE_ROW: usize = 1;
@@ -162,6 +166,8 @@ enum Kind {
     Selector,
     Jobs,
     Speed,
+    /// The last row, there only while Compare is on.
+    Details,
 }
 
 /// One side's value on a row: what it steps through and which one shows.
@@ -284,6 +290,12 @@ impl Row {
         let at = Speed::ALL.iter().position(|s| *s == speed).unwrap_or(0);
         Row::plain("Speed", Kind::Speed, values, at)
     }
+
+    /// The Details row, at `hidden` when `brief`.
+    fn details(brief: bool) -> Row {
+        let values = DETAILS.iter().map(|word| word.to_string()).collect();
+        Row::plain("Details", Kind::Details, values, usize::from(brief))
+    }
 }
 
 /// The picker's model: rows, the cursor, the side it is on and each side's
@@ -301,6 +313,9 @@ pub(super) struct Form {
     /// The `--speed` the form was given: where the Speed row starts, also
     /// when Compare is turned on (#355).
     speed: Speed,
+    /// The `brief` the form was given: where the Details row starts, also
+    /// when Compare is turned on.
+    brief: bool,
     rows: Vec<Row>,
     cursor: usize,
     /// The side ←/→ step on every two-value row: one for the whole form,
@@ -313,9 +328,9 @@ impl Form {
     /// The form for `catalog`, starting at `opts.env` (a slug or a name, as
     /// `--env` takes it) or the project's own, `space` (a slug) or all, the
     /// selections `opts.selects` gives or the saved ones, and `jobs`. With
-    /// `compare`, Compare starts at its strictness and side B at its
+    /// `compare`, Compare starts at its strictness, side B at its
     /// environment (side A's when it names none) and selections, as the run
-    /// takes them.
+    /// takes them, and the Details row at its `--brief`.
     pub(super) fn new(
         catalog: Catalog,
         space: Option<&str>,
@@ -371,8 +386,10 @@ impl Form {
         let at = if jobs > AT_ONCE { AT_ONCE } else { jobs.max(1) - 1 };
         rows.push(Row::plain("At once", Kind::Jobs, counts, at));
         let speed = compare.map(|c| c.speed).unwrap_or_default();
+        let brief = compare.is_some_and(|c| c.brief);
         if compare.is_some() {
             rows.push(Row::speed(speed));
+            rows.push(Row::details(brief));
         }
         let b = compare.map_or(opts, |c| &c.b);
         let selects_b = compare.map(|c| c.selects_b.clone()).unwrap_or_default();
@@ -389,6 +406,7 @@ impl Form {
             selects_b,
             against,
             speed,
+            brief,
             rows,
             cursor,
             focus,
@@ -565,15 +583,16 @@ impl Form {
 
     /// Compare turned on or off. On, side B starts as a copy of side A: in
     /// side A's environment, or `--against`'s, with side A's picks and the
-    /// `--select-b`s over them (spec §13), and the Speed row is listed,
-    /// last, where the form started it (#355). Off, side B and the Speed
-    /// row are dropped. Either way the side goes back to both, where the
-    /// form opens.
+    /// `--select-b`s over them (spec §13), and the Speed and Details rows
+    /// are listed, last, where the form started them (#355, task #353).
+    /// Off, side B and those two rows are dropped. Either way the side goes
+    /// back to both, where the form opens.
     fn turn(&mut self, on: bool) {
         self.focus = Focus::Both;
-        self.rows.retain(|row| row.kind != Kind::Speed);
+        self.rows.retain(|row| !matches!(row.kind, Kind::Speed | Kind::Details));
         if on {
             self.rows.push(Row::speed(self.speed));
+            self.rows.push(Row::details(self.brief));
         }
         if let Some(env) = self.env_row() {
             let against = self.against;
@@ -721,8 +740,9 @@ impl Form {
     /// how many go at once, and with Compare on the compare run: its
     /// strictness, side B as side A is (from `compare`'s side B, else
     /// `opts`), `compare`'s one-side names, the `--against` (by slug) and
-    /// `--select-b`s the form holds, and the Speed row's `--speed`. Each
-    /// side keeps the `vars` it was
+    /// `--select-b`s the form holds, the Speed row's `--speed`, and
+    /// `--brief` when the Details row is at `hidden`. Each side keeps the
+    /// `vars` it was
     /// given; with Compare off, side A keeps only the `--var`s, since a
     /// `--var-a` needs a compare run.
     pub(super) fn picks(
@@ -746,6 +766,8 @@ impl Form {
         let jobs = jobs.and_then(|cell| cell.value().parse().ok()).unwrap_or(1);
         let speed = self.rows.iter().find(|row| row.kind == Kind::Speed);
         let speed = speed.and_then(|row| row.cells[0].as_ref()).map(|cell| Speed::ALL[cell.at]);
+        let details = self.rows.iter().find(|row| row.kind == Kind::Details);
+        let brief = details.is_some_and(|row| row.cells[0].as_ref().is_some_and(|c| c.at == 1));
         let given = compare;
         let compare = self.strictness().map(|strictness| CompareOpts {
             strictness,
@@ -754,6 +776,7 @@ impl Form {
             against: self.against.map(|at| self.catalog.envs[at].slug.clone()),
             selects_b: self.selects_b.clone(),
             speed: speed.unwrap_or(self.speed),
+            brief,
         });
         let mut a = side(0, opts);
         if let (None, Some(given)) = (&compare, given) {
@@ -1089,6 +1112,7 @@ mod tests {
             against: env.map(str::to_string),
             selects_b,
             speed: Speed::default(),
+            brief: false,
         }
     }
 
@@ -2045,7 +2069,17 @@ mod tests {
         let labels: Vec<&str> = form.rows.iter().map(|r| r.label.as_str()).collect();
         assert_eq!(
             labels,
-            ["Compare", "Space", "Environment", "customer", "region", "locale", "At once", "Speed"]
+            [
+                "Compare",
+                "Space",
+                "Environment",
+                "customer",
+                "region",
+                "locale",
+                "At once",
+                "Speed",
+                "Details"
+            ]
         );
         assert_eq!(values(&form, "customer"), pair_of("acme", "–"));
         assert_eq!(values(&form, "region"), pair_of("–", "(none)"));
@@ -2244,6 +2278,7 @@ mod tests {
                 "▸ region       ‹ east   ›  ‹ west   ›",
                 "  At once      ‹ 3      ›",
                 "  Speed        ‹ factor ›",
+                "  Details      ‹ shown  ›",
                 "",
                 "  9 requests",
                 "",
@@ -2254,20 +2289,22 @@ mod tests {
         assert_eq!(focused(&form, "region"), ["east", "west"]);
     }
 
-    /// #355 (R17): while Compare is on, a Speed row, the last, with one
-    /// value stepping factor, diff, both, none; it goes with Compare off and
-    /// comes back with it at where the form started it.
+    /// #355 (R17): while Compare is on, a Speed row, the last but the
+    /// Details row (task #353), with one value stepping factor, diff, both,
+    /// none; it goes with Compare off and comes back with it at where the
+    /// form started it.
     #[test]
     fn the_speed_row_comes_with_compare() {
         let mut form = form_all();
         let labels = |form: &Form| form.rows.iter().map(|r| r.label.clone()).collect::<Vec<_>>();
         assert!(!labels(&form).contains(&"Speed".to_string()), "{:?}", labels(&form));
+        let last_two = |form: &Form| labels(form)[labels(form).len() - 2..].to_vec();
         to(&mut form, "Compare");
         form.press(Key::Right);
-        assert_eq!(labels(&form).last().map(String::as_str), Some("Speed"));
+        assert_eq!(last_two(&form), ["Speed", "Details"]);
         assert_eq!(value(&form, "Speed"), "factor");
-        // Down stops on it, and Tab has no side to move there.
-        presses(&mut form, &[Key::Down; 12]);
+        // On it, Tab has no side to move.
+        to(&mut form, "Speed");
         assert!(text(&form).iter().any(|l| l.starts_with("▸ Speed")));
         form.press(Key::Tab);
         assert_eq!(values(&form, "Speed"), pair_of("factor", ""));
@@ -2283,7 +2320,7 @@ mod tests {
         // Speed row is kept.
         to(&mut form, "Environment");
         form.press(Key::Right);
-        assert_eq!(labels(&form).last().map(String::as_str), Some("Speed"));
+        assert_eq!(last_two(&form), ["Speed", "Details"]);
         assert_eq!(value(&form, "Speed"), "none");
         // Off and on again: back to where the form started it.
         to(&mut form, "Compare");
@@ -2351,7 +2388,88 @@ mod tests {
         // The key line keeps the hints that fit whole, `tab side` among them.
         let mut form = form_with(pair(), &a, Some(&compare_of(&a, Some("v2"), &[])));
         to(&mut form, "region");
-        assert_eq!(text_in(&form, 38, 100)[12], "  ↑↓ move  ←→ change  tab side");
+        assert_eq!(text_in(&form, 38, 100)[13], "  ↑↓ move  ←→ change  tab side");
+    }
+
+    /// Task #353 (T10): while Compare is on a Details row, `shown` or
+    /// `hidden`, is the last row, with one value. It goes when Compare is
+    /// turned off, and no row above it moves either way.
+    #[test]
+    fn a_details_row_is_last_while_compare_is_on() {
+        let mut form = form();
+        let off = text(&form);
+        assert!(off.iter().all(|l| !l.contains("Details")), "{off:#?}");
+        // Compare on, from the form.
+        presses(&mut form, &[Key::Up, Key::Right]);
+        let labels: Vec<&str> = form.rows.iter().map(|r| r.label.as_str()).collect();
+        assert_eq!(labels.last(), Some(&"Details"));
+        assert_eq!(labels.iter().filter(|l| **l == "Details").count(), 1);
+        assert_eq!(values(&form, "Details"), pair_of("shown", ""));
+        let on = text(&form);
+        let row_of = |lines: &[String], label: &str| {
+            lines.iter().position(|l| l.chars().skip(2).collect::<String>().starts_with(label))
+        };
+        for label in ["Compare", "Space", "Environment", "customer", "locale", "At once"] {
+            assert_eq!(row_of(&on, label), row_of(&off, label), "{label}");
+        }
+        // After At once and the Speed row (#355).
+        assert_eq!(row_of(&on, "Details"), row_of(&on, "At once").map(|at| at + 2));
+        // Down stops on it; ←/→ change it, wrapping; Tab has nothing to move.
+        presses(&mut form, &[Key::Down; 9]);
+        assert!(text(&form).iter().any(|l| l.starts_with("▸ Details")));
+        assert!(!text(&form).last().unwrap().contains("tab"));
+        form.press(Key::Right);
+        assert_eq!(value(&form, "Details"), "hidden");
+        form.press(Key::Tab);
+        assert_eq!(value(&form, "Details"), "hidden");
+        form.press(Key::Right);
+        assert_eq!(value(&form, "Details"), "shown");
+        form.press(Key::Left);
+        assert_eq!(value(&form, "Details"), "hidden");
+        // At once, now two rows up, still steps and is still the run's jobs.
+        presses(&mut form, &[Key::Up, Key::Up, Key::Right, Key::Right]);
+        assert_eq!(value(&form, "At once"), "3");
+        assert_eq!(form.picks(&opts(None, &[]), None).2, 3);
+        // exact to shape keeps the row; off drops it.
+        to(&mut form, "Compare");
+        form.press(Key::Right);
+        assert_eq!(value(&form, "Details"), "hidden");
+        form.press(Key::Right);
+        let lines = text(&form);
+        assert!(lines.iter().all(|l| !l.contains("Details")), "{lines:#?}");
+        assert_eq!(form.picks(&opts(None, &[]), None).2, 3);
+    }
+
+    /// Task #353 (T10): the Details row starts at what `--brief` gave, and
+    /// `hidden` is the run's `--brief`. Turning Compare off drops it, and on
+    /// again starts the row at the flag's value, as side B starts again.
+    #[test]
+    fn the_details_row_is_the_runs_brief() {
+        let a = opts(None, &[]);
+        let c = compare_of(&a, Some("v2"), &[]);
+        let mut form = form_with(pair(), &a, Some(&c));
+        assert_eq!(value(&form, "Details"), "shown");
+        assert!(!form.picks(&a, Some(&c)).3.unwrap().brief);
+        to(&mut form, "Details");
+        form.press(Key::Right);
+        assert!(form.picks(&a, Some(&c)).3.unwrap().brief);
+
+        let brief = CompareOpts { brief: true, ..c.clone() };
+        let mut form = Form::new(pair(), None, &a, Some(&brief), 3).unwrap();
+        assert_eq!(value(&form, "Details"), "hidden");
+        let (_, _, jobs, compare) = form.picks(&a, Some(&brief));
+        assert_eq!(jobs, 3);
+        assert!(compare.unwrap().brief);
+        to(&mut form, "Details");
+        form.press(Key::Left);
+        assert!(!form.picks(&a, Some(&brief)).3.unwrap().brief);
+        // Off: an ordinary run, which has no `--brief`.
+        to(&mut form, "Compare");
+        form.press(Key::Left);
+        assert_eq!(form.picks(&a, Some(&brief)).3, None);
+        form.press(Key::Right);
+        assert_eq!(value(&form, "Details"), "hidden");
+        assert!(form.picks(&a, Some(&brief)).3.unwrap().brief);
     }
 
     /// `-i` on a compare run checks each side as the run does, in its
@@ -2399,6 +2517,7 @@ mod tests {
             space: Some("admin".into()),
             jobs: Some(3),
             speed: Some("diff".into()),
+            brief: false,
             a: side_of("dev", &[("customer", "acme"), ("locale", "fr")]),
             b: Some(side_of("prod", &[("region", "eu"), ("locale", "en")])),
         };
@@ -2446,6 +2565,15 @@ mod tests {
             form_of(&g, None, &opts(Some("prod"), &[]), None, 1, Typed::default()).unwrap().form;
         assert_eq!(values(&form, "Environment"), pair_of("Production", "Production"));
         assert_eq!(values(&form, "region"), pair_of("(none)", "eu"));
+        // `--compare exact --brief`: the Details row, `shown` in the last
+        // run.
+        let none = opts(None, &[]);
+        let form = form_of(&g, None, &none, None, 1, Typed::default()).unwrap().form;
+        assert_eq!(value(&form, "Details"), "shown");
+        let brief = CompareOpts { brief: true, ..compare_of(&none, None, &[]) };
+        let typed = Typed { compare: true, ..Typed::default() };
+        let form = form_of(&g, None, &none, Some(&brief), 1, typed).unwrap().form;
+        assert_eq!(value(&form, "Details"), "hidden");
     }
 
     /// L9: what the last run had and the project no longer has falls back
@@ -2577,6 +2705,7 @@ mod tests {
             space: None,
             jobs: Some(1),
             speed: None,
+            brief: false,
             a: side_of("v1", &[("region", "west")]),
             b: Some(side_of("v2", &[("region", "south")])),
         };
@@ -2625,7 +2754,7 @@ mod tests {
         let Opened { mut form, start, root } =
             form_of(&g, None, &given, None, 1, Typed::default()).unwrap();
         // Compare to shape; space to Admin; side B to dev, its customer to
-        // acme; 2 at once.
+        // acme; 2 at once; Details to hidden.
         to(&mut form, "Compare");
         presses(&mut form, &[Key::Left, Key::Down, Key::Left]);
         to(&mut form, "Environment");
@@ -2635,12 +2764,15 @@ mod tests {
         form.press(Key::Left);
         to(&mut form, "At once");
         form.press(Key::Right);
+        to(&mut form, "Details");
+        form.press(Key::Right);
         let (space, a, jobs, compare) = form.picks(&start.opts, start.compare.as_ref());
         assert_eq!(keep(&root, space.as_deref(), &a, jobs, compare.as_ref()), None);
         assert_eq!(
             std::fs::read_to_string(dir.path().join(".postui/suite.toml")).unwrap(),
-            "compare = \"shape\"\nspace = \"admin\"\njobs = 2\n\n[a]\nenvironment = \"prod\"\n\n\
-             [a.selections]\n\n[b]\nenvironment = \"dev\"\n\n[b.selections]\ncustomer = \"acme\"\n"
+            "compare = \"shape\"\nspace = \"admin\"\njobs = 2\nbrief = true\n\n[a]\n\
+             environment = \"prod\"\n\n[a.selections]\n\n[b]\nenvironment = \"dev\"\n\n\
+             [b.selections]\ncustomer = \"acme\"\n"
         );
         assert_eq!(std::fs::read_to_string(dir.path().join(".postui/state.toml")).unwrap(), state);
         let next = form_of(&g, None, &given, None, 1, Typed::default()).unwrap().form;
@@ -2649,6 +2781,7 @@ mod tests {
         assert_eq!(values(&next, "Environment"), pair_of("Production", "dev"));
         assert_eq!(values(&next, "customer"), pair_of("–", "acme"));
         assert_eq!(value(&next, "At once"), "2");
+        assert_eq!(value(&next, "Details"), "hidden");
     }
 
     /// L12: a save that can't be written is a warning naming the file, for

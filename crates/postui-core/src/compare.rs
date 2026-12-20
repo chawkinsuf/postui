@@ -83,6 +83,8 @@ pub const ALWAYS_SKIPPED: [&str; 3] = ["date", "age", "content-length"];
 pub struct Comparison {
     pub differences: Vec<Difference>,
     pub more: usize,
+    /// Of `more`, the headers; the rest are the body's.
+    pub more_headers: usize,
 }
 
 impl Comparison {
@@ -111,8 +113,11 @@ pub fn compare(
         Strictness::Exact => exact_headers(a, b, skips, &mut found),
         Strictness::Shape => media_type(a, b, skips, &mut found),
     }
+    // The status alone can't fill the cap, so what is past it so far is
+    // headers.
+    let more_headers = found.more;
     body(strictness, a.body, b.body, skips, limit, &mut found);
-    Comparison { differences: found.kept, more: found.more }
+    Comparison { differences: found.kept, more: found.more, more_headers }
 }
 
 /// One side's headers by lower-case name, each with its values in order,
@@ -349,29 +354,80 @@ impl Difference {
 
 /// What goes under a row: the status line, the first header line and the
 /// first body, shape or skip line, each with ` (and N more)` when its kind has more.
-/// The differences past the cap ([`Comparison::more`]) count with the
-/// last line given, as they are of its kind or one found after it.
+/// The body's differences past the cap, when none of the body's was kept,
+/// count with the last line given, the headers'.
 pub fn under_lines(
     c: &Comparison,
     labels: [&str; 2],
     shown: &dyn Fn(&str) -> String,
 ) -> Vec<String> {
-    let groups: [&[&str]; 3] = [&["status"], &["header"], &["body", "shape", "skip"]];
-    let mut firsts = Vec::new();
-    for kinds in groups {
-        let mut of_kind = c.differences.iter().filter(|d| kinds.contains(&d.kind()));
-        if let Some(first) = of_kind.next() {
-            firsts.push((first, of_kind.count()));
-        }
-    }
-    if let Some((_, more)) = firsts.last_mut() {
-        *more += c.more;
-    }
     let line = |(first, more): (&Difference, usize)| {
         let line = first.line(labels, shown);
         if more > 0 { format!("{line} (and {more} more)") } else { line }
     };
+    let (mut firsts, unkept) = firsts(c);
+    if let Some((_, more)) = firsts.last_mut() {
+        *more += unkept;
+    }
     firsts.into_iter().map(line).collect()
+}
+
+/// The first difference of each group `c` has (the status, the headers,
+/// then the body, shape or skip ones) and how many more of the group there
+/// are, the ones past the cap included. Then the count past the cap of a
+/// group none of whose differences was kept: the body's, when the headers
+/// filled the cap.
+fn firsts(c: &Comparison) -> (Vec<(&Difference, usize)>, usize) {
+    let groups: [(&[&str], usize); 3] = [
+        (&["status"], 0),
+        (&["header"], c.more_headers),
+        (&["body", "shape", "skip"], c.more.saturating_sub(c.more_headers)),
+    ];
+    let mut firsts = Vec::new();
+    let mut unkept = 0;
+    for (kinds, past) in groups {
+        let mut of_kind = c.differences.iter().filter(|d| kinds.contains(&d.kind()));
+        match of_kind.next() {
+            Some(first) => firsts.push((first, of_kind.count() + past)),
+            None => unkept += past,
+        }
+    }
+    (firsts, unkept)
+}
+
+/// How much differs, for the row (task #353): `status`, `N header(s)`, then
+/// `N field(s)`, or `body` for a body not compared field by field, or
+/// `N skip error(s)`, joined with `, `. The counts are [`under_lines`]': a
+/// line and its `(and N more)`, except that the body's differences past
+/// the cap, when none of the body's was kept, are a last `N more` and not
+/// headers. Empty for a match. Nothing in it comes from a response.
+pub fn summary(c: &Comparison) -> String {
+    let counted = |n: usize, what: &str| {
+        if n == 1 { format!("1 {what}") } else { format!("{n} {what}s") }
+    };
+    let part = |(first, more): (&Difference, usize)| match first {
+        Difference::Status { .. } => "status".to_string(),
+        Difference::Header { .. } => counted(1 + more, "header"),
+        Difference::Skip { .. } => match more {
+            0 => "skip error".to_string(),
+            more => counted(1 + more, "skip error"),
+        },
+        Difference::Text { .. } | Difference::Bytes { .. } | Difference::JsonOnOne { .. } => {
+            "body".to_string()
+        }
+        // A stream's count of values and nothing else: no field to name.
+        Difference::Length { at, .. } if at.is_empty() && more == 0 => "body".to_string(),
+        Difference::Value { .. }
+        | Difference::OnlyOn { .. }
+        | Difference::Length { .. }
+        | Difference::Kinds { .. } => counted(1 + more, "field"),
+    };
+    let (firsts, unkept) = firsts(c);
+    let mut parts: Vec<String> = firsts.into_iter().map(part).collect();
+    if unkept > 0 {
+        parts.push(format!("{unkept} more"));
+    }
+    parts.join(", ")
 }
 
 /// One of a compare run's two sides.
@@ -827,7 +883,7 @@ mod tests {
         for n in 0..5 {
             differences.push(Value { at: format!(".items[{n}]"), a: "1".into(), b: "2".into() });
         }
-        let c = Comparison { differences, more: 2 };
+        let c = Comparison { differences, more: 2, more_headers: 0 };
         assert!(!c.is_match());
         assert_eq!(
             under_lines(&c, ["v1", "v2"], &|s| s.to_string()),
@@ -841,6 +897,7 @@ mod tests {
         let c = Comparison {
             differences: vec![Kinds { at: ".a".into(), a: "string".into(), b: "number".into() }],
             more: 0,
+            more_headers: 0,
         };
         assert_eq!(
             under_lines(&c, ["v1", "v2"], &|s| s.to_string()),
@@ -859,6 +916,132 @@ mod tests {
         );
         assert!(Comparison::default().is_match());
         assert!(under_lines(&Comparison::default(), ["v1", "v2"], &|s| s.to_string()).is_empty());
+    }
+
+    /// Task #353 (T4, T7): how much differs, each kind alone.
+    #[test]
+    fn a_summary_names_each_kind() {
+        let at = |s: &str| s.to_string();
+        let one =
+            |d: Difference| summary(&Comparison { differences: vec![d], ..Comparison::default() });
+        assert_eq!(one(Status { a: 404, b: 204 }), "status");
+        assert_eq!(one(header("etag", Some("1"), Some("2"))), "1 header");
+        assert_eq!(one(header("etag", None, Some("2"))), "1 header");
+        assert_eq!(one(Value { at: at(".v"), a: at("1"), b: at("2") }), "1 field");
+        assert_eq!(
+            one(OnlyOn { at: at(".k"), side: Side::A, shape: false, value: at("1") }),
+            "1 field"
+        );
+        assert_eq!(one(Length { at: at(".items"), a: 5, b: 7 }), "1 field");
+        assert_eq!(one(Kinds { at: at(".id"), a: at("string"), b: at("number") }), "1 field");
+        assert_eq!(
+            one(OnlyOn { at: at(".k"), side: Side::B, shape: true, value: at("string") }),
+            "1 field"
+        );
+        // Not compared field by field.
+        assert_eq!(one(Text { line: 12 }), "body");
+        assert_eq!(one(Bytes { a: 1, b: 2 }), "body");
+        assert_eq!(one(JsonOnOne { json: Side::A }), "body");
+        // A stream's count of values, and nothing else.
+        assert_eq!(one(Length { at: String::new(), a: 2, b: 3 }), "body");
+        let skip = |entry: &str| Skip { entry: at(entry), message: at("bad"), stopped_ms: None };
+        assert_eq!(one(skip(".x[")), "skip error");
+        assert_eq!(
+            one(Skip { entry: String::new(), message: at("stopped"), stopped_ms: Some(50) }),
+            "skip error"
+        );
+        let two =
+            Comparison { differences: vec![skip(".x["), skip(".y[")], ..Comparison::default() };
+        assert_eq!(summary(&two), "2 skip errors");
+        assert_eq!(summary(&Comparison::default()), "");
+    }
+
+    /// Task #353 (T4, T6): the kinds in the order the comparison reports
+    /// them, each count the one its line under the row gives.
+    #[test]
+    fn a_summary_counts_as_the_lines_under_the_row_do() {
+        let mut differences = vec![Status { a: 404, b: 204 }];
+        for name in ["x-a", "x-b", "x-c"] {
+            differences.push(header(name, Some("1"), Some("2")));
+        }
+        for n in 0..5 {
+            differences.push(Value { at: format!(".items[{n}]"), a: "1".into(), b: "2".into() });
+        }
+        let c = Comparison { differences, more: 2, more_headers: 0 };
+        assert_eq!(summary(&c), "status, 3 headers, 7 fields");
+        assert_eq!(
+            under_lines(&c, ["v1", "v2"], &|s| s.to_string())[2],
+            "body differs at .items[0] (and 6 more)"
+        );
+
+        // A stream's count with values that differ: fields, the count one.
+        let no = headers(&[]);
+        let c = compare(
+            Strictness::Exact,
+            &resp(200, &no, "{\"v\":1}\n{\"v\":2}"),
+            &resp(200, &no, "{\"v\":9}"),
+            &none(),
+            LIMIT,
+        );
+        assert_eq!(c.differences.len(), 2, "{c:?}");
+        assert_eq!(summary(&c), "2 fields");
+
+        // Past the cap each kind counts its own: 1 status and 99 headers
+        // kept, 21 more headers counted.
+        let wide = |n: usize| -> (Vec<_>, Vec<_>) {
+            (0..n)
+                .map(|n| ((format!("x-{n}"), b"1".to_vec()), (format!("x-{n}"), b"2".to_vec())))
+                .unzip()
+        };
+        let (a, b) = wide(120);
+        let c = compare(Strictness::Exact, &resp(200, &a, ""), &resp(500, &b, ""), &none(), LIMIT);
+        assert_eq!(summary(&c), "status, 120 headers");
+
+        // The headers fill the cap and the body differs too: none of the
+        // body's is kept, so its count is a last `N more`, not headers.
+        let fields = |v: u8| {
+            let fields: Vec<String> = (0..50).map(|n| format!(r#""f{n}":{v}"#)).collect();
+            format!("{{{}}}", fields.join(","))
+        };
+        let (a, b) = wide(150);
+        let (ba, bb) = (fields(0), fields(1));
+        let c =
+            compare(Strictness::Exact, &resp(200, &a, &ba), &resp(500, &b, &bb), &none(), LIMIT);
+        assert_eq!((c.differences.len(), c.more, c.more_headers), (100, 101, 51));
+        assert_eq!(summary(&c), "status, 150 headers, 50 more");
+        // The line under the row still takes them all, as it names no kind.
+        assert_eq!(
+            under_lines(&c, ["v1", "v2"], &|s| s.to_string())[1],
+            "header x-0 differs: 1 vs 2 (and 199 more)"
+        );
+
+        // A body kept after the headers: the rest past the cap are its.
+        let (a, b) = wide(3);
+        let (ba, bb) = (fields(0), fields(1));
+        let many = |body: &str| format!("[{}]", [body; 4].join(","));
+        let c = compare(
+            Strictness::Exact,
+            &resp(200, &a, &many(&ba)),
+            &resp(200, &b, &many(&bb)),
+            &none(),
+            LIMIT,
+        );
+        assert_eq!((c.more, c.more_headers), (103, 0));
+        assert_eq!(summary(&c), "3 headers, 200 fields");
+
+        // `shape`: the media type is a header, a kind a field.
+        let (json, html) = (
+            headers(&[("content-type", "application/json")]),
+            headers(&[("content-type", "text/html")]),
+        );
+        let c = compare(
+            Strictness::Shape,
+            &resp(200, &json, r#"{"id":1,"n":"a"}"#),
+            &resp(200, &html, r#"{"id":"a","n":1}"#),
+            &none(),
+            LIMIT,
+        );
+        assert_eq!(summary(&c), "1 header, 2 fields");
     }
 
     #[test]

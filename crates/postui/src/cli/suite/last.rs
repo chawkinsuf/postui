@@ -95,6 +95,9 @@ pub(super) fn start(
             Some(c) if typed.speed => c.speed,
             _ => last.speed.as_deref().and_then(Speed::parse).unwrap_or_default(),
         },
+        // `--brief` has no opposite flag, so one not typed is the last
+        // run's Details row.
+        brief: compare.is_some_and(|c| c.brief) || last.brief,
     });
     Start {
         space: space.or_else(|| {
@@ -128,6 +131,7 @@ pub(super) fn remembered(
             .map(|c| c.speed)
             .filter(|s| *s != Speed::default())
             .map(|s| s.as_str().into()),
+        brief: compare.is_some_and(|c| c.brief),
         a: side(opts),
         b: compare.map(|c| side(&c.b)),
     }
@@ -184,18 +188,21 @@ mod tests {
             space: Some("admin".into()),
             jobs: Some(4),
             speed: None,
+            brief: false,
             a: side("v2", &[("region", "west"), ("customer", "acme")]),
             b: None,
         }
     }
 
-    /// The last run: v1 against v2 by shape, all spaces, 3 at once.
+    /// The last run: v1 against v2 by shape, all spaces, 3 at once, its
+    /// Details row at `hidden`.
     fn compared() -> SuitePicks {
         SuitePicks {
             compare: Some("shape".into()),
             space: None,
             jobs: Some(3),
             speed: None,
+            brief: true,
             a: side("v1", &[("region", "east")]),
             b: Some(side("v2", &[("region", "west")])),
         }
@@ -219,6 +226,7 @@ mod tests {
             against: against.map(str::to_string),
             selects_b: pairs(selects_b),
             speed: Default::default(),
+            brief: false,
         }
     }
 
@@ -258,9 +266,9 @@ mod tests {
     }
 
     /// L1: a compare run remembered starts the form as one, with no compare
-    /// flag typed: its strictness, and side B's environment and picks.
-    /// Nothing is `--against` or `--select-b`'s: those are only what was
-    /// typed.
+    /// flag typed: its strictness, side B's environment and picks, and its
+    /// Details row. Nothing is `--against` or `--select-b`'s: those are
+    /// only what was typed.
     #[test]
     fn a_compare_run_is_remembered() {
         let typed = opts(None, &[]);
@@ -269,7 +277,7 @@ mod tests {
         assert_eq!(got.opts.env.as_deref(), Some("v1"));
         assert_eq!(got.opts.selects, pairs(&[("region", "east")]));
         let c = got.compare.unwrap();
-        assert_eq!(c.strictness, Strictness::Shape);
+        assert_eq!((c.strictness, c.brief), (Strictness::Shape, true));
         assert_eq!(c.b.env.as_deref(), Some("v2"));
         assert_eq!(c.b.selects, pairs(&[("region", "west")]));
         assert_eq!(c.b.vars, typed.vars);
@@ -339,6 +347,28 @@ mod tests {
         assert_eq!(got.compare.unwrap().b.env.as_deref(), Some("v2"));
     }
 
+    /// L2, L3: the Details row (task #353). A typed `--brief` is `hidden`
+    /// over a last run at `shown`; with none typed it is the last run's,
+    /// and an ordinary last run leaves it at `shown`.
+    #[test]
+    fn the_details_row_is_typed_else_the_last_runs() {
+        let a = opts(None, &[]);
+        let cat = catalog();
+        let brief = |last: &SuitePicks, c: &CompareOpts| {
+            start(Some(last), none(), &cat, None, &a, Some(c), 1).compare.unwrap().brief
+        };
+        let against = typed_compare(&a, Strictness::Exact, Some("qa"), &[]);
+        let typed = CompareOpts { brief: true, ..against.clone() };
+        let shown = SuitePicks { brief: false, ..compared() };
+        assert!(brief(&shown, &typed));
+        assert!(!brief(&shown, &against));
+        assert!(brief(&compared(), &against));
+        assert!(!brief(&ordinary(), &against));
+        assert!(brief(&ordinary(), &typed));
+        let got = start(Some(&compared()), none(), &cat, None, &a, None, 1);
+        assert!(got.compare.unwrap().brief);
+    }
+
     /// L3, L10: a compare flag typed after an ordinary run. `--against`
     /// alone is `exact`; side B starts as side A: its remembered picks,
     /// and without `--against` its environment.
@@ -388,8 +418,8 @@ mod tests {
     }
 
     /// L4: what a run keeps: the space, how many at once, each side's
-    /// environment and picks, and a compare run's strictness; never a
-    /// `--var`.
+    /// environment and picks, and a compare run's strictness and Details
+    /// row; never a `--var`.
     #[test]
     fn a_run_keeps_its_settings_and_no_vars() {
         let a = opts(Some("v2"), &[("region", "west"), ("customer", "acme")]);
@@ -398,8 +428,11 @@ mod tests {
         let mut c = typed_compare(&a, Strictness::Shape, Some("v2"), &[]);
         c.b.selects = pairs(&[("region", "west")]);
         c.one_side_vars = vec!["token".into()];
+        c.brief = true;
         let kept = remembered(None, &a, 3, Some(&c));
         assert_eq!(kept, compared());
+        c.brief = false;
+        assert!(!remembered(None, &a, 3, Some(&c)).brief);
         let text = toml::to_string(&kept).unwrap();
         assert!(!text.contains("token"), "{text}");
     }

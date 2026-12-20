@@ -250,7 +250,8 @@ Side A uses `--env` (or the environment postui has open), side B uses
 both sides; `--select-a`, `--select-b`, `--var-a` and `--var-b` set one. Each
 side works down the list on its own, `--jobs N` at a time, and never waits
 for the other. At a terminal, each row shows both sides' mark, status and
-time, then `match` or `differs`, with what differs under it, and a bar for
+time, then `match` or `differs`. A row that differs says how much
+(`status, 1 header, 5 fields`) and has what differs under it. A bar for
 each side shows how far it has got; the screen stays with the slower side.
 A header over the rows still to finish says which side is which: the two
 environments, or `A` and `B` when both sides use one, then each selector
@@ -279,7 +280,24 @@ sides at once. Tab on such a row moves to side B alone, then side A alone,
 then both again, and the other rows follow: the side stays as you move
 between them, until the next Tab. On the cursor's row, the value on that
 side, or both, is highlighted and keeps its `‹ ›` arrows. On both, a row whose two values differ takes side A's
-next value on both sides. A Speed row, last, picks what `--speed` does.
+next value on both sides. A Speed row, after At once, picks what `--speed` does.
+
+`--brief` prints the rows alone, one line a request:
+
+```sh
+postui suite --env v1 --against v2 --brief
+```
+
+Nothing goes under a row then: not what differs, not a failed check, not
+why a side was not sent. Run it again without `--brief`, or with `--json`,
+to see those. On a terminal too narrow for the rows they don't wrap, and
+their columns still line up: how much differs is left out first, then the
+time column, then the names are shortened, all alike, then side B's
+column is left out, then side A's, and a line under the header says which
+are hidden. Past that
+the end of each row is cut.
+`--plain` and `-o` always have the whole row. `--json` is the same with
+`--brief` or without. In `-i`, the Details row (`shown` or `hidden`) sets it.
 
 A request passes only when both sides pass their checks and the two
 responses match, so two sides that fail alike still fail. A request that is

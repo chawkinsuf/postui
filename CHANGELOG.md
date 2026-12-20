@@ -26,7 +26,11 @@ change the project file format.
   neither. Times are only shown: they never fail a request. `--plain` and
   `--json` report the
   same, the plain text with each side's name over its columns, and `-i`
-  has a Compare row and, while it is on, a Speed row. `--select-a`, `--select-b`, `--var-a` and `--var-b`
+  has a Compare row and, while it is on, a Speed row. A row that differs
+  says how much (`status, 1 header, 5 fields`) and lists what differs
+  under it. `--brief` prints the rows alone, a line a request, with
+  nothing under them; in `-i` that is the Details row. `--select-a`,
+  `--select-b`, `--var-a` and `--var-b`
   set one side, and `--jobs` counts per side. A `[compare]` table in
   `project.toml` or a request file lists the headers (`skip_headers`) and
   body paths (`skip`) a comparison leaves out, and `postui check` reports
@@ -38,8 +42,8 @@ change the project file format.
 ### Changed
 
 - `postui suite -i` now starts from what its last run on the project used:
-  Compare, the space, each side's environment and selector options, and how
-  many go at once. An option given on the command line wins over that. The
+  Compare, the space, each side's environment and selector options, how
+  many go at once, and the Details row. An option given on the command line wins over that. The
   picks are kept when Enter starts a run, in `.postui/suite.toml`, and
   never change the environment or selections the app has open; `-i` used
   to save nothing. A run without `-i` neither reads nor writes them.
