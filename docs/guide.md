@@ -274,6 +274,14 @@ one row's factor carries the network's jitter and can tip the other way on
 the next run with nothing changed; the overall factor is the steadiest
 number a run gives.
 
+On a terminal too narrow for the rows they don't wrap, and their columns
+still line up: how much differs is left out first, then the time column,
+then the names are shortened, all alike, then side B's column is left
+out, then side A's, and a line under the header says which are hidden.
+Past that the end of each row is cut. A row printed stays as it was when
+the terminal is widened later. The lines under a row are printed whole.
+`--plain` and `-o` always have the whole row.
+
 In `-i`, the Compare
 row turns a compare run on, and the rows with two values change on both
 sides at once. Tab on such a row moves to side B alone, then side A alone,
@@ -290,14 +298,8 @@ postui suite --env v1 --against v2 --brief
 
 Nothing goes under a row then: not what differs, not a failed check, not
 why a side was not sent. Run it again without `--brief`, or with `--json`,
-to see those. On a terminal too narrow for the rows they don't wrap, and
-their columns still line up: how much differs is left out first, then the
-time column, then the names are shortened, all alike, then side B's
-column is left out, then side A's, and a line under the header says which
-are hidden. Past that
-the end of each row is cut.
-`--plain` and `-o` always have the whole row. `--json` is the same with
-`--brief` or without. In `-i`, the Details row (`shown` or `hidden`) sets it.
+to see those. `--json` is the same with `--brief` or without. In `-i`, the
+Details row (`shown` or `hidden`) sets it.
 
 A request passes only when both sides pass their checks and the two
 responses match, so two sides that fail alike still fail. A request that is
