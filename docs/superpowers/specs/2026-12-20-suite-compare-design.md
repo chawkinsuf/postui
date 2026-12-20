@@ -550,8 +550,9 @@ postui suite  my-api
   below). On *both*, ←/→ steps the two values
   together through the options both sides have. On *A* or *B* it steps
   that side alone. A row starts on *both* when its two values are the
-  same, else on *B* (on *A* until task #351, below). A row with no
-  option in common has no *both*.
+  same, else on *B* (on *A* until task #351, below), or on the side
+  whose environment was just changed alone (task #351, below). A row
+  with no option in common has no *both*.
 - Changing a side's environment rebuilds that side's selector values, as
   changing the environment does today.
 - The run that follows is exactly the one the matching flags would give.
@@ -587,7 +588,18 @@ postui suite  my-api
   side B's value, and *B* was two Tabs away where it had been one. Its
   cost: side A alone is one Tab away on such a row where it was none. A
   row whose two sides have no option in common starts on *B* too and
-  goes between *B* and *A*.
+  goes between *B* and *A*. Review round 2 met that cost from the other
+  side: after side A's environment was changed alone, its selector rows
+  that now differed started on *B*, and ←/→ there changed the side that
+  was not being edited. So a fourth call (mine): a selector row that
+  changes with one side's environment, and whose two values then differ,
+  starts on that side. The start rule in full: *both* when the two
+  values are the same; else the one side whose values were just read
+  afresh; else *B*; each only when the row stops there. The form's first
+  open and an Environment step on *both* read both sides afresh, so
+  there *B* applies; turning Compare on reads side B afresh, which is
+  *B* too. Its cost: where a differing row starts depends on which
+  side's environment was last changed, not on its values alone.
 
 ## 14. Layers that change
 

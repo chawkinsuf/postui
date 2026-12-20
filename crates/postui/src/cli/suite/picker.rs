@@ -289,13 +289,17 @@ impl Row {
             .collect()
     }
 
-    /// Where the focus starts: on the first of its stops, both counting
-    /// only when the two values are the same. So a row whose two values
-    /// differ starts on side B, the side Tab goes to from both, and its
-    /// both, if it has one, is two Tabs on (task #351, spec §13).
-    fn start(&self) -> Focus {
+    /// Where the focus starts: on both when the two values are the same;
+    /// else on `changed`, the one side whose values were just read afresh,
+    /// so ←/→ steps the side the change was made on; else on the first side
+    /// in Tab's order, B. Each only when the row stops there (task #351,
+    /// spec §13).
+    fn start(&self, changed: Option<Focus>) -> Focus {
         let same = matches!(&self.cells, [Some(a), Some(b)] if a.value() == b.value());
-        self.stops().into_iter().find(|focus| same || *focus != Focus::Both).unwrap_or(Focus::A)
+        let stops = self.stops();
+        let sides = stops.iter().copied().filter(|focus| *focus != Focus::Both);
+        let mut wanted = same.then_some(Focus::Both).into_iter().chain(changed).chain(sides);
+        wanted.find(|focus| stops.contains(focus)).unwrap_or(Focus::A)
     }
 }
 
@@ -367,7 +371,7 @@ impl Form {
             let mut row = Row::plain("Environment", Kind::Env, names.clone(), env_at.unwrap_or(0));
             if compare.is_some() {
                 row.cells[1] = Some(Cell::plain(names, b_env_at.unwrap_or(0)));
-                row.focus = row.start();
+                row.focus = row.start(None);
             }
             rows.push(row);
         }
@@ -438,8 +442,15 @@ impl Form {
     /// saved in its environment, with those over it. Every other value is
     /// the one its row had, or, with none, read afresh with the side's
     /// `fresh` or else its own `--select`s. A row whose values are as they
-    /// were keeps its focus; the others start afresh.
+    /// were keeps its focus; the others start afresh, on the side given
+    /// `fresh` when it is one side and the row's two values differ
+    /// (`Row::start`).
     fn layout(&mut self, fresh: [Option<Vec<(String, String)>>; 2]) {
+        let changed = match &fresh {
+            [Some(_), None] => Some(Focus::A),
+            [None, Some(_)] => Some(Focus::B),
+            _ => None,
+        };
         let sides = if self.on() { 2 } else { 1 };
         let env = [0, 1].map(|side| {
             (side < sides).then(|| self.env_of(side)).flatten().map(|at| &self.catalog.envs[at])
@@ -479,7 +490,7 @@ impl Form {
                 let mut row = Row { label, kind: Kind::Selector, cells, focus: Focus::A };
                 row.focus = match old {
                     Some(old) if old.cells == row.cells => old.focus,
-                    _ => row.start(),
+                    _ => row.start(changed),
                 };
                 row
             })
@@ -561,7 +572,7 @@ impl Form {
                 .clone()
                 .filter(|_| on)
                 .map(|cell| Cell { at: against.unwrap_or(cell.at), ..cell });
-            row.focus = row.start();
+            row.focus = row.start(None);
         }
         let copy = on.then(|| {
             let mut copy = self.picked(0);
@@ -1663,6 +1674,47 @@ mod tests {
         assert_eq!(focused(&form, "customer"), ["acme", "acme"]);
     }
 
+    /// Task #351, review round 2: after side A's environment is changed
+    /// alone, → on a selector row that now differs steps side A alone; and
+    /// after side B's is changed next, side B alone.
+    #[test]
+    fn a_row_starts_on_the_side_whose_environment_changed() {
+        let a = opts(None, &[]);
+        let mut form = form_with(pair(), &a, Some(&compare_of(&a, None, &[])));
+        // Side A's environment to v2: its region is v2's saved north.
+        to(&mut form, "Environment");
+        presses(&mut form, &[Key::Tab, Key::Tab, Key::Right]);
+        assert_eq!(values(&form, "Environment"), pair_of("v2", "v1"));
+        assert_eq!(values(&form, "region"), pair_of("north", "east"));
+        to(&mut form, "region");
+        assert_eq!(focused(&form, "region"), ["north"]);
+        form.press(Key::Right);
+        assert_eq!(values(&form, "region"), pair_of("south", "east"));
+        // Side B's environment to v2 too: its region is the saved north.
+        to(&mut form, "Environment");
+        presses(&mut form, &[Key::Tab, Key::Tab, Key::Right]);
+        assert_eq!(values(&form, "Environment"), pair_of("v2", "v2"));
+        assert_eq!(values(&form, "region"), pair_of("south", "north"));
+        to(&mut form, "region");
+        assert_eq!(focused(&form, "region"), ["north"]);
+        form.press(Key::Right);
+        assert_eq!(values(&form, "region"), pair_of("south", "south"));
+    }
+
+    /// A row whose two values are the same after one side's environment is
+    /// changed still starts on both.
+    #[test]
+    fn a_row_with_the_same_values_after_one_side_changes_starts_on_both() {
+        let a = opts(None, &[("region", "west")]);
+        let mut form = form_with(pair(), &a, Some(&compare_of(&a, None, &[])));
+        // Side A's environment to v2: its region is its `--select`, west.
+        to(&mut form, "Environment");
+        presses(&mut form, &[Key::Tab, Key::Tab, Key::Right]);
+        assert_eq!(values(&form, "Environment"), pair_of("v2", "v1"));
+        to(&mut form, "region");
+        assert_eq!(focused(&form, "region"), ["west", "west"]);
+    }
+
     /// On both, ←/→ steps the two together through the options both sides
     /// have, in side A's order.
     #[test]
@@ -2006,6 +2058,9 @@ mod tests {
         let compare = form.picks(&a, Some(&c)).3.unwrap();
         assert_eq!(compare.against.as_deref(), Some("v2"));
         assert_eq!(compare.selects_b, [pair_of("region", "west")]);
+        // The two regions differ: the row starts on side B.
+        to(&mut form, "region");
+        assert_eq!(focused(&form, "region"), ["west"]);
     }
 
     /// `--env v1 --against v1`: `--against` was given, so side B goes back

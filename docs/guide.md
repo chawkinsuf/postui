@@ -253,7 +253,9 @@ The totals end with each side's time over the requests that passed their
 checks on both sides. Times are shown, never compared. In `-i`, the Compare
 row turns a compare run on, and Tab on a row with two values moves from
 changing both sides at once to side B alone, then side A alone. A row whose
-two values differ starts on side B.
+two values differ starts on side B. After one side's environment is changed
+alone, the selector rows that changed with it and now differ start on that
+side.
 
 A request passes only when both sides pass their checks and the two
 responses match, so two sides that fail alike still fail. A request that is
