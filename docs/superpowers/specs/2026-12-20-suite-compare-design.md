@@ -213,7 +213,9 @@ postui suite [--env <env>] [--against <env>] [--compare exact|shape]
   A side with no response (not sent, send error) means no comparison.
 - **Cost, accepted (mine):** a response's headers and body are kept
   until the other side's response for that request lands, so a side that
-  is far ahead holds that many bodies in memory. No cap in this version.
+  is far ahead holds that many bodies in memory. No cap in this version;
+  #347 is the later task for one ("a memory cap to pause requests if its
+  hit", you).
 - Ctrl+C: nothing more starts on either side, sends in flight are
   dropped, a request without both sides finished is skipped, exit 130,
   as today.
