@@ -1,0 +1,168 @@
+# `suite -i` remembers its last settings
+
+Task #350, 2026-12-20. Branch `suite-last-settings`.
+
+## 1. The ask, and what it changes
+
+The ticket, in the user's words:
+
+> If i run `postui suite -i` and run something, if i run that command
+> again, it should prefill the last settings that were used. If settings
+> are passed in the cli explicitly, those should override the saved value
+> from the last run.
+
+Today the picker saves nothing, by an earlier ruling:
+
+- suite live view spec (2026-11-13) non-goals: *Saving anything the picker
+  chose: "don't save the picks" (you). The CLI never writes into the
+  project, and still doesn't.* And §7: *Nothing is written: picks live for
+  this run only.*
+- suite compare spec (2026-12-20) §13: *The run that follows is exactly
+  the one the matching flags would give. … Nothing is saved.*
+- `postui suite --help`: *Nothing is written to the project.* The guide:
+  *`-i` picks … for that one run, and saves nothing.*
+
+The ticket reverses that for `-i`, so those rows change (dated notes are
+added to both specs). What the earlier ruling protected still holds: the
+picks never become the environment or the selections the app has open
+(L8).
+
+In the code: `picker::form_of` builds the form from the command line
+(`--space`, `RunOpts`, `CompareOpts`, `--jobs`) over a `Catalog` read from
+the project; `pick` returns the picks as if they had been flags. Two
+things are lost before the form is built and are needed now: whether
+`--jobs` was typed (`Command::Suite.jobs` is already defaulted to 1) and
+whether `--compare` was typed (`CompareOpts.strictness` is already
+defaulted to `exact`). `--env`, `--space` and `--against` are still
+`Option`s there.
+
+## 2. Rules
+
+| # | Rule | From |
+|---|---|---|
+| L1 | After Enter in `suite -i`, the next `suite -i` on that project starts from the settings that run used | you |
+| L2 | A setting given on the command line wins over the last run's | you |
+| L3 | Row by row: the typed flag, else the last run's value, else today's default. `--compare` is the Compare row, `--space` Space, `--env` side A's Environment, `--against` side B's, `--select` a selector on both sides, `--select-a`/`--select-b` on one, `--jobs` At once. `--against` without `--compare` turns Compare on and keeps the last run's strictness if that was a compare run, else `exact` | mine |
+| L4 | What is remembered: Compare (`off`, `exact`, `shape`), Space, each side's Environment, each side's selector picks, At once. Not `--var`, `--var-a`, `--var-b` (they may be secrets, and the form never shows them), nor `--timeout`, `-o`, `--plain`, `--show-secrets` | mine |
+| L5 | Saved when Enter is pressed, whatever the run then does (a failure, a Ctrl+C mid-run). Esc, `q` and Ctrl+C in the form save nothing | mine |
+| L6 | Only `-i` reads or writes it. `postui suite` without `-i`, and `postui run`, are as before and write nothing | mine (the ticket is about `-i`) |
+| L7 | Kept per project, in the project's local folder: `.postui/suite.toml`, a file of its own | mine |
+| L8 | The app's own state is untouched: the picks do not become the environment or selections postui has open | you, 2026-11-13: "don't save the picks", kept for the app's state |
+| L9 | A remembered value the project no longer has falls back for its row alone, with no message: an environment or a space to today's default, a selector's option to what the row would show without it | mine (edge cases get the simple behaviour) |
+| L10 | When the last run was not a compare run and Compare is on at the start (a flag turned it on), side B's selector picks start as side A's remembered ones, as turning Compare on in the form copies side A | mine |
+| L11 | A `suite.toml` that can't be read or parsed refuses `-i` with an error naming the file; it is not overwritten | mine, applying "we should not use defaults if there is a parse error" (you, 2026-09-05) |
+| L12 | A save that fails prints one warning on stderr and the run goes on | mine |
+| L13 | The command line is checked as typed, as today: `--select-a` without `--against` or `--compare` is refused even if the last run was a compare run, and a typed `--env`, `--against` or `--select` the project lacks is refused in the run's words. A typed `--select` is checked in the environment its side starts in | mine |
+
+A remembered selector pick acts as a `--select` typed first: it applies
+where its option exists in the side's environment (also after the
+environment is stepped in the form), and a typed `--select` for the same
+selector wins.
+
+### Costs
+
+- One small file write per `-i` run that starts (never for a cancelled
+  form, never without `-i`).
+- On a project the app has never opened, the first `-i` run creates
+  `.postui/` (with the `.gitignore` that keeps it out of git). The file
+  shows in `git status` only for a user who deleted that `.gitignore` to
+  commit the folder.
+- An older postui never reads `suite.toml`; the file changes nothing for
+  it.
+- `-i` then Enter, nothing changed, used to send what `postui suite`
+  sends. Now it sends what the last `-i` run sent. The environment the app
+  has open no longer sets where `-i` starts once a run is remembered.
+- A selector that had no selection, given one in the form, no longer
+  offers `(none)` on the next `-i` (as after a typed `--select`).
+- No flag turns Compare off or picks all spaces; after a compare run those
+  are changed in the form.
+
+## 3. Design
+
+**The file.** `.postui/suite.toml`, written whole on each save:
+
+```toml
+compare = "exact"   # left out for an ordinary run
+space = "admin"     # left out for all
+jobs = 3
+
+[a]
+environment = "v1"
+
+[a.selections]
+customer = "acme"
+region = "east"
+
+[b]                 # only for a compare run
+environment = "v2"
+
+[b.selections]
+customer = "acme"
+region = "west"
+```
+
+Its own file, not a table in `state.toml`: a postui that has the project
+open writes `state.toml` whole from memory (and journals it for undo), so
+a table the CLI added would be dropped at the app's next save. The user's
+config directory was the other candidate; per-project local state already
+has a home in `.postui/`, which moves with the project and is ignored by
+git, so it goes there.
+
+**Layers.**
+
+- `postui-core`, new `project/suite_picks.rs`: `SuitePicks { compare,
+  space, jobs, a, b }`, `SuiteSide { environment, selections }`,
+  `SUITE_TOML`, and two functions that take a root and open no project,
+  as the edit flag's do: `Project::read_suite_picks(root) ->
+  Result<Option<SuitePicks>, Error>` (a `peek`) and
+  `Project::write_suite_picks(root, &SuitePicks)` (through
+  `Project::disk_for`, so the local folder's rules apply). The suite's own
+  `Project` stays read-only; neither the edit flag nor the TUI lock is
+  read or taken, and the file is not one the app watches.
+- `cli/mod.rs`: `Command::Suite` gains `typed: suite::Typed { jobs,
+  compare }`, set by the parser. `SUITE_USAGE` is reworded.
+- `cli/suite`, new `last.rs`: `start(last, typed, catalog, space, opts,
+  compare, jobs)` gives the command line the form starts from (L3, L9,
+  L10), and `remembered(space, opts, jobs, compare)` makes the
+  `SuitePicks` of what the form chose.
+- `cli/suite/picker.rs`: `form_of` reads the file, builds the catalog,
+  calls `start`, checks each side's typed `--select`s in the environment
+  it starts in, and builds the form from the result; `pick` saves on Enter
+  (after raw mode ends, so a warning prints as a line). `Form` itself is
+  unchanged.
+
+Nothing changes in the run, the app, or `state.toml`.
+
+## 4. Tests
+
+- Core: a round trip through the two functions; a missing file is
+  `None`; a broken file is a `Parse` error naming it and is left as it
+  is; the write creates `.postui/` with its `.gitignore`; an ordinary
+  run's file has no `compare` and no `[b]`; `SUITE_TOML` joins the pinned
+  on-disk names.
+- `start`: nothing remembered gives the command line back (L1's base
+  case); each row from the last run (L1); each typed flag over it (L2,
+  L3), `--jobs 1` and `--compare exact` included, which equal the
+  defaults; `--against` alone keeps the last strictness, or `exact` after
+  an ordinary run; a compare run remembered with no compare flag typed
+  starts as one; stale environment, space, option and `jobs = 0` (L9);
+  side B from side A after an ordinary run (L10).
+- `remembered`: an ordinary run and a compare run.
+- Picker, on a project on disk: the form starts from a `suite.toml`; a
+  broken one is refused naming the file (L11); a typed `--select` is
+  checked in the remembered environment (L13); the save writes what the
+  form chose and leaves `state.toml` alone (L8).
+- Parser: `typed` for `--jobs` and `--compare`.
+- tmux: `suite -i` run twice in a scratch project; then with a flag.
+
+## 5. `mine` choices, for veto
+
+L3 to L7 and L9 to L13 above. The ones a user would notice first:
+
+1. Where it is kept: `.postui/suite.toml` (L7).
+2. Saved at Enter even when the run then fails or is cancelled (L5).
+3. Only `-i` runs are remembered and only `-i` starts from them (L6).
+4. `--against v2` after a `shape` run starts as `shape` (L3).
+5. A broken `suite.toml` stops `-i` until it is fixed or deleted (L11).
+6. `(none)` is no longer offered for a selector the last run picked an
+   option for (Costs).
