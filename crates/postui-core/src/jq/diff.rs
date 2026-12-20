@@ -52,7 +52,7 @@ impl At<'_> {
 /// array order and length are. A stream must have as many values as the
 /// other, compared in order, and when either side has more than one, each
 /// path is prefixed `value N: `.
-pub fn exact(a: &JqDocument, b: &JqDocument, found: &mut Found) {
+pub(crate) fn exact(a: &JqDocument, b: &JqDocument, found: &mut Found) {
     let (a, b) = (&a.0, &b.0);
     if a.len() != b.len() {
         add(found, || Difference::Length { at: String::new(), a: a.len(), b: b.len() });
@@ -162,7 +162,7 @@ impl Seen {
 /// the same way; a position compares the kinds seen there, unless either
 /// side saw only nulls, and an object the keys seen in any of its merged
 /// items. An array's items are written `[]` in a path (`.items[].email`).
-pub fn shape(a: &JqDocument, b: &JqDocument, found: &mut Found) {
+pub(crate) fn shape(a: &JqDocument, b: &JqDocument, found: &mut Found) {
     let merged = |doc: &JqDocument| {
         let mut seen = Seen::default();
         for value in doc.0.iter() {

@@ -8,6 +8,7 @@ use super::super::checks::{ShownCheck, failure_lines, status_check, total_failed
 use super::outline::Line;
 use super::{Plan, SuiteResult};
 use crate::ui::{cells, graphemes, take_cells};
+use postui_core::compare::{short_size, three_digits};
 use postui_core::model::Method;
 use std::time::{Duration, Instant};
 
@@ -193,18 +194,6 @@ fn pad_left(text: &str, cols: usize) -> String {
     format!("{}{text}", " ".repeat(cols.saturating_sub(cells(text))))
 }
 
-/// `value` in `unit` in at most three digits: one decimal under 10 (`2.3`),
-/// whole from 10 (`12`, `123`). `None` from 1000 on, where the next unit
-/// takes over.
-fn short(value: f64, unit: &str) -> Option<String> {
-    let tenths = (value * 10.0).round() as u64;
-    if tenths < 100 {
-        return Some(format!("{}.{} {unit}", tenths / 10, tenths % 10));
-    }
-    let whole = value.round() as u64;
-    (whole < 1000).then(|| format!("{whole} {unit}"))
-}
-
 /// `ms` as the rows show a time, at most 6 columns under 1000 s: `120 ms`,
 /// `2.3 s`, `12 s`, `123 s` (R18).
 pub(super) fn time(ms: u64) -> String {
@@ -212,24 +201,13 @@ pub(super) fn time(ms: u64) -> String {
         return format!("{ms} ms");
     }
     let secs = ms as f64 / 1000.0;
-    short(secs, "s").unwrap_or_else(|| format!("{} s", secs.round() as u64))
+    three_digits(secs, "s").unwrap_or_else(|| format!("{} s", secs.round() as u64))
 }
 
-/// `bytes` as the rows show a size, at most 6 columns under 1000 MB:
-/// `512 B`, `1.2 KB`, `123 KB`, `14 MB`. Each unit gives way to the next at
-/// 1000 of it, so `1000 KB` is `1.0 MB` (R18).
+/// `bytes` as the rows show a size (R18), the rule core's comparison lines
+/// use too ([`short_size`]).
 pub(super) fn size(bytes: usize) -> String {
-    if bytes < 1000 {
-        return format!("{bytes} B");
-    }
-    let mut value = bytes as f64 / 1024.0;
-    for unit in ["KB", "MB"] {
-        match short(value, unit) {
-            Some(text) => return text,
-            None => value /= 1024.0,
-        }
-    }
-    short(value, "GB").unwrap_or_else(|| format!("{} GB", value.round() as u64))
+    short_size(bytes)
 }
 
 /// `text` with each control character (a newline, a tab, ESC) shown as `?`.
