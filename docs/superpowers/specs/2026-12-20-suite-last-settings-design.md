@@ -2,6 +2,12 @@
 
 Task #350, 2026-12-20. Branch `suite-last-settings`.
 
+Approved 2026-12-20: four questions went to the user on the ticket (where
+the settings are kept, when they are saved, plain `postui suite`, the
+app's own state), each with what is built as option A. The answer was a
+bare `A` to each, so L5 to L8 are `mine (approved)`. The other `mine`
+rules were listed for veto and drew no comment.
+
 ## 1. The ask, and what it changes
 
 The ticket, in the user's words:
@@ -44,10 +50,10 @@ defaulted to `exact`). `--env`, `--space` and `--against` are still
 | L2 | A setting given on the command line wins over the last run's | you |
 | L3 | Row by row: the typed flag, else the last run's value, else today's default. `--compare` is the Compare row, `--space` Space, `--env` side A's Environment, `--against` side B's, `--select` a selector on both sides, `--select-a`/`--select-b` on one, `--jobs` At once. `--against` without `--compare` turns Compare on and keeps the last run's strictness if that was a compare run, else `exact` | mine |
 | L4 | What is remembered: Compare (`off`, `exact`, `shape`), Space, each side's Environment, each side's selector picks, At once. Not `--var`, `--var-a`, `--var-b` (they may be secrets, and the form never shows them), nor `--timeout`, `-o`, `--plain`, `--show-secrets` | mine |
-| L5 | Saved when Enter is pressed, whatever the run then does (a failure, a Ctrl+C mid-run). Esc, `q` and Ctrl+C in the form save nothing | mine |
-| L6 | Only `-i` reads or writes it. `postui suite` without `-i`, and `postui run`, are as before and write nothing | mine (the ticket is about `-i`) |
-| L7 | Kept per project, in the project's local folder: `.postui/suite.toml`, a file of its own | mine |
-| L8 | The app's own state is untouched: the picks do not become the environment or selections postui has open | you, 2026-11-13: "don't save the picks", kept for the app's state |
+| L5 | Saved when Enter is pressed, whatever the run then does (a failure, a Ctrl+C mid-run). Esc, `q` and Ctrl+C in the form save nothing | mine (approved), 2026-12-20, question 2: A. Not picked: saved only after a run that finishes |
+| L6 | Only `-i` reads or writes it. `postui suite` without `-i`, and `postui run`, are as before and write nothing | mine (approved), 2026-12-20, question 3: A, for `postui suite` without `-i` (the ticket is about `-i`). Not picked: plain `postui suite` starts from the remembered settings too. `postui run` was not asked about: mine |
+| L7 | Kept per project, in the project's local folder: `.postui/suite.toml`, a file of its own | mine (approved), 2026-12-20, question 1: A. Not picked: the user's config folder, keyed by the project's path |
+| L8 | The app's own state is untouched: the picks do not become the environment or selections postui has open. Once a run is remembered, `-i` starts from that run's environment (L1, L3), not from the one the app has open | mine (approved), 2026-12-20, question 4: A. It keeps "don't save the picks" (you, 2026-11-13) for the app's state. Not picked: `-i` always starts from the app's open environment and remembers only the rest |
 | L9 | A remembered value the project no longer has falls back for its row alone, with no message: an environment or a space to today's default, a selector's option to what the row would show without it | mine (edge cases get the simple behaviour) |
 | L10 | When the last run was not a compare run and Compare is on at the start (a flag turned it on), side B's selector picks start as side A's remembered ones, as turning Compare on in the form copies side A | mine |
 | L11 | A `suite.toml` that can't be read or parsed refuses `-i` with an error naming the file; it is not overwritten | mine, applying "we should not use defaults if there is a parse error" (you, 2026-09-05) |
@@ -157,12 +163,24 @@ Nothing changes in the run, the app, or `state.toml`.
 
 ## 5. `mine` choices, for veto
 
-L3 to L7 and L9 to L13 above. The ones a user would notice first:
+L3, L4 and L9 to L13 above. L5 to L8 were put to the user as questions
+and are `mine (approved)` (2026-12-20, a bare `A` to each); they stay
+listed here because a pick approves a proposal without making it the
+user's own.
+
+Approved:
 
 1. Where it is kept: `.postui/suite.toml` (L7).
 2. Saved at Enter even when the run then fails or is cancelled (L5).
 3. Only `-i` runs are remembered and only `-i` starts from them (L6).
-4. `--against v2` after a `shape` run starts as `shape` (L3).
-5. A broken `suite.toml` stops `-i` until it is fixed or deleted (L11).
-6. `(none)` is no longer offered for a selector the last run picked an
+4. The app's open environment and selections are never changed, and no
+   longer set where `-i` starts once a run is remembered (L8).
+
+Still `mine`, the ones a user would notice first:
+
+1. `--against v2` after a `shape` run starts as `shape` (L3).
+2. A broken `suite.toml` stops `-i` until it is fixed or deleted (L11).
+3. `(none)` is no longer offered for a selector the last run picked an
    option for (Costs).
+4. `--var` values, `--timeout`, `-o`, `--plain` and `--show-secrets` are
+   never remembered (L4).

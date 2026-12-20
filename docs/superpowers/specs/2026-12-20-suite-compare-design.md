@@ -576,8 +576,10 @@ postui suite  my-api
   used. If settings are passed in the cli explicitly, those should
   override the saved value from the last run." (you). So a Compare row
   that starts on a remembered compare run is no longer `off` without
-  `--against` or `--compare`. `--var`, `--var-a` and `--var-b` are not
-  kept. The rules are in `2026-12-20-suite-last-settings-design.md`.
+  `--against` or `--compare`. The file and the save on Enter are mine
+  (approved), 2026-12-20: the user answered a bare `A` to each question.
+  `--var`, `--var-a` and `--var-b` are not kept (mine). The rules are in
+  `2026-12-20-suite-last-settings-design.md`.
 
 ## 14. Layers that change
 
