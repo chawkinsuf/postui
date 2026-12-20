@@ -73,14 +73,14 @@ fn exact_value(a: &Val, b: &Val, at: &mut At, found: &mut Found) {
                 push_key(&mut at.path, &key_text(key));
                 match y.get(key) {
                     Some(vb) => exact_value(va, vb, at, found),
-                    None => add(found, || only_on(at, Side::A, false)),
+                    None => add(found, || only_on(at, Side::A, false, va.to_string())),
                 }
                 at.path.truncate(len);
             }
-            for key in y.keys().filter(|key| !x.contains_key(*key)) {
+            for (key, vb) in y.iter().filter(|(key, _)| !x.contains_key(*key)) {
                 let len = at.path.len();
                 push_key(&mut at.path, &key_text(key));
-                add(found, || only_on(at, Side::B, false));
+                add(found, || only_on(at, Side::B, false, vb.to_string()));
                 at.path.truncate(len);
             }
         }
@@ -100,8 +100,9 @@ fn exact_value(a: &Val, b: &Val, at: &mut At, found: &mut Found) {
     }
 }
 
-fn only_on(at: &At, side: Side, shape: bool) -> Difference {
-    Difference::OnlyOn { at: at.text(), side, shape }
+/// A key only `side` has, at `at`, with what it has there.
+fn only_on(at: &At, side: Side, shape: bool, value: String) -> Difference {
+    Difference::OnlyOn { at: at.text(), side, shape, value }
 }
 
 /// What one side holds at one position of `shape`'s merged structure:
@@ -151,6 +152,12 @@ impl Seen {
         seen.map(|(name, _)| *name).collect::<Vec<_>>().join(" or ")
     }
 
+    /// What a key holds, as [`Seen::kind_names`] gives it: `null` when it
+    /// held only nulls, which are no kind.
+    fn key_kinds(&self) -> String {
+        if self.no_kind() { "null".to_string() } else { self.kind_names() }
+    }
+
     /// Only nulls, or nothing (an empty array's items): matches anything.
     fn no_kind(&self) -> bool {
         self.kinds() == [false; 5]
@@ -183,14 +190,14 @@ fn shape_seen(a: &Seen, b: &Seen, at: &mut At, found: &mut Found) {
             push_key(&mut at.path, &key_text(key));
             match y.get(key) {
                 Some(sb) => shape_seen(sa, sb, at, found),
-                None => add(found, || only_on(at, Side::A, true)),
+                None => add(found, || only_on(at, Side::A, true, sa.key_kinds())),
             }
             at.path.truncate(len);
         }
-        for key in y.keys().filter(|key| !x.contains_key(*key)) {
+        for (key, sb) in y.iter().filter(|(key, _)| !x.contains_key(*key)) {
             let len = at.path.len();
             push_key(&mut at.path, &key_text(key));
-            add(found, || only_on(at, Side::B, true));
+            add(found, || only_on(at, Side::B, true, sb.key_kinds()));
             at.path.truncate(len);
         }
     }
@@ -254,9 +261,15 @@ mod tests {
     #[test]
     fn exact_keys_and_lengths() {
         let (kept, _) = found(r#"{"a":1}"#, r#"{"a":1,"total":2}"#, exact);
-        assert_eq!(kept, [OnlyOn { at: ".total".into(), side: Side::B, shape: false }]);
-        let (kept, _) = found(r#"{"a":1,"total":2}"#, r#"{"a":1}"#, exact);
-        assert_eq!(kept, [OnlyOn { at: ".total".into(), side: Side::A, shape: false }]);
+        let only = |side, value: &str| OnlyOn {
+            at: ".total".into(),
+            side,
+            shape: false,
+            value: value.into(),
+        };
+        assert_eq!(kept, [only(Side::B, "2")]);
+        let (kept, _) = found(r#"{"a":1,"total":{"n":[2]}}"#, r#"{"a":1}"#, exact);
+        assert_eq!(kept, [only(Side::A, r#"{"n":[2]}"#)]);
         let (kept, _) = found(r#"{"items":[1,2,3]}"#, r#"{"items":[1,2]}"#, exact);
         assert_eq!(kept, [Length { at: ".items".into(), a: 3, b: 2 }]);
         // The items both have are compared too.
@@ -306,8 +319,25 @@ mod tests {
         );
         assert_eq!(
             found(r#"{"items":[{"email":"x"}]}"#, r#"{"items":[{}]}"#, shape).0,
-            [OnlyOn { at: ".items[].email".into(), side: Side::A, shape: true }]
+            [OnlyOn {
+                at: ".items[].email".into(),
+                side: Side::A,
+                shape: true,
+                value: "string".into()
+            }]
         );
+        // The kinds the side has there, `null` for only nulls.
+        let only_b = |at: &str, value: &str| OnlyOn {
+            at: at.into(),
+            side: Side::B,
+            shape: true,
+            value: value.into(),
+        };
+        assert_eq!(
+            found("[{}]", r#"[{"e":1},{"e":"x"}]"#, shape).0,
+            [only_b(".[].e", "number or string")]
+        );
+        assert_eq!(found("{}", r#"{"e":null}"#, shape).0, [only_b(".e", "null")]);
         // Every kind, in its order.
         assert_eq!(
             found(r#"[[1], {}, "s", 2, true]"#, "[1]", shape).0,
@@ -339,5 +369,24 @@ mod tests {
         assert_eq!(kept.len(), 100);
         assert_eq!(more, 9900);
         assert_eq!(kept[0], value(".[0].i", "0", "1"));
+    }
+
+    /// Keys only one side has are capped the same way: past the cap their
+    /// values are counted, never written out.
+    #[test]
+    fn keys_on_one_side_are_capped() {
+        let array = |key: &str| {
+            let big = format!("[{}]", vec!["1"; 200].join(","));
+            let items: Vec<String> = (0..10_000).map(|_| format!(r#"{{"{key}":{big}}}"#)).collect();
+            format!("[{}]", items.join(","))
+        };
+        let (a, b) = (array("x"), array("y"));
+        let started = std::time::Instant::now();
+        let (kept, more) = found(&a, &b, exact);
+        assert!(started.elapsed() < std::time::Duration::from_secs(2), "{:?}", started.elapsed());
+        assert_eq!((kept.len(), more), (100, 19_900));
+        assert!(
+            matches!(&kept[1], OnlyOn { side: Side::B, value, .. } if value.starts_with("[1,"))
+        );
     }
 }

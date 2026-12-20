@@ -31,7 +31,7 @@ pub(super) struct Landed {
 
 /// What starting a request did.
 pub(super) enum Step {
-    /// It was prepared and is going out; `url` is its masked URL.
+    /// It was prepared and is going out; `url` is its URL as shown.
     Started { index: usize, url: Option<String> },
     /// It can't be read or prepared: that is its result, at once. Boxed:
     /// inline, it made every `Step` its size (clippy's `large_enum_variant`).
@@ -89,7 +89,8 @@ impl SideRun {
     /// Prepares the next request and sends it (`Started`), or gives its
     /// result at once when it can't be read or prepared (`Landed`).
     /// Requests start in sidebar order. Preparing needs the session, so it
-    /// is done here, one at a time; only the sends run at once.
+    /// is done here, one at a time; only the sends run at once. Call only
+    /// when [`SideRun::next`] is `Some`.
     pub(super) fn start_next(&mut self) -> Step {
         let index = self.next;
         self.next += 1;

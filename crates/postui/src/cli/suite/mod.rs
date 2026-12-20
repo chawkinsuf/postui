@@ -7,6 +7,7 @@
 //! whatever order they finished in.
 
 mod board;
+pub(super) mod compare;
 mod live;
 mod outline;
 mod paint;
@@ -34,6 +35,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::time::MissedTickBehavior;
 
+pub(super) use compare::{CompareOpts, CompareReport, QuietCompare, compare_suite};
 pub(super) use live::{FileNote, Live};
 pub(super) use picker::{Picked, pick};
 
@@ -236,6 +238,39 @@ fn listed(project: &Project, slug: String) -> Listed {
     Listed { method: listing.and_then(|l| l.method), name, slug }
 }
 
+/// The requests of `space` (every space when `None`), space by space, in
+/// the order `postui requests` lists them.
+fn listing(project: &Project, space: Option<&str>) -> Result<Vec<SpaceRequests>, CliError> {
+    Ok(spaces_of(project, space)?
+        .into_iter()
+        .map(|space| SpaceRequests {
+            name: project.space_name(&space),
+            requests: displayed(project, &space)
+                .into_iter()
+                .map(|slug| listed(project, slug))
+                .collect(),
+            slug: space,
+        })
+        .collect())
+}
+
+/// Every request slug of `spaces`, in order.
+fn slugs_of(spaces: &[SpaceRequests]) -> Vec<String> {
+    spaces.iter().flat_map(|space| space.requests.iter().map(|r| r.slug.clone())).collect()
+}
+
+/// `spaces` as the sidebar nests them, each folder by its display name.
+fn nested(project: &Project, spaces: &[SpaceRequests]) -> Vec<outline::Line> {
+    let folder_name = |path: &str| match project.folders().iter().find(|f| f.path == path) {
+        Some(folder) => folder.display_name().to_string(),
+        None => path.rsplit('/').next().unwrap_or(path).to_string(),
+    };
+    outline(spaces, &folder_name)
+}
+
+/// What `check_vars` says of a `--var` no request of the run has.
+const NOT_LOCAL: &str = "no request's [variables] has it";
+
 /// Runs the requests of `space` (every space when `None`) of the project `g`
 /// names, in the order `postui requests` lists them, up to `jobs` at once,
 /// telling `watch` as each starts and finishes. When `cancel` completes, no
@@ -251,32 +286,17 @@ pub async fn suite(
     cancel: impl Future<Output = ()>,
 ) -> Result<(SuiteReport, Mask), CliError> {
     let mut s = session(g, opts)?;
-    let spaces: Vec<SpaceRequests> = spaces_of(&s.project, space)?
-        .into_iter()
-        .map(|space| SpaceRequests {
-            name: s.project.space_name(&space),
-            requests: displayed(&s.project, &space)
-                .into_iter()
-                .map(|slug| listed(&s.project, slug))
-                .collect(),
-            slug: space,
-        })
-        .collect();
-    let slugs: Vec<String> =
-        spaces.iter().flat_map(|space| space.requests.iter().map(|r| r.slug.clone())).collect();
+    let spaces = listing(&s.project, space)?;
+    let slugs = slugs_of(&spaces);
     // Before anything is sent: a misspelt `--var` would change no request.
-    s.check_vars(&slugs, "no request's [variables] has it")?;
-    let folder_name = |path: &str| match s.project.folders().iter().find(|f| f.path == path) {
-        Some(folder) => folder.display_name().to_string(),
-        None => path.rsplit('/').next().unwrap_or(path).to_string(),
-    };
+    s.check_vars(&slugs, NOT_LOCAL)?;
     let n = slugs.len();
     let plan = Plan {
         env: s.env.as_deref().map(|env| s.project.env_name(env)),
         space: space.map(|space| s.project.space_name(space)),
         changed: s.changed.clone(),
         jobs,
-        lines: outline(&spaces, &folder_name),
+        lines: nested(&s.project, &spaces),
         total: n,
     };
     watch.begin(&plan);
@@ -420,6 +440,40 @@ impl SuiteReport {
         }
         out.push_str(&warnings_text(&self.warnings));
         out
+    }
+}
+
+/// What the `-o` and print flow needs of a report: an ordinary run's
+/// ([`SuiteReport`]) or a compare run's ([`CompareReport`]).
+pub trait Reported: Serialize {
+    /// The status the run ends with when it wasn't cancelled.
+    fn status(&self) -> ExitCode;
+    /// Whether the run was cancelled before every request finished.
+    fn cancelled(&self) -> bool;
+    /// Names the file `-o` will write the report to, before it is rendered.
+    fn set_output_file(&mut self, file: PathBuf);
+    /// Records that `-o` could not be written, with `message` (already
+    /// masked) as a warning.
+    fn note_write_failure(&mut self, message: String);
+    /// The plain text.
+    fn text(&self) -> String;
+}
+
+impl Reported for SuiteReport {
+    fn status(&self) -> ExitCode {
+        SuiteReport::status(self)
+    }
+    fn cancelled(&self) -> bool {
+        SuiteReport::cancelled(self)
+    }
+    fn set_output_file(&mut self, file: PathBuf) {
+        SuiteReport::set_output_file(self, file);
+    }
+    fn note_write_failure(&mut self, message: String) {
+        SuiteReport::note_write_failure(self, message);
+    }
+    fn text(&self) -> String {
+        SuiteReport::text(self)
     }
 }
 

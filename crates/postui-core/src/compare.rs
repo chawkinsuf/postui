@@ -308,7 +308,7 @@ impl Difference {
                 format!("header {} only on {}", v(name), label(side))
             }
             Difference::Value { at, .. } => format!("body differs at {}", v(at)),
-            Difference::OnlyOn { at, side, shape } => {
+            Difference::OnlyOn { at, side, shape, .. } => {
                 let what = if *shape { "shape" } else { "body" };
                 format!("{what} differs at {}: only on {}", v(at), label(*side))
             }
@@ -397,11 +397,14 @@ pub enum Difference {
         b: String,
     },
     /// A key that one side has and the other doesn't; `shape` says which
-    /// comparison found it.
+    /// comparison found it. `value` is what `side` has there: compact JSON
+    /// text in `exact`, as [`Difference::Value`]'s, or the kinds seen in
+    /// `shape`, as [`Difference::Kinds`]'.
     OnlyOn {
         at: String,
         side: Side,
         shape: bool,
+        value: String,
     },
     /// `exact`: an array's length, or with `at` empty a stream's count of
     /// values.
@@ -712,11 +715,16 @@ mod tests {
             "body differs at .items[3].email"
         );
         assert_eq!(
-            line(OnlyOn { at: at(".total"), side: Side::B, shape: false }),
+            line(OnlyOn { at: at(".total"), side: Side::B, shape: false, value: at("7") }),
             "body differs at .total: only on v2"
         );
         assert_eq!(
-            line(OnlyOn { at: at(".items[].email"), side: Side::A, shape: true }),
+            line(OnlyOn {
+                at: at(".items[].email"),
+                side: Side::A,
+                shape: true,
+                value: at("string")
+            }),
             "shape differs at .items[].email: only on v1"
         );
         assert_eq!(
@@ -766,7 +774,7 @@ mod tests {
         assert_eq!(header("a", None, None).kind(), "header");
         for d in [
             Value { at: at(), a: at(), b: at() },
-            OnlyOn { at: at(), side: Side::A, shape: false },
+            OnlyOn { at: at(), side: Side::A, shape: false, value: at() },
             Length { at: at(), a: 1, b: 2 },
             Text { line: 1 },
             Bytes { a: 1, b: 2 },
@@ -774,7 +782,7 @@ mod tests {
         ] {
             assert_eq!(d.kind(), "body", "{d:?}");
         }
-        assert_eq!(OnlyOn { at: at(), side: Side::A, shape: true }.kind(), "shape");
+        assert_eq!(OnlyOn { at: at(), side: Side::A, shape: true, value: at() }.kind(), "shape");
         assert_eq!(Kinds { at: at(), a: at(), b: at() }.kind(), "shape");
         assert_eq!(Skip { entry: at(), message: at(), stopped_ms: None }.kind(), "skip");
     }
