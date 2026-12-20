@@ -28,6 +28,9 @@ change the project file format.
 
 ### Changed
 
+- `postui suite -i` now lists Space above Environment, right below the new
+  Compare row, and opens with the cursor on Space. In a compare run, Space
+  no longer sits between two rows that hold a value for each side.
 - An empty status check on the request's Checks tab now always reads
   `any code below 400`, without the `run and suite:` it began with while
   the request had no other check.

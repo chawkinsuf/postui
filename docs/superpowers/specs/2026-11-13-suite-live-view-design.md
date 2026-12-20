@@ -276,8 +276,8 @@ keys typed during the run echo as in any command. (mine)
 ```
 postui suite  my-api
 
-  Environment   ‹ dev        ›
 ▸ Space         ‹ all        ›
+  Environment   ‹ dev        ›
   customer      ‹ acme       ›
   locale        ‹ en-US      ›
   At once       ‹ 1          ›
@@ -291,11 +291,17 @@ postui suite  my-api
   way as the band. When Enter is pressed, the form's lines are cleared and
   the run starts where the form was, its header naming what was picked
   (§5.1). Mockup: `.superpowers/brainstorm/9497-1794616741/content/picker.html`.
-- **Rows:** Environment (the project's envs, by display name), Space
-  (`all`, then each space), one row per selector the chosen environment
+- **Rows:** Space (`all`, then each space), Environment (the project's
+  envs, by display name), one row per selector the chosen environment
   has (its options, by name), and **At once** (1–16, then what `--jobs`
   gave if larger) (mine: the extra row). A project with no environments
   has no Environment row; one with no selectors has no selector rows.
+- *2026-12-20, task #352:* Space now comes before Environment, here and
+  in the drawing above; it used to come after. "Move Space up to after
+  Compare. It's actually probably the first thing I would want to set
+  anyway." (you; the Compare row on top is the suite compare spec's,
+  2026-12-20 §13, which has the whole ruling). The cursor starts on
+  Space (mine).
 - **Keys:** ↑/↓ (and `k`/`j`, mine: shared single letters) move between
   rows; ←/→ (and `h`/`l`) step the value, wrapping at the ends; Enter
   runs; Esc, `q` or Ctrl+C cancels: the form is cleared, nothing is sent,

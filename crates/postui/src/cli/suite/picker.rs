@@ -1,4 +1,4 @@
-//! The `-i` picker: a small form for the environment, space, selector
+//! The `-i` picker: a small form for the space, environment, selector
 //! options and how many requests go at once, drawn in place and run before
 //! the suite (spec 2026-11-13 §7). [`Form`] is the model, apart from the
 //! terminal, so its keys are tested as text; [`pick`] is the raw-mode loop
@@ -38,6 +38,9 @@ const LACKS: &str = "–";
 const AT_ONCE: usize = 16;
 /// The Compare row's values after `off`, in order.
 const STRICTNESS: [Strictness; 2] = [Strictness::Exact, Strictness::Shape];
+/// The Space row's place: below Compare, whether Compare is on or off, and
+/// above the rows that hold a value a side while it is on (task #352).
+const SPACE_ROW: usize = 1;
 
 /// A selector's options in one environment (or all of them, if shared) and
 /// the option selected for it.
@@ -355,6 +358,9 @@ impl Form {
         let strictness = compare.and_then(|c| STRICTNESS.iter().position(|s| *s == c.strictness));
         let compare_at = strictness.map_or(0, |at| at + 1);
         let mut rows = vec![Row::plain("Compare", Kind::Compare, words, compare_at)];
+        let mut spaces = vec!["all".to_string()];
+        spaces.extend(catalog.spaces.iter().map(|(_, name)| name.clone()));
+        rows.push(Row::plain("Space", Kind::Space, spaces, space_at));
         if !catalog.envs.is_empty() {
             let names: Vec<String> = catalog.envs.iter().map(|e| e.name.clone()).collect();
             let mut row = Row::plain("Environment", Kind::Env, names.clone(), env_at.unwrap_or(0));
@@ -364,9 +370,6 @@ impl Form {
             }
             rows.push(row);
         }
-        let mut spaces = vec!["all".to_string()];
-        spaces.extend(catalog.spaces.iter().map(|(_, name)| name.clone()));
-        rows.push(Row::plain("Space", Kind::Space, spaces, space_at));
         let mut counts: Vec<String> = (1..=AT_ONCE).map(|n| n.to_string()).collect();
         if jobs > AT_ONCE {
             counts.push(jobs.to_string());
@@ -376,10 +379,9 @@ impl Form {
         let b = compare.map_or(opts, |c| &c.b);
         let selects_b = compare.map(|c| c.selects_b.clone()).unwrap_or_default();
         let selects = [opts.selects.clone(), b.selects.clone()];
-        // The cursor starts on the row below Compare: the form's first
-        // without it.
-        let mut form =
-            Form { catalog, selects: selects.clone(), selects_b, against, rows, cursor: 1 };
+        // The cursor starts on the row below Compare, Space.
+        let cursor = SPACE_ROW;
+        let mut form = Form { catalog, selects: selects.clone(), selects_b, against, rows, cursor };
         form.layout(selects.map(Some));
         Ok(form)
     }
@@ -398,14 +400,11 @@ impl Form {
         self.strictness().is_some()
     }
 
-    /// The Environment row, when the project has environments.
+    /// The Environment row, when the project has environments: the one
+    /// below Space. The selector rows come after it, or after Space
+    /// without it.
     fn env_row(&self) -> Option<usize> {
-        (!self.catalog.envs.is_empty()).then_some(1)
-    }
-
-    /// The row the Space row is; the selector rows come after it.
-    fn space_row(&self) -> usize {
-        1 + usize::from(!self.catalog.envs.is_empty())
+        (!self.catalog.envs.is_empty()).then_some(SPACE_ROW + 1)
     }
 
     /// Side `side`'s environment (0 for A), as the Environment row has it.
@@ -484,7 +483,7 @@ impl Form {
                 row
             })
             .collect();
-        let (first, last) = (self.space_row() + 1, self.rows.len() - 1);
+        let (first, last) = (self.env_row().unwrap_or(SPACE_ROW) + 1, self.rows.len() - 1);
         self.rows.splice(first..last, rows);
     }
 
@@ -631,7 +630,7 @@ impl Form {
                 line
             })
             .collect();
-        let n = match self.at(self.space_row()) {
+        let n = match self.at(SPACE_ROW) {
             0 => self.catalog.counts.iter().sum(),
             at => self.catalog.counts.get(at - 1).copied().unwrap_or(0),
         };
@@ -700,7 +699,7 @@ impl Form {
         opts: &RunOpts,
         compare: Option<&CompareOpts>,
     ) -> (Option<String>, RunOpts, usize, Option<CompareOpts>) {
-        let space = match self.at(self.space_row()) {
+        let space = match self.at(SPACE_ROW) {
             0 => None,
             at => Some(self.catalog.spaces[at - 1].0.clone()),
         };
@@ -1110,12 +1109,16 @@ mod tests {
     #[test]
     fn left_right_wrap_and_up_down_stop() {
         let mut form = form();
-        // The cursor starts on Environment, below Compare; Up on the first
-        // row, Compare, stays on it.
-        assert!(text(&form)[3].starts_with("▸ Environment"));
+        // The cursor starts on Space, below Compare; Up on the first row,
+        // Compare, stays on it.
+        assert!(text(&form)[3].starts_with("▸ Space"));
         presses(&mut form, &[Key::Up, Key::Up]);
         assert!(text(&form)[2].starts_with("▸ Compare"));
+        // Down goes to Space, then to Environment.
         form.press(Key::Down);
+        assert!(text(&form)[3].starts_with("▸ Space"));
+        form.press(Key::Down);
+        assert!(text(&form)[4].starts_with("▸ Environment"));
         // Right on Dev (of two) goes to Prod, and wraps back to Dev.
         form.press(Key::Right);
         assert_eq!(value(&form, "Environment"), "Prod");
@@ -1140,7 +1143,7 @@ mod tests {
         presses(&mut form, &[Key::Down, Key::Down, Key::Down, Key::Left]);
         assert_eq!(value(&form, "locale"), "en");
         assert_eq!(value(&form, "customer"), "acme");
-        presses(&mut form, &[Key::Up, Key::Up, Key::Up, Key::Right]);
+        presses(&mut form, &[Key::Up, Key::Up, Key::Right]);
         assert_eq!(value(&form, "Environment"), "Prod");
         let rows = text(&form);
         assert!(rows.iter().all(|l| !l.contains("customer")), "{rows:#?}");
@@ -1158,7 +1161,7 @@ mod tests {
         let flags = opts(None, &[("customer", "globex"), ("region", "us")]);
         let mut form = Form::new(catalog(), None, &flags, None, 1).unwrap();
         assert_eq!(value(&form, "customer"), "globex");
-        form.press(Key::Right);
+        presses(&mut form, &[Key::Down, Key::Right]);
         assert_eq!(value(&form, "region"), "us");
     }
 
@@ -1264,8 +1267,7 @@ mod tests {
     fn request_count_follows_the_space_row() {
         let mut form = form();
         assert!(text(&form).contains(&"  9 requests".to_string()));
-        // Environment, Space: the cursor is on Space after one Down.
-        form.press(Key::Down);
+        // The cursor starts on Space.
         form.press(Key::Right);
         assert!(text(&form).contains(&"  6 requests".to_string()));
         form.press(Key::Right);
@@ -1277,16 +1279,15 @@ mod tests {
     /// lines its values up (final review I2).
     #[test]
     fn the_form_is_laid_out_as_the_mockup() {
-        let mut form = form();
-        form.press(Key::Down);
+        let form = form();
         assert_eq!(
             text(&form),
             [
                 "postui suite  my-api",
                 "",
                 "  Compare      ‹ off   ›",
-                "  Environment  ‹ Dev  ›",
                 "▸ Space        ‹ all   ›",
+                "  Environment  ‹ Dev  ›",
                 "  customer     ‹ acme   ›",
                 "  locale       ‹ fr ›",
                 "  At once      ‹ 1  ›",
@@ -1311,7 +1312,7 @@ mod tests {
         let lines = form.lines(200, 100);
         let line = &lines[3];
         let at =
-            line.iter().find(|s| paint(std::slice::from_ref(s), false).starts_with("Dev")).unwrap();
+            line.iter().find(|s| paint(std::slice::from_ref(s), false).starts_with("all")).unwrap();
         assert_eq!(at.tone, Some(Tone::Space));
         assert_eq!(line[1].tone, Some(Tone::Dim));
         let other = &lines[4];
@@ -1349,8 +1350,9 @@ mod tests {
         let narrow = text_in(&long, 30, 100);
         assert_eq!(narrow[0], "postui suite  a project with…");
         // Padded to `customer-account`, the widest label.
-        assert!(narrow[3].starts_with(&format!("▸ {}  ‹ D", pad_right("Environment", 16))));
-        assert!(narrow[3].contains('…'), "{narrow:#?}");
+        assert!(narrow[3].starts_with(&format!("▸ {}  ‹ all", pad_right("Space", 16))));
+        assert!(narrow[4].starts_with(&format!("  {}  ‹ D", pad_right("Environment", 16))));
+        assert!(narrow[4].contains('…'), "{narrow:#?}");
     }
 
     /// Final review I2, as R13 for the band: the form never draws more lines
@@ -1367,8 +1369,8 @@ mod tests {
             [
                 "postui suite  my-api",
                 "  Compare      ‹ off   ›",
-                "▸ Environment  ‹ Dev  ›",
-                "  Space        ‹ all   ›",
+                "▸ Space        ‹ all   ›",
+                "  Environment  ‹ Dev  ›",
                 "  customer     ‹ acme   ›",
                 "  locale       ‹ fr ›",
                 "  At once      ‹ 1  ›",
@@ -1381,7 +1383,7 @@ mod tests {
         assert_eq!(text_in(&form, 80, 8)[0], "postui suite  my-api");
         assert!(!text_in(&form, 80, 8).iter().any(|l| l.contains("esc")));
         assert!(text_in(&form, 80, 7)[0].starts_with("  Compare"));
-        assert!(text_in(&form, 80, 7)[1].starts_with("▸ Environment"));
+        assert!(text_in(&form, 80, 7)[1].starts_with("▸ Space"));
         let mut form = form;
         for rows in 1..=13 {
             for cursor in 0..6 {
@@ -1552,7 +1554,8 @@ mod tests {
         let mut form = form();
         let lines = text(&form);
         assert_eq!(lines[2], "  Compare      ‹ off   ›");
-        assert_eq!(lines[3], "▸ Environment  ‹ Dev  ›");
+        assert_eq!(lines[3], "▸ Space        ‹ all   ›");
+        assert_eq!(lines[4], "  Environment  ‹ Dev  ›");
         assert_eq!(values(&form, "customer"), pair_of("acme", ""));
         assert!(lines.iter().all(|l| !l.contains("tab")), "{lines:#?}");
         form.press(Key::Tab);
@@ -1581,13 +1584,13 @@ mod tests {
         }
         form.press(Key::Right);
         assert_eq!(value(&form, "Compare"), "shape");
-        // Off, customer back to acme, the cursor back on Environment.
+        // Off, customer back to acme, the cursor back on Space.
         presses(&mut form, &[Key::Right, Key::Down, Key::Down, Key::Down, Key::Left]);
         presses(&mut form, &[Key::Up, Key::Up]);
         assert_eq!(text(&form), today);
         // From another environment, side B starts there too.
         let mut form = form_all();
-        presses(&mut form, &[Key::Right, Key::Up, Key::Right]);
+        presses(&mut form, &[Key::Down, Key::Right, Key::Up, Key::Up, Key::Right]);
         assert_eq!(values(&form, "Environment"), pair_of("Prod", "Prod"));
         assert_eq!(values(&form, "region"), pair_of("(none)", "(none)"));
     }
@@ -1598,7 +1601,15 @@ mod tests {
     fn tab_moves_between_both_a_and_b() {
         let a = opts(None, &[]);
         let mut form = form_with(catalog(), &a, Some(&compare_of(&a, Some("prod"), &[])));
-        // Dev and Prod differ: the row starts on A.
+        // Space, where the cursor starts, has one value: no hint, and Tab
+        // changes nothing.
+        let before = text(&form);
+        assert!(before[3].starts_with("▸ Space"), "{before:#?}");
+        assert!(!before.last().unwrap().contains("tab"), "{before:#?}");
+        form.press(Key::Tab);
+        assert_eq!(text(&form), before);
+        // Down to Environment. Dev and Prod differ: the row starts on A.
+        form.press(Key::Down);
         assert_eq!(focused(&form, "Environment"), ["Dev"]);
         form.press(Key::Tab);
         assert_eq!(focused(&form, "Environment"), ["Prod"]);
@@ -1607,14 +1618,9 @@ mod tests {
         form.press(Key::Tab);
         assert_eq!(focused(&form, "Environment"), ["Dev"]);
         assert!(text(&form).last().unwrap().contains("  tab side  "));
-        // Space has one value: no hint, and Tab changes nothing.
-        form.press(Key::Down);
-        let before = text(&form);
-        assert!(!before.last().unwrap().contains("tab"), "{before:#?}");
-        form.press(Key::Tab);
-        assert_eq!(text(&form), before);
         // The same values start on both.
-        let same = form_with(catalog(), &a, Some(&compare_of(&a, None, &[])));
+        let mut same = form_with(catalog(), &a, Some(&compare_of(&a, None, &[])));
+        to(&mut same, "Environment");
         assert_eq!(focused(&same, "Environment"), ["Dev", "Dev"]);
     }
 
@@ -1688,7 +1694,7 @@ mod tests {
         let labels: Vec<&str> = form.rows.iter().map(|r| r.label.as_str()).collect();
         assert_eq!(
             labels,
-            ["Compare", "Environment", "Space", "customer", "region", "locale", "At once"]
+            ["Compare", "Space", "Environment", "customer", "region", "locale", "At once"]
         );
         assert_eq!(values(&form, "customer"), pair_of("acme", "–"));
         assert_eq!(values(&form, "region"), pair_of("–", "(none)"));
@@ -1810,12 +1816,12 @@ mod tests {
         };
         let prod = || (Some("prod".to_string()), Some("prod".to_string()));
         let mut form = form_with(catalog(), &a, Some(&c));
-        form.press(Key::Right);
+        presses(&mut form, &[Key::Down, Key::Right]);
         assert_eq!(envs(&form, Some(&c)), prod());
         let mut form = form_all();
-        presses(&mut form, &[Key::Right, Key::Up, Key::Right]);
+        presses(&mut form, &[Key::Down, Key::Right, Key::Up, Key::Up, Key::Right]);
         assert_eq!(envs(&form, None), prod());
-        presses(&mut form, &[Key::Down, Key::Tab, Key::Tab, Key::Right]);
+        presses(&mut form, &[Key::Down, Key::Down, Key::Tab, Key::Tab, Key::Right]);
         assert_eq!(envs(&form, None), (Some("prod".to_string()), Some("dev".to_string())));
     }
 
@@ -1866,8 +1872,8 @@ mod tests {
                 "postui suite  my-api",
                 "",
                 "  Compare      ‹ exact  ›",
-                "  Environment  ‹ v1     ›  ‹ v2     ›",
                 "  Space        ‹ all    ›",
+                "  Environment  ‹ v1     ›  ‹ v2     ›",
                 "  customer     ‹ acme   ›  ‹ acme   ›",
                 "▸ region       ‹ east   ›  ‹ west   ›",
                 "  At once      ‹ 3      ›",
@@ -1953,8 +1959,8 @@ mod tests {
         let c = compare_of(&a, Some("v2"), &[("region", "west")]);
         let mut form = form_with(pair(), &a, Some(&c));
         // Off; side A to v2, its region to south; on again.
-        presses(&mut form, &[Key::Up, Key::Left, Key::Down, Key::Right]);
-        presses(&mut form, &[Key::Down, Key::Down, Key::Down, Key::Right]);
+        presses(&mut form, &[Key::Up, Key::Left, Key::Down, Key::Down, Key::Right]);
+        presses(&mut form, &[Key::Down, Key::Down, Key::Right]);
         presses(&mut form, &[Key::Up, Key::Up, Key::Up, Key::Up, Key::Right]);
         assert_eq!(values(&form, "Environment"), pair_of("v2", "v2"));
         assert_eq!(values(&form, "region"), pair_of("south", "west"));
@@ -1971,7 +1977,8 @@ mod tests {
         let c = compare_of(&a, Some("v1"), &[]);
         let mut form = form_with(pair(), &a, Some(&c));
         assert_eq!(values(&form, "Environment"), pair_of("v1", "v1"));
-        presses(&mut form, &[Key::Up, Key::Left, Key::Down, Key::Right, Key::Up, Key::Right]);
+        presses(&mut form, &[Key::Up, Key::Left, Key::Down, Key::Down, Key::Right]);
+        presses(&mut form, &[Key::Up, Key::Up, Key::Right]);
         assert_eq!(values(&form, "Environment"), pair_of("v2", "v1"));
     }
 
