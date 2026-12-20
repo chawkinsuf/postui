@@ -12,12 +12,14 @@ mod meta;
 mod migration;
 mod project_toml;
 mod spaces;
+mod suite_picks;
 mod undo;
 mod varedit_ops;
 mod variables;
 pub use edit_flag::{EditFlag, ProjectLock, ago, rfc3339};
 pub use meta::*;
 pub use requests::{HeldDrift, ListingWarning, TreeItem};
+pub use suite_picks::{SuitePicks, SuiteSide};
 pub use undo::Undone;
 pub use varedit_ops::{VarEdit, pasted_option_name};
 
@@ -227,6 +229,8 @@ pub const TRASH_DIR: &str = local_path!("trash");
 /// (`edit_flag.rs`).
 pub const EDITING_TOML: &str = local_path!("editing.toml");
 pub const TUI_LOCK: &str = local_path!("tui.lock");
+/// What `postui suite -i` last ran with (`suite_picks.rs`).
+pub const SUITE_TOML: &str = local_path!("suite.toml");
 
 pub(crate) fn rel(s: &str) -> Result<RelPath, Error> {
     Ok(RelPath::new(s)?)

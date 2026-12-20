@@ -52,7 +52,7 @@ defaulted to `exact`). `--env`, `--space` and `--against` are still
 | L10 | When the last run was not a compare run and Compare is on at the start (a flag turned it on), side B's selector picks start as side A's remembered ones, as turning Compare on in the form copies side A | mine |
 | L11 | A `suite.toml` that can't be read or parsed refuses `-i` with an error naming the file; it is not overwritten | mine, applying "we should not use defaults if there is a parse error" (you, 2026-09-05) |
 | L12 | A save that fails prints one warning on stderr and the run goes on | mine |
-| L13 | The command line is checked as typed, as today: `--select-a` without `--against` or `--compare` is refused even if the last run was a compare run, and a typed `--env`, `--against` or `--select` the project lacks is refused in the run's words. A typed `--select` is checked in the environment its side starts in | mine |
+| L13 | The command line is checked as typed, as today: `--select-a` without `--against` or `--compare` is refused even if the last run was a compare run, and a typed `--env`, `--against` or `--select` the project lacks is refused in the run's words. A typed `--select` is checked in the environment its side starts in, which may be the last run's. Side B is checked (and an error names a side) only when the command line typed a compare run; on a side B that comes from the last run, a typed `--select` applies where it fits | mine |
 
 A remembered selector pick acts as a `--select` typed first: it applies
 where its option exists in the side's environment (also after the
@@ -128,8 +128,8 @@ git, so it goes there.
 - `cli/suite/picker.rs`: `form_of` reads the file, builds the catalog,
   calls `start`, checks each side's typed `--select`s in the environment
   it starts in, and builds the form from the result; `pick` saves on Enter
-  (after raw mode ends, so a warning prints as a line). `Form` itself is
-  unchanged.
+  through `keep` (after raw mode ends, so a warning prints as a line).
+  `Form` itself is unchanged.
 
 Nothing changes in the run, the app, or `state.toml`.
 
