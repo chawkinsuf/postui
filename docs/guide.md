@@ -196,11 +196,14 @@ section has examples, and `postui help` lists every command.
 At a terminal, `postui suite` shows each request as it runs, grouped by
 space, and ends with a total line. `--jobs N` (or `-j N`) runs N requests at
 once; the default is one at a time. Requests that depend on each other
-(create, then delete) may race when more than one runs at once. `-i` picks
-the environment, space, selector options and jobs for that one run, and
-saves nothing. Esc or `q` cancels the picker with exit status 1, Ctrl+C
-with 130, and nothing is sent. A pipe, `--plain` or `TERM=dumb` gives plain
-text instead.
+(create, then delete) may race when more than one runs at once. `-i` opens
+a picker for the environment, space, selector options and jobs before the
+run. It starts from what the last `-i` run on the project used, and an
+option given on the command line wins over that. The picks are kept in
+`.postui/suite.toml`; they never change the environment or selections the
+app has open, and a run without `-i` neither reads nor writes them. Esc or
+`q` cancels the picker with exit status 1, Ctrl+C with 130, and nothing is
+sent or kept. A pipe, `--plain` or `TERM=dumb` gives plain text instead.
 
 A request fails the suite on a status of 400 or more. To test more than the
 status, give the request file a `[checks]` table: `status` names the

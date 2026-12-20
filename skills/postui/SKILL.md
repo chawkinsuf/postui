@@ -122,7 +122,8 @@ postui suite [--space S] [--env E] [--select SELECTOR=OPTION]... [--var NAME=VAL
   in the command or the project.
 - Sends time out after 30 s by default (`--timeout 0` for none).
 
-`run` and `suite` write nothing into the project.
+`run` and `suite` write nothing into the project. (Only `suite -i`, the
+person's picker, keeps its last picks in `.postui/`.)
 
 ## Edit the project
 

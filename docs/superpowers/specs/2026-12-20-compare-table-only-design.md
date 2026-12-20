@@ -134,7 +134,8 @@ stay mine (§8).
 
 ## 4. Approaches
 
-- **A. A flag that leaves the lines out — chosen.** Nothing is saved.
+- **A. A flag that leaves the lines out — chosen.** The flag saves
+  nothing; `-i` keeps its Details row as it keeps its other rows (T10a).
 - B. A setting in `project.toml` or the config, so it sticks. A project
   file key is a file-format change older postui refuses to read
   (compare spec §9), and how a report prints is not the project's to
@@ -158,7 +159,8 @@ stay mine (§8).
 | T7 | A body that isn't compared field by field (text, bytes, JSON on one side only, or a stream with a different number of values and nothing else) reads `body`; a skip entry that couldn't be applied reads `skip error` (`2 skip errors`) | mine |
 | T8 | The live view, the plain text and `-o`'s file all follow the flag, and all three carry the description; the JSON is unchanged, has no description and still carries every difference | mine |
 | T9 | Compare runs only. On an ordinary run `--brief` is a usage error naming `--against` and `--compare`, as `--select-a` is | mine |
-| T10 | `suite -i` gets a `Details` row, `shown` or `hidden`, listed last and only while Compare is on; it starts at what the command line gave | mine (approved), 2026-12-20, 4: A. Not picked: no row, the flag only |
+| T10 | `suite -i` gets a `Details` row, `shown` or `hidden`, listed last and only while Compare is on | mine (approved), 2026-12-20, 4: A. Not picked: no row, the flag only |
+| T10a | Like the form's other rows, the Details row starts at a typed `--brief`, else at the last `-i` run's value, else `shown`, and Enter keeps it in `.postui/suite.toml` (`brief = true`, written only when `hidden`) | mine (amended, review round 2), applying #350's L1 (you: "it should prefill the last settings that were used") and L3 |
 | T11 | The description is the last thing on its row, so no column moves. Without `--brief` nothing else changes: a row still being redrawn that is too wide loses the description first, ending in `…`, then its name, then is cut at the edge, and a row printed for good wraps. With `--brief` every row is one line and the columns line up: the name column narrows for all the rows of a level alike, a longer name ending in `…`, until a row fits through `differs`; the description gets the room left after `differs`, ending in `…`, or is left out; a terminal narrower than the other columns has no name column and cuts each row at its edge | T3a applied to a row too wide: mine. The rest: mine |
 | T12 | The finish (totals, per-side times, `written to`, warnings) is unchanged | mine |
 
@@ -261,7 +263,13 @@ slug or description there wraps if the terminal is narrow.
   side's environment brings a selector row. At once is no longer always
   the last row, so the two places that took the last row for it find it
   by kind.
-- Nothing is removed. No file format changes, and no file access.
+- **`cli/suite/last.rs`, `project/suite_picks.rs`** (amended, review
+  round 2, after #350 merged): `SuitePicks` gains `brief`, written only
+  when true; `start` gives the form the typed `--brief`, else the last
+  run's, and `remembered` keeps the form's. An older postui passes the
+  key over, as it does any key it doesn't know.
+- Nothing is removed. No project file format changes, and no new file
+  access.
 
 ## 7. Tests
 
@@ -286,7 +294,9 @@ slug or description there wraps if the terminal is narrow.
 - **Flags:** `--brief` with `--against` and with `--compare`; alone it
   is the usage error; given twice.
 - **Picker:** the row appears with Compare on and goes with it off,
-  starts at what the flag gave, and its value reaches the run.
+  starts at what the flag gave, and its value reaches the run. It is kept
+  in `suite.toml` and starts the next form; a typed `--brief` wins over
+  a last run at `shown` (T10a).
 - A tmux check of the live view and the picker before review.
 
 ## 8. `mine` choices, for veto
@@ -310,8 +320,8 @@ slug or description there wraps if the terminal is narrow.
    or `--compare` beside it, and the form's row is the way to set it
    from `-i`.
 7. With `-i`, turning Compare off drops the flag, as it drops `--var-a`
-   (compare spec §13). Turning it on again starts the Details row at
-   what the command line gave, as side B starts again from `--against`
+   (compare spec §13). Turning it on again starts the Details row where
+   the form started it (T10a), as side B starts again from `--against`
    and the `--select-b`s.
 8. With `--brief` a row printed for good is cut to the terminal's width
    rather than wrapped, and the name column narrows for every row of a
@@ -331,7 +341,9 @@ slug or description there wraps if the terminal is narrow.
     name gives way, as the ordinary view's does; it used to be cut with
     no `…` after the name had gone.
 13. The `Details` row is listed only while Compare is on (T10), and is
-    not one of the settings #350 would remember.
+    remembered like the other rows (T10a). There is no flag for `shown`,
+    so after a run at `hidden` the next `-i` starts at `hidden` and the
+    form is the way back, as it is for turning Compare off.
 14. Nothing at the finish says details were hidden (T12).
 
 ## 9. Plan

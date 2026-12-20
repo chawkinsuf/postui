@@ -31,6 +31,12 @@ change the project file format.
 
 ### Changed
 
+- `postui suite -i` now starts from what its last run on the project used:
+  Compare, the space, each side's environment and selector options, how
+  many go at once, and the Details row. An option given on the command line wins over that. The
+  picks are kept when Enter starts a run, in `.postui/suite.toml`, and
+  never change the environment or selections the app has open; `-i` used
+  to save nothing. A run without `-i` neither reads nor writes them.
 - `postui suite -i` now lists Space above Environment, right below the new
   Compare row, and opens with the cursor on Space. In a compare run, Space
   no longer sits between two rows that hold a value for each side.
