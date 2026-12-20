@@ -276,9 +276,11 @@ postui suite --env v1 --against v2 --brief
 
 Nothing goes under a row then: not what differs, not a failed check, not
 why a side was not sent. Run it again without `--brief`, or with `--json`,
-to see those. On a terminal too narrow for the rows they don't wrap: how
-much differs is left out first, then the names are shortened, all alike so
-the columns still line up, and past that the end of each row is cut.
+to see those. On a terminal too narrow for the rows they don't wrap, and
+their columns still line up: how much differs is left out first, then the
+names are shortened, all alike, then side B's column is left out, then
+side A's, and a line under the header says which are hidden. Past that
+the end of each row is cut.
 `--plain` and `-o` always have the whole row. `--json` is the same with
 `--brief` or without. In `-i`, the Details row (`shown` or `hidden`) sets it.
 

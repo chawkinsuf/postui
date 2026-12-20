@@ -447,6 +447,6 @@ One sequence, tests first at each step:
 - [x] Docs: `docs/guide.md`, `skills/postui/reference.md`, `CHANGELOG.md`
       (Added).
 - [x] Suite, clippy, fmt; the tmux check.
-- [ ] Review round 3's adjustment: the lead's floor, whole columns left
+- [x] Review round 3's adjustment: the lead's floor, whole columns left
       out with the note, `fit` leaving names alone with `--brief`; the
       guide's paragraph.

@@ -910,7 +910,7 @@ mod tests {
             self.labels = plan.labels.to_vec();
             self.differing = plan.differing.clone();
             self.one_side_vars = plan.one_side_vars.clone();
-            let columns = paint::columns(plan, paint::lead(&plan.lines));
+            let columns = paint::columns(plan, paint::Layout::whole(paint::lead(&plan.lines)));
             let head = std::iter::once(paint::header(plan)).chain(columns);
             self.head = head.map(|line| super::super::paint::paint(&line, false)).collect();
             self.events.push("begin".into());

@@ -14,7 +14,7 @@ use super::super::live::{FileNote, after_totals, put, wipe};
 use super::super::outline::Line;
 use super::super::paint::{Badge, Seg, Tone, fit, paint, printable, totals};
 use super::board::CompareBoard;
-use super::paint::{bar, head_lines, header, heads, lead, lead_room, row, side_totals, under};
+use super::paint::{Layout, bar, floor, head_lines, header, heads, lead, row, side_totals, under};
 use super::{ComparePlan, CompareReport, CompareResult, CompareWatch, Reported, at};
 use crate::ui::cells;
 use crossterm::cursor::{Hide, Show};
@@ -36,14 +36,16 @@ pub(in crate::cli) struct CompareLive<W: Write> {
     /// The rows' lead ([`lead`]): where every row's cells start, and the
     /// column header's values over them.
     lead: usize,
+    /// The narrowest the lead gets with `--brief` ([`floor`]).
+    floor: usize,
     /// What the column header lists ([`heads`]): the head of the band, and
     /// printed under the rows at the finish, drawn for the rows' lead
     /// ([`columns`](Self::columns)).
     heads: Vec<(String, [String; 2])>,
     total: usize,
     /// `--brief` (task #353): a line printed for good has nothing under it
-    /// and is fitted to the terminal's width, and the name column narrows
-    /// with the terminal.
+    /// and is fitted to the terminal's width, and the rows are laid out to
+    /// fit it ([`Layout::fit`]).
     brief: bool,
     /// When the run began, for the bars' times.
     began: Instant,
@@ -74,6 +76,7 @@ impl<W: Write> CompareLive<W> {
             board: CompareBoard::new(Vec::new()),
             labels: [String::new(), String::new()],
             lead: 0,
+            floor: 0,
             heads: Vec::new(),
             total: 0,
             brief: false,
@@ -119,8 +122,8 @@ impl<W: Write> CompareLive<W> {
         self.write(&buf);
     }
 
-    /// Line `at` of the list as segments, for the rows' [`lead`](Self::lead).
-    fn row(&self, at: usize, now: Instant) -> Vec<Seg> {
+    /// Line `at` of the list as segments, laid out as `layout`.
+    fn row(&self, at: usize, layout: Layout, now: Instant) -> Vec<Seg> {
         let line = &self.board.lines()[at];
         let (cells, done, skipped) = match line {
             Line::Request { index, .. } => (
@@ -130,21 +133,20 @@ impl<W: Write> CompareLive<W> {
             ),
             Line::Space { .. } | Line::Folder { .. } => (None, None, false),
         };
-        row(line, cells, done, skipped, self.lead(), now, self.frame)
+        row(line, cells, done, skipped, layout, now, self.frame)
     }
 
-    /// The rows' lead, and the column header's: with `--brief` no wider
-    /// than the terminal leaves ([`lead_room`]), so on one too narrow every
-    /// name is shortened alike and the cells still line up, under the
-    /// header (task #353, T11).
-    fn lead(&self) -> usize {
-        if self.brief { self.lead.min(lead_room(usize::from((self.size)().0))) } else { self.lead }
+    /// How the rows and the column header are laid out on a terminal `cols`
+    /// wide: with `--brief` to fit it ([`Layout::fit`]), so on one too
+    /// narrow the rows still line up, under the header (task #353, T11);
+    /// without, whole.
+    fn layout(&self, cols: usize) -> Layout {
+        if self.brief { Layout::fit(cols, self.lead, self.floor) } else { Layout::whole(self.lead) }
     }
 
-    /// The column header's lines for the rows' lead, not yet cut to a
-    /// width.
-    fn columns(&self) -> Vec<Vec<Seg>> {
-        head_lines(&self.heads, self.lead())
+    /// The column header's lines for `layout`, not yet cut to a width.
+    fn columns(&self, layout: Layout) -> Vec<Vec<Seg>> {
+        head_lines(&self.heads, layout, &self.labels)
     }
 
     /// Wipes the band, prints the lines that just became final, each with
@@ -152,16 +154,19 @@ impl<W: Write> CompareLive<W> {
     /// and `end` in its place when the run is over. With `--brief` nothing
     /// goes under a line, and each is fitted to the terminal's width as a
     /// band line is, so the list stays a table, a line a request (task
-    /// #353, T3a): a line that wrapped would break it. [`row`](Self::row)
-    /// has narrowed the names by then, so the fit takes only a description
-    /// or the row's end. What is cut stays cut once printed.
+    /// #353, T3a): a line that wrapped would break it. The layout has set
+    /// the names and the columns by then, so the fit takes only a
+    /// description, a broken file's message or the row's end. What is cut
+    /// stays cut once printed.
     fn redraw(&mut self, end: Option<&[Vec<Seg>]>) {
         let mut buf = Vec::new();
         wipe(&mut buf, self.drawn);
         let now = Instant::now();
-        let cols = self.brief.then(|| usize::from((self.size)().0));
+        let (cols, rows) = (self.size)();
+        let (cols, rows) = (usize::from(cols), usize::from(rows));
+        let layout = self.layout(cols);
         for at in self.board.take_final() {
-            let mut lines = vec![self.row(at, now)];
+            let mut lines = vec![self.row(at, layout, now)];
             if !self.brief
                 && let Line::Request { index, depth, .. } = &self.board.lines()[at]
                 && let Some(done) = self.board.done(*index)
@@ -169,7 +174,7 @@ impl<W: Write> CompareLive<W> {
                 lines.extend(under(done, &self.labels, *depth).into_iter().map(|line| vec![line]));
             }
             for mut segs in lines {
-                if let Some(cols) = cols {
+                if self.brief {
                     fit(&mut segs, cols);
                 }
                 put(&mut buf, &paint(&segs, self.color));
@@ -181,8 +186,7 @@ impl<W: Write> CompareLive<W> {
             Some(end) => {
                 // The column header stays where the band had it, under the
                 // rows (#354), cut to the width as the band's is.
-                let cols = usize::from((self.size)().0);
-                for mut line in self.columns() {
+                for mut line in self.columns(layout) {
                     fit(&mut line, cols);
                     put(&mut buf, &paint(&line, self.color));
                 }
@@ -192,7 +196,7 @@ impl<W: Write> CompareLive<W> {
                 }
                 0
             }
-            None => self.band(&mut buf, now),
+            None => self.band(&mut buf, layout, cols, rows, now),
         };
         self.write(&buf);
     }
@@ -203,10 +207,16 @@ impl<W: Write> CompareLive<W> {
     /// terminal too short for it all the column header at its head gives
     /// way first, from its last line, then the blank line, then `… N
     /// more`, then band lines from the bottom; the bars stay, and one band
-    /// line is always drawn (§11).
-    fn band(&self, buf: &mut Vec<u8>, now: Instant) -> usize {
-        let (cols, rows) = (self.size)();
-        let (cols, rows) = (usize::from(cols), usize::from(rows));
+    /// line is always drawn (§11). The terminal is `cols` by `rows`, and the
+    /// rows are laid out as `layout`.
+    fn band(
+        &self,
+        buf: &mut Vec<u8>,
+        layout: Layout,
+        cols: usize,
+        rows: usize,
+        now: Instant,
+    ) -> usize {
         let fitted = |mut segs: Vec<Seg>| {
             fit(&mut segs, cols);
             paint(&segs, self.color)
@@ -214,7 +224,7 @@ impl<W: Write> CompareLive<W> {
         let room = rows.saturating_sub(1).max(1);
         // The column header heads the band (#354), on the lines the
         // terminal has past a row, `… N more`, the blank line and the bars.
-        let columns = self.columns();
+        let columns = self.columns(layout);
         let head = columns.len().min(room.saturating_sub(5));
         let under_head = room - head;
         let mut blank = true;
@@ -232,7 +242,7 @@ impl<W: Write> CompareLive<W> {
             more = 0;
         }
         let mut lines: Vec<String> = columns.into_iter().take(head).map(fitted).collect();
-        lines.extend(range.map(|at| fitted(self.row(at, now))));
+        lines.extend(range.map(|at| fitted(self.row(at, layout, now))));
         if more > 0 {
             lines.push(fitted(vec![Seg::new(format!("… {more} more"), Some(Tone::Dim), 0)]));
         }
@@ -270,6 +280,7 @@ impl<W: Write> CompareWatch for CompareLive<W> {
     fn begin(&mut self, plan: &ComparePlan) {
         self.board = CompareBoard::new(plan.lines.clone());
         self.lead = lead(&plan.lines);
+        self.floor = floor(&plan.lines);
         self.heads = heads(plan);
         self.labels = plan.labels.clone();
         self.total = plan.total;
@@ -917,8 +928,6 @@ mod tests {
     /// Lands and finishes each of `results` in order, then ends the view;
     /// gives every line it printed for good.
     fn run_of(brief: bool, cols: u16, results: Vec<CompareResult>) -> (Vec<String>, String) {
-        let mut out = Vec::new();
-        let mut live = live(&mut out, false, cols, 24);
         let mut plan = ComparePlan { brief, ..plan(results.len(), 1) };
         // A file that can't be read has no method on its line either.
         for (line, result) in plan.lines.iter_mut().skip(1).zip(&results) {
@@ -926,7 +935,18 @@ mod tests {
                 *method = result.method;
             }
         }
-        live.begin(&plan);
+        run_plan(&plan, cols, results)
+    }
+
+    /// [`run_of`] for `plan`, whose requests are `results` in order.
+    fn run_plan(
+        plan: &ComparePlan,
+        cols: u16,
+        results: Vec<CompareResult>,
+    ) -> (Vec<String>, String) {
+        let mut out = Vec::new();
+        let mut live = live(&mut out, false, cols, 24);
+        live.begin(plan);
         for (index, result) in results.iter().enumerate() {
             for side in [Side::A, Side::B] {
                 live.started(side, index);
@@ -1002,16 +1022,17 @@ mod tests {
                 let line = paint(segs, false);
                 line.find('│').map(|at| cells(&line[..at]))
             };
-            let head = live.columns();
+            let layout = live.layout(usize::from(cols));
+            let head = live.columns(layout);
             assert!(!head.is_empty(), "{cols}");
-            assert_eq!(bar(&head[0]), bar(&live.row(1, Instant::now())), "{cols}");
+            assert_eq!(bar(&head[0]), bar(&live.row(1, layout, Instant::now())), "{cols}");
         }
     }
 
     /// Task #353 (T3a, T11): with `--brief` a row printed for good never
     /// wraps, and the rows' columns line up. On a terminal too narrow, a
     /// row gives up its description, then every row's name is shortened
-    /// alike, then the rows are cut at the edge. Without `--brief` a row is
+    /// alike, then side B's cells are left out. Without `--brief` a row is
     /// printed whole, and wraps.
     #[test]
     fn brief_rows_are_a_table_on_a_narrow_terminal() {
@@ -1060,25 +1081,176 @@ mod tests {
             let bars: Vec<usize> = finals.iter().filter_map(|line| line.find('│')).collect();
             assert!(bars.windows(2).all(|pair| pair[0] == pair[1]), "{cols}: {finals:#?}");
         }
-        // Narrower than the other columns: no name, and the rows' ends cut.
-        let (finals, _) = run_of(true, 50, troubled());
+        // Narrower than the floor and both sides' cells: side B's are left
+        // out, and the names have their room back.
+        let (finals, text) = run_of(true, 50, troubled());
         assert_eq!(
             finals[1..],
             [
-                "  ✗ GET      ✓ 200  120 ms  │ ✓ 200  120 ms   diff",
-                "  ✗ GET      ✗ 404  120 ms  │ ✗ 404  120 ms   matc",
-                "  ✗ GET      ✓ 200  120 ms  │ ! not sent    ",
-                "  !          main/req-03.toml: TOML parse error",
+                "  ✗ GET    req-00  ✓ 200  120 ms   differs  5 fie…",
+                "  ✗ GET    req-01  ✗ 404  120 ms   match",
+                "  ✗ GET    req-02  ✓ 200  120 ms ",
+                "  !        req-03  main/req-03.toml: TOML parse e…",
             ]
         );
+        let end = last_band(text.as_bytes());
+        let head = format!("{}env  v1\r\nhidden for width: v2\r\n\r\n", " ".repeat(14));
+        assert!(end.starts_with(&head), "{end:?}");
         let (finals, _) = run_of(true, 40, troubled());
-        assert_eq!(finals[4], "  !          main/req-03.toml: TOML par…");
+        assert_eq!(
+            finals[1..],
+            [
+                "  ✗ GET    req…  ✓ 200  120 ms   differs",
+                "  ✗ GET    req…  ✗ 404  120 ms   match",
+                "  ✗ GET    req…  ✓ 200  120 ms ",
+                "  !        req…  main/req-03.toml: TOML…",
+            ]
+        );
         // Without it a final row is printed whole, however narrow.
         let (finals, _) = run_of(false, 30, troubled());
         assert_eq!(
             finals[1],
             "  ✗ GET    req-00  ✓ 200  120 ms  │ ✓ 200  120 ms   differs  5 fields"
         );
+    }
+
+    /// Requests at three depths, an `OPTIONS` one among them, two differing
+    /// and two matching: a [`plan`] with `--brief`, and their results.
+    fn deep_run() -> (ComparePlan, Vec<CompareResult>) {
+        let request = |depth: usize, index: usize, method: Method| Line::Request {
+            depth,
+            index,
+            method: Some(method),
+            name: name(index),
+        };
+        let lines = vec![
+            Line::Space { name: "main".into() },
+            request(1, 0, Method::Get),
+            Line::Folder { depth: 1, name: "accounts".into() },
+            request(2, 1, Method::Options),
+            request(2, 2, Method::Get),
+            Line::Folder { depth: 2, name: "admin".into() },
+            request(3, 3, Method::Get),
+        ];
+        let plan = ComparePlan { lines, brief: true, ..plan(4, 1) };
+        (plan, vec![differing(0), matched(1), matched(2), differing(3)])
+    }
+
+    /// The display column `pat` starts in, in `line`.
+    fn column_of(line: &str, pat: &str) -> Option<usize> {
+        line.find(pat).map(|at| cells(&line[..at]))
+    }
+
+    /// Task #353 (T11), review round 3: with `--brief`, rows at three
+    /// depths and an `OPTIONS` row line up at every width from 20 to 70:
+    /// each is one line no wider than the terminal; side A's cells, the
+    /// `│` and side B's cells, and `match`/`differs`, are each in one
+    /// column on every row that has them; the column header the finish
+    /// prints stands over them; and the note is there exactly when a side's
+    /// cells are left out.
+    #[test]
+    fn brief_rows_line_up_at_every_width() {
+        let (plan, results) = deep_run();
+        for cols in 20..=70u16 {
+            let (finals, text) = run_plan(&plan, cols, results.clone());
+            let width = usize::from(cols);
+            assert_eq!(finals.len(), 7, "{cols}: {finals:#?}");
+            for line in &finals {
+                assert!(cells(line) <= width, "{cols}: {line:?}");
+            }
+            let rows: Vec<&String> =
+                finals.iter().filter(|l| l.contains(" GET ") || l.contains(" OPTIONS ")).collect();
+            assert_eq!(rows.len(), 4, "{cols}: {finals:#?}");
+            // Each column's place, on every row that shows it.
+            let mut places: Vec<(&str, usize)> = Vec::new();
+            for row in &rows {
+                for pat in ["✓ 200", "│", "match", "differs"] {
+                    if let Some(at) = column_of(row, pat) {
+                        places.push((pat, at));
+                    }
+                }
+            }
+            let place = |pat: &str| -> Option<usize> {
+                let mut at = places.iter().filter(|(p, _)| *p == pat).map(|(_, at)| *at);
+                let first = at.next();
+                assert!(at.all(|other| Some(other) == first), "{cols} {pat}: {finals:#?}");
+                first
+            };
+            let [a, divider, matched, differs] = ["✓ 200", "│", "match", "differs"].map(place);
+            if let (Some(matched), Some(differs)) = (matched, differs) {
+                assert_eq!(matched, differs, "{cols}: {finals:#?}");
+            }
+            // The column header the finish prints.
+            let end = last_band(text.as_bytes());
+            let head: Vec<&str> = end.split("\r\n").take_while(|line| !line.is_empty()).collect();
+            let note = head.iter().any(|line| line.starts_with("hidden for width: "));
+            assert_eq!(note, divider.is_none(), "{cols}: {head:#?} {finals:#?}");
+            if let Some(divider) = divider {
+                assert_eq!(column_of(head[0], "│"), Some(divider), "{cols}: {head:#?}");
+                assert_eq!(head.len(), 1, "{cols}: {head:#?}");
+            }
+            if let Some(a) = a {
+                assert_eq!(column_of(head[0], "v1"), Some(a), "{cols}: {head:#?} {finals:#?}");
+            }
+        }
+        // At the floor: neither the deepest row nor the `OPTIONS` row has a
+        // name left, and both sides' cells still line up.
+        let (finals, _) = run_plan(&plan, 57, results.clone());
+        assert_eq!(
+            finals,
+            [
+                "main",
+                "  ✗ GET    req…  ✓ 200  120 ms  │ ✓ 200  120 ms   differs",
+                "  accounts/",
+                "    ✓ OPTIONS    ✓ 200  120 ms  │ ✓ 200  120 ms   match",
+                "    ✓ GET    r…  ✓ 200  120 ms  │ ✓ 200  120 ms   match",
+                "    admin/",
+                "      ✗ GET      ✓ 200  120 ms  │ ✓ 200  120 ms   differs",
+            ]
+        );
+        // A column narrower: side B's cells go, and the names come back.
+        let (finals, text) = run_plan(&plan, 56, results.clone());
+        assert_eq!(
+            finals[1..],
+            [
+                "  ✗ GET    req-00      ✓ 200  120 ms   differs  status,…",
+                "  accounts/",
+                "    ✓ OPTIONS req-01   ✓ 200  120 ms   match",
+                "    ✓ GET    req-02    ✓ 200  120 ms   match",
+                "    admin/",
+                "      ✗ GET    req-03  ✓ 200  120 ms   differs  status,…",
+            ]
+        );
+        let end = last_band(text.as_bytes());
+        let head = format!("{}env  v1\r\nhidden for width: v2\r\n\r\n", " ".repeat(18));
+        assert!(end.starts_with(&head), "{end:?}");
+        // Neither side's cells: no column header line but the note.
+        let (finals, text) = run_plan(&plan, 30, results.clone());
+        assert_eq!(finals[1], "  ✗ GET    req-00      differs");
+        let end = last_band(text.as_bytes());
+        assert!(end.starts_with("hidden for width: v1, v2\r\n\r\n"), "{end:?}");
+        // Too narrow even for that: every row cut at its edge, at the floor.
+        let (finals, _) = run_plan(&plan, 20, results);
+        assert_eq!(finals[1], "  ✗ GET    req…  dif");
+        assert_eq!(finals[6], "      ✗ GET      dif");
+    }
+
+    /// Task #353 (T11): the band's column header, and its note, follow the
+    /// rows' layout while the run goes, not only at the finish.
+    #[test]
+    fn the_band_says_what_is_hidden() {
+        let (plan, _) = deep_run();
+        for (cols, note) in
+            [(70, None), (56, Some("hidden for width: v2")), (30, Some("hidden for width: v1, v2"))]
+        {
+            let mut out = Vec::new();
+            let mut live = live(&mut out, false, cols, 24);
+            live.begin(&plan);
+            live.tick();
+            let band = band_lines(&live);
+            let shown = band.iter().find(|line| line.starts_with("hidden for width"));
+            assert_eq!(shown.map(String::as_str), note, "{cols}: {band:#?}");
+        }
     }
 
     /// Without color the view writes no SGR code, only the cursor's; with
