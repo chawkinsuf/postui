@@ -686,6 +686,34 @@ fn check_reports_an_invalid_folder_name() {
     assert!(errors.iter().any(|(f, m)| *f == dir && m.contains("folder name")), "{errors:?}");
 }
 
+/// Compare spec §8.3: a `[compare]` skip entry that doesn't compile is a
+/// `check` error naming the file it is written in, `project.toml` or a
+/// request file; an entry that compiles is not named.
+#[test]
+fn check_reports_a_compare_skip_that_does_not_compile() {
+    let home = Home::new();
+    let root = write_project(&home, "api");
+    let meta = std::fs::read_to_string(root.join("project.toml")).unwrap();
+    std::fs::write(root.join("project.toml"), format!("{meta}\n[compare]\nskip = ['.x[']\n"))
+        .unwrap();
+    std::fs::write(
+        root.join("requests/main/list.toml"),
+        "name = \"List\"\nmethod = \"POST\"\nurl = \"{{base}}/list\"\n\n\
+         [compare]\nskip = ['.ok', 'nosuchfn']\n",
+    )
+    .unwrap();
+
+    let out = home.run(&["check", "-p", s(&root)]);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(1), "{text}");
+    assert!(text.contains("\n  project.toml: [compare] skip \".x[\" doesn't compile: "), "{text}");
+    assert!(
+        text.contains("requests/main/list.toml: [compare] skip \"nosuchfn\" doesn't compile: "),
+        "{text}"
+    );
+    assert!(!text.contains("\".ok\""), "{text}");
+}
+
 /// Review Focus 1: each broken file is an error naming that file, and the
 /// rest of the project is still checked.
 #[test]
