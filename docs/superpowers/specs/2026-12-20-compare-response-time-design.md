@@ -1,6 +1,8 @@
 # Compare run: response times compared — Design
 
-Task #355. Written 2026-12-20, before any code, for approval. Labels on
+Task #355. Written 2026-12-20, before any code. Approved 2026-12-20: the
+one question (the default) drew a bare `A` (comment 1578), so R6 is
+`factor`, mine (approved); the §8 calls drew no veto and stay mine. Labels on
 decisions: **you** is the user's own words, **mine (approved)** an option
 I offered that the user picked, **mine** a call of mine, listed in §8 for
 veto. Amends the suite compare design (`2026-12-20-suite-compare-design.md`,
@@ -140,7 +142,7 @@ The JSON, whatever the option: each result gains `"faster": "a" | "b" |
 | R3 | Every compared row says slower or faster by a factor; `equal` only when the two times are exactly equal. No "about the same" band | you, 2026-12-20: "why not just always show x times slower / fast. if its exactly equal, it could say so." Cost in §1: a row's factor flips between runs on jitter alone |
 | R4 | "Exactly equal" is equal in whole milliseconds, the unit the times are measured and shown in | mine |
 | R5 | The option is `--speed factor\|diff\|both\|none`, for compare runs only; on an ordinary run it is a usage error naming `--against` and `--compare`, as `--select-a` and `--brief` are | mine |
-| R6 | The default when `--speed` is not given | **open: question 1** |
+| R6 | The default when `--speed` is not given is `factor` | mine (approved), 2026-12-20, comment 1578, question 1: A. Not picked: `both` (rows 23 columns wider), `diff` (no sense of proportion), `none` (asked for every time) |
 | R7 | Display only: the times take no part in `match` / `differs`, in whether a request passes, or in the exit status | mine (research call 1, unopposed) |
 | R8 | A row is compared only when both sides passed their checks, the requests the per-side totals already count (C9); every other row's column is blank, its width kept | mine (research call 2, unopposed) |
 | R9 | Side B is the side described, side A the one compared against: `slower` means side B took longer; the difference is B's time less A's | mine |
@@ -212,7 +214,8 @@ each without changing it.
   labels over each side's status and time; the time columns get no label.
 - **#350** (`suite -i` remembers its last settings in
   `.postui/suite.toml`). The `Speed` row is not remembered, as #353's
-  `Details` row is not (#353's mine §8.13). If the user wants how a run
+  `Details` row is not (#353's mine §8.13), and #350's L4 lists what is
+  remembered row by row rather than saying every row is. If the user wants how a run
   prints remembered, both rows go together, as a task of its own.
 - **#351** (one selected side for the whole `-i` form, moved by Tab).
   `Speed` is a one-value row like At once; Tab has nothing to move there.
@@ -223,9 +226,9 @@ each without changing it.
 
 Whichever of these merges after another needs `main` merged in first;
 `compare/paint.rs`, `compare/mod.rs`, `picker.rs`, `cli/mod.rs` and the
-compare spec are touched by all of them. Both #353 and #354 add a rules
-row numbered C25 to the compare spec; this task's row takes the next free
-number at merge.
+compare spec are touched by all of them. #354 merged first with C25;
+this task's row is C26 (#353 also numbers its row C25, so whichever of
+the two merges second renumbers).
 
 ## 6. Design
 
@@ -314,7 +317,8 @@ number at merge.
 
 One sequence, tests first at each step:
 
-- [ ] Record the answer to question 1 in R6; amend the compare spec (C6,
+- [x] Record the answer to question 1 in R6.
+- [ ] Amend the compare spec (C6, C26,
       §1's non-goal, §8's opening line, §11, §12, §13) with a dated note.
 - [ ] The verdict and its text forms, pure, with their tests.
 - [ ] The flag: parse, the usage error, `CompareOpts`, `SUITE_USAGE`.
