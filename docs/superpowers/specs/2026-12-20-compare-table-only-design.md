@@ -161,7 +161,7 @@ stay mine (§8).
 | T9 | Compare runs only. On an ordinary run `--brief` is a usage error naming `--against` and `--compare`, as `--select-a` is | mine |
 | T10 | `suite -i` gets a `Details` row, `shown` or `hidden`, listed last and only while Compare is on | mine (approved), 2026-12-20, 4: A. Not picked: no row, the flag only |
 | T10a | Like the form's other rows, the Details row starts at a typed `--brief`, else at the last `-i` run's value, else `shown`, and Enter keeps it in `.postui/suite.toml` (`brief = true`, written only when `hidden`) | mine (amended, review round 2), applying #350's L1 (you: "it should prefill the last settings that were used") and L3 |
-| T11 | The description is the last thing on its row, so no column moves. Without `--brief` nothing else changes: a row still being redrawn that is too wide loses the description first, ending in `…`, then its name, then is cut at the edge, and a row printed for good wraps. With `--brief` every row is one line and the columns line up: the name column narrows for all the rows of a level alike, a longer name ending in `…`, until a row fits through `differs`; the description gets the room left after `differs`, ending in `…`, or is left out; a terminal narrower than the other columns has no name column and cuts each row at its edge | T3a applied to a row too wide: mine. The rest: mine |
+| T11 | The description is the last thing on its row, so no column moves. Without `--brief` nothing else changes: a row still being redrawn that is too wide loses the description first, ending in `…`, then its name, then is cut at the edge, and a row printed for good wraps. With `--brief` every row is one line and the columns line up: the name column narrows for all the rows alike (of a level, before #354's single lead), a longer name ending in `…`, until a row fits through `differs`; the description gets the room left after `differs`, ending in `…`, or is left out; a terminal narrower than the other columns has no name column and cuts each row at its edge | T3a applied to a row too wide: mine. The rest: mine |
 | T12 | The finish (totals, per-side times, `written to`, warnings) is unchanged | mine |
 
 ### The description (T4, T6, T7)
@@ -229,6 +229,18 @@ and the JSON always hold the whole row.
 Without `--brief` the lines under a row are printed, the output is not a
 table, and a wide row wraps as before; T5's cost stands there.
 
+*Amended 2026-12-20, review round 2, merging #354 (the column header).*
+#354 gives every row one lead (indent, method and name together), so the
+cells start in one column at every depth, under a column header. With
+`--brief` it is that lead that narrows to what the terminal leaves
+(`paint::lead_room`: 45 columns through `differs`), for every row alike
+rather than per level, and the column header is drawn for the same lead,
+so its `│` stays over the rows' (mine). Where the lead is narrower than a
+row's indent and method, that row has no name and is cut at the edge,
+and its cells no longer line up with the header's; that is the terminal
+narrower than the other columns, above. The plain text's label line
+(#354) stays over its rows with `--brief`: it is the table's heading.
+
 The plain text is never fitted. A pipe and a file have no width, and
 `--plain` at a terminal prints the bytes a pipe would get, so a long
 slug or description there wraps if the terminal is narrow.
@@ -249,12 +261,13 @@ slug or description there wraps if the terminal is narrow.
   serializer is untouched.
 - **`compare/paint.rs`, `compare/live.rs`:** `row` puts the description
   after `differs` as a segment that shrinks before the name; with the
-  flag the live view doesn't print `under`, gives `row` a name column
-  no wider than the terminal leaves (`paint::name_room`, the row's other
-  columns counted in one place), and fits each line it prints for good
-  to the width. The description stays the last thing on the row: #355's
-  proposed time column goes before `match`/`differs`, and `name_room`
-  is where its width would be added.
+  flag the live view doesn't print `under`, gives `row` and the column
+  header a lead no wider than the terminal leaves (`paint::lead_room`,
+  the row's other columns counted in one place; `paint::name_room` per
+  level before #354 merged), and fits each line it prints for good to
+  the width. The description stays the last thing on the row: #355's
+  proposed time column goes before `match`/`differs`, and `lead_room` is
+  where its width would be added.
 - **`cli/mod.rs`:** the flag, for `suite` only; the usage error of T9
   beside the one-side flags'; `SUITE_USAGE`.
 - **`picker.rs`:** a one-value `Details` row after At once while Compare

@@ -1612,6 +1612,15 @@ fn suite_compare_plain_text() {
         [["200", "#", "ms", "200", "#", "ms", "match", "GET", "main/same"]],
         "{text}"
     );
+    // #354: the rows are headed by each side's label, over its status.
+    let labels = text.lines().nth(1).unwrap();
+    assert_eq!(labels.split_whitespace().collect::<Vec<_>>(), ["v1", "v2"], "{text}");
+    for slug in ["main/same", "main/diff"] {
+        let row = row_of(&text, slug);
+        for label in ["v1", "v2"] {
+            assert!(row[labels.find(label).unwrap()..].starts_with("200  "), "{label}: {text}");
+        }
+    }
     let diff = row_of(&text, "main/diff");
     let diff_row =
         ["200", "#", "ms", "200", "#", "ms", "differs", "GET", "main/diff", "1", "header,", "body"];
@@ -1677,6 +1686,14 @@ fn suite_compare_plain_text() {
     assert!(!text.contains("differs"), "{text}");
     assert!(row_of(&text, "main/diff").contains(" match "), "{text}");
     assert!(text.contains("\n2 requests, 2 passed, 0 failed, "), "{text}");
+
+    // One environment on both sides: the labels are A and B.
+    let out = home.run(&["suite", "-p", s(&root), "--env", "v1", "--compare", "shape", "--plain"]);
+    assert_ok(&out, "suite --compare shape, one environment");
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(text.starts_with("suite  environment v1  space (all)  compare shape\n"), "{text}");
+    let labels = text.lines().nth(1).unwrap();
+    assert_eq!(labels.split_whitespace().collect::<Vec<_>>(), ["A", "B"], "{text}");
 }
 
 /// Suite compare spec §12: the JSON names the strictness and the sides,

@@ -417,6 +417,123 @@ main
   with both options (`region east ↔ west`), every variable given by a
   one-side flag by name only, and, as today, a pick both sides share
   that differs from the saved one (mine).
+- *2026-12-20, #354* (you: "Can we add a header to the columns when the
+  suite compare is running so it's more clear which side is which
+  settings."; the form below: mine, reshaped after review round 3 by the
+  user's answer, quoted where it applies and whole at the end of this
+  block). **A column header** heads the rows still going: one line for
+  each thing that differs between the sides, its name on the left, side
+  A's value over side A's cells, `│`, side B's value over side B's.
+
+  ```
+  postui suite  env v1 ↔ v2  space all  region east ↔ west  var model  compare exact · 40 requests · 3 at a time each side
+
+  main
+    accounts/
+      ✓ GET    Get user  ✓ 200  120 ms  │ ✓ 200  131 ms   match
+                    env  v1             │ v2
+                 region  east           │ west
+              var model  set            │ –
+    ⠹ GET    Health      ✓ 200   80 ms  │ ⠹       2.1 s
+    · GET    Search      ·              │ ·
+    … 37 more
+
+   v1  █░░░░░░░░░░░░░░░░░░░   2 of 40 ·  0.4 s
+   v2  █░░░░░░░░░░░░░░░░░░░   1 of 40 ·  0.4 s
+  ```
+
+  - **Its lines,** in this order. The side labels (§5), in bold: an `env`
+    line when the labels are the environments' names; a `side` line with
+    `A` and `B` when they are not, followed by an `env` line if the two
+    environments still differ. Then a line for each selector whose pick
+    differs, named by the selector, with each side's option (`(none)`
+    where a side has no pick). Then a line for each variable a one-side
+    flag gave, named `var <name>`: `set` under a side that was given it,
+    `–` under one that wasn't. The value is not printed, as before.
+  - **At most five lines** (you: "Let's just set a limit for how many
+    rows we show as a table header. Maybe 3 or 5?"; five, and what shows
+    past it: mine). When more than five things would be listed, the
+    first four are, and a fifth line says `… N more` for the rest. The
+    header line has them all.
+  - **The header line is as it was** before #354, the bullet above (you:
+    "leave the full header at the top even if it might repeat something
+    in the table headers"): `env <A> ↔ <B>`, every pick that differs with
+    both options and every one-side variable by name are on it in full,
+    so what the column header clips or leaves out past its five lines is
+    still on screen. Each is then said twice.
+  - *Review round 1 (mine):* whether the sides use one environment is
+    the environments' own (their slugs), not their display names. Two
+    environments given one display name in `project.toml` are two sides:
+    the header line reads `env Prod ↔ Prod`, and the column header's
+    `env` line shows the name under each side. Their labels are both
+    that name, as before (§5).
+  - **Both sides' cells start in one column on every row,** whatever
+    folder the request is in and whatever its method: a row's name is
+    padded out to where the widest row's ends, a row's indent, method and
+    name counted together. Before, each level of nesting pushed a row's
+    cells two columns right, and no header could stand over them. Only
+    the compare view changes; an ordinary run's rows are as they were
+    (C24). *Review round 1 (mine):* the method counts too. `OPTIONS` is a
+    column wider than the six a method is padded to, so its name starts a
+    column later, as in an ordinary run, and its cells no longer do.
+  - **Where it is** (you: "then we don't have to worry about them
+    scrolling off"; the reading and the form: mine). The column header is
+    the head of the band in every run: redrawn with it, right above the
+    rows still going, whatever the list's height and whatever has been
+    printed under earlier rows. A row printed for good goes above it, its
+    cells in the same columns. It is never printed above the list, so it
+    is never on screen twice and nothing has to decide whether a printed
+    copy has scrolled away. **At the finish it stays where it was:**
+    printed once, for good, under the last rows and over the blank line
+    and the totals, cut to the terminal's width.
+
+    ```
+      ✓ GET    Request 14  ✓ 200   52 ms  │ ✓ 200  502 ms   match
+      ✓ GET    Request 15  ✓ 200   51 ms  │ ✓ 200  502 ms   match
+                      env  v1             │ v2
+
+      FAIL   16 requests · 10 passed · 6 failed · 8.0 s
+            v1 0.83 s · v2 8.03 s  (16 requests that passed their checks on both sides)
+    ```
+
+    The cost of this form: the finished table has its column header
+    under it, not over it. Over it would take the copy above the list
+    back, and with it the rule for when the band has one. Dropping it at
+    the finish instead would leave a quick run's header on screen for a
+    fraction of a second and the finished table with none.
+  - **A short terminal** (you: "If someone has a 5 row terminal, let them
+    scroll off."). The column header takes the lines the terminal has
+    past the ones the band keeps: a row, `… N more`, the blank line and
+    the two bars. A terminal of six rows or fewer shows none of it, and a
+    slightly taller one its first lines. Nothing else is done for it.
+  - **A run with no request** has no cells to head and no column header.
+  - **Widths,** in display columns (you: "For the length of names, just
+    use an ellipsis if it's too long."). Side A's value is clipped to its
+    cell's 14 columns and the name to the room left of the cells, each
+    ending in `…`. Side B's value comes last, so it can run on; it is
+    clipped to the terminal's width. A column header line never wraps. On
+    a terminal narrower than the rows, a band row's name is clipped as
+    before, so there the rows no longer stand under the header.
+  - *What review rounds 1 to 3 found, and what was taken out* (#354,
+    2026-12-20). The first form printed the column header once above the
+    list, drew a second copy at the head of the band only when the list
+    was taller than the terminal, and moved `env <A> ↔ <B>`, the
+    differing picks and the one-side variables off the header line so
+    nothing was said twice. Round 1: an `OPTIONS` row's cells stood a
+    column right of the header (fixed: the lead counts the method).
+    Round 3: the printed header scrolled away mid-run when rows had
+    lines under them, because the rule counted the list only; names and
+    side A's value were clipped with their full text no longer anywhere
+    on screen; a run with no request got `si…  A │ B`; a header of 17 or
+    more lines crowded out the rows (dismissed). The user's answer, in
+    full: "Let's just set a limit for how many rows we show as a table
+    header. Maybe 3 or 5? then we don't have to worry about them
+    scrolling off. If someone has a 5 row terminal, let them scroll off.
+    For the length of names, just use an ellipsis if it's too long. And
+    leave the full header at the top even if it might repeat something
+    in the table headers." Taken out: the copy printed above the list,
+    the rule for when the band has one, the all-or-nothing check for a
+    short terminal, and the shortened header line.
 - **A row:** the request's icon, method and name as today, then side
   A's cell, `│`, side B's cell, then `match` (green) or `differs` (red)
   once both sides have a response. No URL (mine: there are two).
@@ -488,10 +605,25 @@ v1 14290 ms, v2 36150 ms over the 36 requests that passed their checks on both s
 
 No URL or size columns (they are in the JSON).
 
+*2026-12-20, #354 (mine):* the rows are headed by one line with each
+side's label (§5) over that side's status and time, so the text's columns
+are named as the live view's are:
+
+```
+suite  environment v1 / v2  space (all)  compare exact  jobs 3
+  v1           v2
+  200  120 ms  200  131 ms  match    GET     main/users/get
+```
+
+A run with no result prints no such line. The text does not list the
+picks that differ or the one-side variables; it never did, and the JSON's
+shape is unchanged.
+
 *2026-12-20, task #353* (`2026-12-20-compare-table-only-design.md`): a
 row that differs has a last column after the slug, its description
 (`1 header, 5 fields`), and `--brief` leaves out the lines under the
-rows. The JSON is as it was, with the flag or without.
+rows; the label line stays over them. The JSON is as it was, with the
+flag or without.
 
 **JSON** (mine):
 
@@ -564,11 +696,16 @@ postui suite  my-api
   they are the same or to test them individually if needed", you). The
   selector rows are those of either side's environment; a selector one
   side doesn't have shows `–` on that side.
-- **Both at once or one side** (mine): Tab on a two-value row moves
-  between *both*, *A* and *B*. On *both*, ←/→ steps the two values
-  together through the options both sides have. On *A* or *B* it steps
-  that side alone. A row starts on *both* when its two values are the
-  same, else on *A*. A row with no option in common has no *both*.
+- **Both at once or one side:** the form has one selected side: *both*,
+  *B* (the right column) or *A* (the left). Every two-value row follows
+  it as the cursor moves, and it stays until Tab is pressed again (you,
+  task #351, below). Tab on a two-value row moves it on: *both* → *B* →
+  *A* → *both* (the order: you, task #351). On *A* or *B*, ←/→ steps
+  that side's value on the cursor's row. On *both* it steps the two
+  values together through the options both sides have. The rest is mine
+  (listed in the task #351 paragraph below): where the side starts, what
+  *both* does on a row whose two values differ, a row one side lacks,
+  and how the side shows.
 - Changing a side's environment rebuilds that side's selector values, as
   changing the environment does today.
 - The run that follows is exactly the one the matching flags would give.
@@ -599,11 +736,69 @@ postui suite  my-api
   (approved), 2026-12-20: the user answered a bare `A` to each question.
   `--var`, `--var-a` and `--var-b` are not kept (mine). The rules are in
   `2026-12-20-suite-last-settings-design.md`.
+- *2026-12-20, task #351:* from *both*, Tab now goes to *B*, the right
+  column, where it went to *A*: "It defaults to editing both sides at
+  the same time and now the first tab takes you to the left column.
+  However, the first tab should take you to the right column as I am
+  basically setting the left side when I am setting both if I plan to
+  change one side." (you). So Tab goes *both* → *B* → *A* → *both*,
+  where it went *both* → *A* → *B*.
+
+  The same task replaced how the side is held. Until it, each two-value
+  row had a side of its own (mine), and a row started on *both* when its
+  two values were the same, else on a side. Three review rounds each
+  found another case of which side such a row should start on: after
+  the new Tab order, after one side's environment was changed alone, and
+  after an Environment step on *both* that moved one value. Each fix had
+  the form guess, from what was changed last, which side was being
+  worked on, so the per-row side and its start rules were taken out. The
+  rule now: "If I have the right side selected on one row and I move to
+  the next row, I expect the right side to still be selected. The same
+  goes for the left side and both sides." (you). The form holds one
+  side, Tab changes it, and no row has one of its own, so nothing starts
+  over when an environment changes.
+
+  Three costs of the one side were put to the user before the ruling
+  and stay: after one Tab to *B*, a row whose two values are the same
+  changes on side B only, and setting both needs Tab, Tab; on *both*,
+  ←/→ on a row whose two values differ sets both sides to one value,
+  writing over side B's, also on a form opened with `--against`; and a
+  row whose two sides have no option in common does not move on *both*.
+
+  The calls the ruling leaves open (mine):
+  1. The side is *both* when the form opens, also when the flags or the
+     last run's settings (task #350) give the two sides different
+     values (`--against`, `--select-b`), and
+     each time Compare is turned on from `off`. The ticket: "It defaults
+     to editing both sides at the same time". Stepping Compare between
+     `exact` and `shape` keeps the side.
+  2. On *both*, the two values step from side A's: side A goes to its
+     next option that side B has too, and side B to that option. So a
+     row whose two values differ takes side A's lead, as the ticket has
+     it ("I am basically setting the left side when I am setting both").
+  3. A selector one side lacks (`–`) has one value. It steps on *both*
+     and on its own side; on the other side ←/→ does nothing there.
+  4. The side shows on the cursor's row, before any key is pressed: the
+     selected side's values, or both on *both*, are toned, and only they
+     keep their `‹ ›`; the other side's have blanks in their place, so
+     nothing moves. A `–` on the selected side is toned and keeps its
+     `‹ ›` too, so the row shows where the side is even where ←/→ has
+     nothing to step. The arrows were added in review round 1 of the
+     rework, so the side shows under `NO_COLOR` too, where tones are
+     dropped.
+  5. Tab changes the side only on a two-value row, where it shows, and
+     always goes through all three, whatever the row holds. Compare,
+     Space and At once ignore the side, and moving through them keeps
+     it.
+  6. No Shift+Tab is added to step back, and the side is not kept from
+     one run to the next: `.postui/suite.toml` (task #350) holds the
+     values, not the side.
 - *2026-12-20, task #353* (mine (approved)): while Compare is on, a
   `Details` row, `shown` or `hidden`, is the last row, below At once. It
-  is `--brief` from the form. Like the other rows it starts at the typed
-  `--brief`, else the last `-i` run's value, else `shown` (mine, applying
-  #350's L1).
+  is `--brief` from the form, and has one value, so it ignores the side
+  as At once does. Like the other rows it starts at the typed `--brief`,
+  else the last `-i` run's value, else `shown` (mine, applying #350's
+  L1).
 
 ## 14. Layers that change
 
@@ -676,9 +871,10 @@ the live view; the picker; the docs.
   at a few widths; **what is final** as results land out of order on
   each side; a band taller than the screen with one side far ahead;
   the bars; the finish.
-- **Picker model:** the Compare row, two-value rows, Tab between both,
-  A and B, stepping both through common options, an environment change
-  on one side.
+- **Picker model:** the Compare row, two-value rows, Tab from both to
+  B to A, the selected side kept from row to row and through an
+  environment change, stepping both through common options, an
+  environment change on one side.
 - A tmux check of the real live view and picker before merge.
 
 ## 17. Rules table
@@ -708,9 +904,10 @@ the live view; the picker; the docs.
 | C20 | `--select`/`--var` set both sides; `--select-a/-b`, `--var-a/-b` set one; no requirement that picks be the same | mine |
 | C21 | A compare run is one given `--against` or `--compare`; side B defaults to side A's environment | mine |
 | C22 | Side labels are the environments' names when they differ, else `A` and `B` | mine |
-| C23 | The picker gets a Compare row and two-value rows stepped together or one side at a time | you: "set them for both at once if they are the same or to test them individually if needed"; the form: mine |
+| C23 | The picker gets a Compare row and two-value rows stepped together or one side at a time; one selected side for the whole form, moved by Tab: both, B, A | you: "set them for both at once if they are the same or to test them individually if needed"; the one side and Tab's order: you (task #351, §13); the rest of the form: mine |
 | C24 | An ordinary run is unchanged | mine |
-| C25 | A row that differs says how much (`status, 1 header, 5 fields`); `--brief` prints the table only (task #353, `2026-12-20-compare-table-only-design.md`, T1 to T12) | you: "an option to just keep the simple table as the output instead of including the details of why they differ"; the rest as that spec's table says |
+| C25 | A column header over the two sides' cells says which side has which settings (#354) | you: "add a header to the columns when the suite compare is running so it's more clear which side is which settings"; at most a few lines ("set a limit for how many rows we show as a table header. Maybe 3 or 5?"), long names clipped ("just use an ellipsis if it's too long"), the header line unchanged ("leave the full header at the top even if it might repeat something in the table headers"): you; its lines, five as the limit, its place at the head of the band and the plain text's label line: mine |
+| C26 | A row that differs says how much (`status, 1 header, 5 fields`); `--brief` prints the table only (task #353, `2026-12-20-compare-table-only-design.md`, T1 to T12) | you: "an option to just keep the simple table as the output instead of including the details of why they differ"; the rest as that spec's table says |
 
 ## 18. `mine` choices, for veto
 
@@ -735,12 +932,53 @@ Calls made while writing this that the user has not seen:
 8. No URL in a compare row or in the plain text; the JSON has both
    (§11, §12).
 9. The picker's Compare row, so `suite -i` can turn a compare on, and
-   Tab to move between both, A and B (C23).
+   Tab to move between both, B and A (C23). Task #351 made the order
+   and the one side for the whole form the user's; the calls left to me
+   there are the six listed in §13.
 10. Side labels fall back to `A` and `B` when both sides use one
     environment (C22).
 11. An `exact` run compares an SSE body by its events' JSON data only;
     event names, ids, comments and non-JSON events are not compared
     (§8.1).
+
+Added with #354's column header (§11, §12), 2026-12-20. Items 13, 16
+and 17 were answered by the user after review round 3 (§11) and are no
+longer mine alone:
+
+12. The header is one line per thing that differs (side labels, picks,
+    one-side variables), not one line of labels alone.
+13. Withdrawn (you: "leave the full header at the top"): the header line
+    keeps `env <A> ↔ <B>`, the differing picks and the one-side
+    variables. Was: they left it for the column header.
+14. A one-side variable shows as `set` or `–` a side, never its value.
+15. Both sides' cells start in one column at every folder depth and for
+    every method, in the compare view only.
+16. Replaced. Was: printed once above the list, and redrawn at the head
+    of the band only for a list too tall for the screen. Now, my reading
+    of "then we don't have to worry about them scrolling off": the
+    column header is the head of the band in every run and is never
+    printed above the list. At the finish it is printed once where it
+    was, under the last rows. Its cost: the finished table has its
+    column header under it, not over it. The other form that needs no
+    rule is to drop it at the finish; a run that takes a third of a
+    second would then never really show it.
+17. Side A's value is clipped to 14 columns and a name to the room left
+    of the cells (you: "just use an ellipsis"); a column header line is
+    clipped to the terminal's width, never wrapped.
+18. The plain text gets a line of side labels over its rows, and nothing
+    about picks or variables.
+19. Two environments with one display name are shown as two sides, the
+    name under each, not as one environment (review round 1). The
+    restored header line follows it: `env Prod ↔ Prod`, where before
+    #354 it read `env Prod`.
+20. The limit is five lines, of the user's "3 or 5": the side labels and
+    up to four settings.
+21. Past the limit: the first four lines and `… N more`, not the first
+    five alone, so the header never looks complete when it is not.
+22. A short terminal shows as much of the column header as it has lines
+    for past a row, `… N more`, the blank line and the bars, down to
+    none. The bars and a row stay, as before #354.
+23. A run with no request has no column header.
 
 ## 19. Left to the builder
 

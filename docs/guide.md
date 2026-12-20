@@ -253,10 +253,20 @@ for the other. At a terminal, each row shows both sides' mark, status and
 time, then `match` or `differs`. A row that differs says how much
 (`status, 1 header, 5 fields`) and has what differs under it. A bar for
 each side shows how far it has got; the screen stays with the slower side.
+A header over the rows still to finish says which side is which: the two
+environments, or `A` and `B` when both sides use one, then each selector
+whose pick differs and each variable only one side was given (`set` under
+that side, never its value). It has five lines at most and clips a long
+name with `…`; the first line of the run names each of them in full, side
+A left of each `↔`. When the run is over the header stays under the rows.
 The totals end with each side's time over the requests that passed their
 checks on both sides. Times are shown, never compared. In `-i`, the Compare
-row turns a compare run on, and Tab on a row with two values moves between
-changing both sides at once, side A alone and side B alone.
+row turns a compare run on, and the rows with two values change on both
+sides at once. Tab on such a row moves to side B alone, then side A alone,
+then both again, and the other rows follow: the side stays as you move
+between them, until the next Tab. On the cursor's row, the value on that
+side, or both, is highlighted and keeps its `‹ ›` arrows. On both, a row whose two values differ takes side A's
+next value on both sides.
 
 `--brief` prints the rows alone, one line a request:
 

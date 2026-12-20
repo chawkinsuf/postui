@@ -12,6 +12,7 @@ mod paint;
 pub(in crate::cli) use live::CompareLive;
 
 use super::outline::Line;
+use super::paint::pad_right;
 use super::side::{Kept, Landed, SideRun, Step};
 use super::{NOT_LOCAL, Reported, SuiteResult, listing, nested, slugs_of};
 use crate::cli::checks::ShownCheck;
@@ -20,6 +21,7 @@ use crate::cli::out::{count, table_under};
 use crate::cli::read::warnings_text;
 use crate::cli::run::{FAILED, RunOpts, Session, session};
 use crate::cli::{CliError, Global};
+use crate::ui::cells;
 use postui_core::checks::{brief, millis};
 use postui_core::compare::{
     Comparison, Difference, Response, Side, Skips, Strictness, summary, under_lines,
@@ -60,13 +62,18 @@ pub(in crate::cli) struct ComparePlan {
     pub labels: [String; 2],
     /// Each side's environment, by display name.
     pub envs: [Option<String>; 2],
+    /// Both sides use one environment, or neither has one. Two
+    /// environments can show one name, so `envs` doesn't say.
+    pub one_env: bool,
     pub space: Option<String>,
     pub strictness: Strictness,
     pub jobs: usize,
     /// Selectors whose pick differs between the sides: (selector, A's
     /// option, B's option).
     pub differing: Vec<(String, Option<String>, Option<String>)>,
-    pub one_side_vars: Vec<String>,
+    /// The variables a one-side flag gave, by name, and which sides were
+    /// given one (A, B).
+    pub one_side_vars: Vec<(String, [bool; 2])>,
     /// Picks both sides share that differ from the saved one, as
     /// `Plan::changed`.
     pub changed: Vec<(String, String)>,
@@ -396,8 +403,9 @@ pub async fn compare_suite(
     let n = slugs.len();
 
     let envs = [&sa, &sb].map(|s| s.env.as_deref().map(|env| mask.apply(&s.project.env_name(env))));
+    let one_env = sa.env == sb.env;
     let labels = match &envs {
-        [Some(a), Some(b)] if sa.env != sb.env => [a.clone(), b.clone()],
+        [Some(a), Some(b)] if !one_env => [a.clone(), b.clone()],
         _ => ["A".to_string(), "B".to_string()],
     };
     let (picks_a, picks_b) = (picks(&sa), picks(&sb));
@@ -419,14 +427,23 @@ pub async fn compare_suite(
             changed.push((mask.apply(selector), mask.apply(option)));
         }
     }
+    // A side was given a one-side variable when its `--var`s hold the name:
+    // one given to both sides by `--var` is not in `one_side_vars`.
+    let given = |side: &RunOpts, name: &str| side.vars.iter().any(|(var, _)| var == name);
+    let one_side_vars = compare
+        .one_side_vars
+        .iter()
+        .map(|name| (mask.apply(name), [given(a, name), given(&compare.b, name)]))
+        .collect();
     let plan = ComparePlan {
         labels: labels.clone(),
         envs,
+        one_env,
         space: space.map(|space| mask.apply(&sa.project.space_name(space))),
         strictness: compare.strictness,
         jobs,
         differing,
-        one_side_vars: compare.one_side_vars.iter().map(|name| mask.apply(name)).collect(),
+        one_side_vars,
         changed,
         lines: nested(&sa.project, &spaces).into_iter().map(|line| masked(line, &mask)).collect(),
         total: n,
@@ -713,10 +730,10 @@ impl Reported for CompareReport {
         self.write_failed = true;
     }
 
-    /// A heading, a row a request (each side's status and time, whether the
-    /// two match, method, slug, and how much differs) with what failed or
-    /// differs under it unless `--brief`, the totals and the per-side
-    /// times, and where `-o` wrote it (§12).
+    /// A heading, each side's label over its columns, a row a request (each
+    /// side's status and time, whether the two match, method, slug, and how
+    /// much differs) with what failed or differs under it unless `--brief`,
+    /// the totals and the per-side times, and where `-o` wrote it (§12).
     fn text(&self) -> String {
         let environment =
             |side: &SideOf| side.environment.as_deref().unwrap_or("(none)").to_string();
@@ -741,34 +758,41 @@ impl Reported for CompareReport {
             if self.brief { String::new() } else { r.under(&self.labels).join("\n") }
         };
         let unders: Vec<String> = self.results.iter().map(under).collect();
-        let cells = |side: &SuiteResult| {
-            [
-                side.status.map_or_else(|| "error".to_string(), |s| s.to_string()),
-                side.elapsed_ms.map_or_else(String::new, |ms| format!("{ms} ms")),
-            ]
+        let status =
+            |side: &SuiteResult| side.status.map_or_else(|| "error".to_string(), |s| s.to_string());
+        // A side's status and time are one cell of the table, the statuses
+        // padded alike, so the side's label heads the two (#354).
+        let status_col = [0, 1]
+            .map(|at| self.results.iter().map(|r| cells(&status(&r.sides[at]))).max().unwrap_or(0));
+        let side = |r: &CompareResult, at: usize| {
+            let side = &r.sides[at];
+            let time = side.elapsed_ms.map_or_else(String::new, |ms| format!("{ms} ms"));
+            format!("{}  {time}", pad_right(&status(side), status_col[at]))
         };
-        let rows: Vec<(Vec<String>, &str)> = self
-            .results
-            .iter()
-            .zip(&unders)
-            .map(|(r, under)| {
-                let compared = match r.matched() {
-                    Some(true) => "match",
-                    Some(false) => "differs",
-                    None => "-",
-                };
-                // How much differs comes last, after the slug, so no column
-                // moves; empty on every other row.
-                let summary = r.comparison.as_ref().map_or("", |c| c.summary.as_str());
-                let row = cells(&r.sides[0]).into_iter().chain(cells(&r.sides[1])).chain([
-                    compared.to_string(),
-                    r.method.map_or("", Method::as_str).to_string(),
-                    r.request.clone(),
-                    summary.to_string(),
-                ]);
-                (row.collect(), under.as_str())
-            })
-            .collect();
+        let mut rows: Vec<(Vec<String>, &str)> = Vec::new();
+        // The label line heads rows: a run with no result has none.
+        if !self.results.is_empty() {
+            rows.push((self.labels.to_vec(), ""));
+        }
+        rows.extend(self.results.iter().zip(&unders).map(|(r, under)| {
+            let compared = match r.matched() {
+                Some(true) => "match",
+                Some(false) => "differs",
+                None => "-",
+            };
+            // How much differs comes last, after the slug, so no column
+            // moves; empty on every other row.
+            let summary = r.comparison.as_ref().map_or("", |c| c.summary.as_str());
+            let row = vec![
+                side(r, 0),
+                side(r, 1),
+                compared.to_string(),
+                r.method.map_or("", Method::as_str).to_string(),
+                r.request.clone(),
+                summary.to_string(),
+            ];
+            (row, under.as_str())
+        }));
         out.push_str(&table_under(&rows));
         let t = &self.totals;
         out.push_str(&format!(
@@ -875,7 +899,9 @@ mod tests {
     struct Recorder {
         labels: Vec<String>,
         differing: Vec<(String, Option<String>, Option<String>)>,
-        one_side_vars: Vec<String>,
+        one_side_vars: Vec<(String, [bool; 2])>,
+        /// The live view's header line, then its column header's lines.
+        head: Vec<String>,
         events: Vec<String>,
     }
 
@@ -884,6 +910,9 @@ mod tests {
             self.labels = plan.labels.to_vec();
             self.differing = plan.differing.clone();
             self.one_side_vars = plan.one_side_vars.clone();
+            let columns = paint::columns(plan, paint::lead(&plan.lines));
+            let head = std::iter::once(paint::header(plan)).chain(columns);
+            self.head = head.map(|line| super::super::paint::paint(&line, false)).collect();
             self.events.push("begin".into());
         }
         fn started(&mut self, side: Side, index: usize) {
@@ -1353,13 +1382,18 @@ mod tests {
     }
 
     /// §11: the plan names the selectors whose picks differ, with both, and
-    /// the variables one side was given; the labels are the environments'
-    /// names when they differ, else A and B (C22).
+    /// the variables a one-side flag gave, with the sides given one; the
+    /// labels are the environments' names when they differ, else A and B
+    /// (C22).
     #[tokio::test]
     async fn the_plan_names_what_differs() {
         let dir = tempfile::tempdir().unwrap();
         two_sided(dir.path(), "http://127.0.0.1:9", "http://127.0.0.1:9", &[]);
-        put(dir.path(), "variables.toml", "[base]\n\n[selectors.region]\nfields = [\"host\"]\n");
+        put(
+            dir.path(),
+            "variables.toml",
+            "[base]\n\n[model]\n\n[token]\n\n[shared]\n\n[selectors.region]\nfields = [\"host\"]\n",
+        );
         let options =
             "\n[options.region.east]\nhost = \"e\"\n\n[options.region.west]\nhost = \"w\"\n";
         for env in ["v1", "v2"] {
@@ -1376,11 +1410,24 @@ mod tests {
              [selections.v2]\nregion = \"west\"\n",
         );
         let mut watch = Recorder::default();
-        let b = CompareOpts { one_side_vars: vec!["model".into()], ..against("v2") };
-        run(dir.path(), &opts("v1"), &b, 1, &mut watch).await;
+        // `--var shared=s --var-a token=1 --var-b model=m --var-b token=2`.
+        let var = |name: &str, value: &str| (name.to_string(), value.to_string());
+        let a = RunOpts { vars: vec![var("shared", "s"), var("token", "1")], ..opts("v1") };
+        let b = CompareOpts {
+            b: RunOpts {
+                vars: vec![var("shared", "s"), var("model", "m"), var("token", "2")],
+                ..opts("v2")
+            },
+            one_side_vars: vec!["token".into(), "model".into()],
+            ..against("v2")
+        };
+        run(dir.path(), &a, &b, 1, &mut watch).await;
         assert_eq!(watch.labels, ["v1", "v2"]);
         assert_eq!(watch.differing, [("region".into(), Some("east".into()), Some("west".into()))]);
-        assert_eq!(watch.one_side_vars, ["model"]);
+        assert_eq!(
+            watch.one_side_vars,
+            [("token".to_string(), [true, true]), ("model".to_string(), [false, true])]
+        );
 
         let mut watch = Recorder::default();
         run(dir.path(), &opts("v1"), &against("v1"), 1, &mut watch).await;
@@ -1400,6 +1447,42 @@ mod tests {
         report
     }
 
+    /// #354: two environments that show one name are two sides, told apart
+    /// by their slugs: the header line has both and the column header has
+    /// one under each side. One environment on both sides is one name on
+    /// the header line, the sides `A` and `B`.
+    #[tokio::test]
+    async fn two_environments_with_one_name_are_not_one() {
+        let dir = tempfile::tempdir().unwrap();
+        two_sided(dir.path(), "http://127.0.0.1:9", "http://127.0.0.1:9", &[("r0", "")]);
+        put(
+            dir.path(),
+            "project.toml",
+            "name = \"T\"\nspaces = [\"main\"]\n\n[environment.v1]\nname = \"Prod\"\n\n\
+             [environment.v2]\nname = \"Prod\"\n",
+        );
+        let mut watch = Recorder::default();
+        run(dir.path(), &opts("v1"), &against("v2"), 1, &mut watch).await;
+        assert_eq!(
+            watch.head,
+            [
+                "postui suite  env Prod ↔ Prod  space all  compare exact · 1 requests · one at a \
+                 time each side",
+                "          env  Prod           │ Prod",
+            ]
+        );
+        let mut watch = Recorder::default();
+        run(dir.path(), &opts("v1"), &against("v1"), 1, &mut watch).await;
+        assert_eq!(
+            watch.head,
+            [
+                "postui suite  env Prod  space all  compare exact · 1 requests · one at a time \
+                 each side",
+                "         side  A              │ B",
+            ]
+        );
+    }
+
     /// §12: the plain text and the JSON of the pass table's run, its times
     /// set so the text is fixed. Task #353 (T5, T8): a row that differs has
     /// a last column saying how much.
@@ -1412,6 +1495,7 @@ mod tests {
         assert_eq!(
             report.text(),
             "suite  environment v1 / v2  space (all)  compare exact  jobs 2\n\
+             \x20 v1          v2\n\
              \x20 200  10 ms  200  20 ms  match    GET  main/a_equal\n\
              \x20 200  10 ms  200  20 ms  differs  GET  main/b_differ   1 field\n\
              \x20   body differs at .v\n\
@@ -1469,6 +1553,7 @@ mod tests {
         assert_eq!(
             report.text(),
             "suite  environment v1 / v2  space (all)  compare exact  jobs 2\n\
+             \x20 v1          v2\n\
              \x20 200  10 ms  200  20 ms  match    GET  main/a_equal\n\
              \x20 200  10 ms  200  20 ms  differs  GET  main/b_differ   1 field\n\
              \x20 404  10 ms  404  20 ms  match    GET  main/c_missing\n\
@@ -1485,7 +1570,8 @@ mod tests {
         put(dir.path(), "requests/main/f_unsent.toml", "method = \"GET\"\nurl = \"{{nope}}/x\"\n");
         let report = run(dir.path(), &opts("v1"), &brief, 1, &mut QuietCompare).await;
         let text = report.text();
-        let rows: Vec<&str> = text.lines().skip(1).take_while(|line| !line.is_empty()).collect();
+        // Past the heading and the side labels' line (#354).
+        let rows: Vec<&str> = text.lines().skip(2).take_while(|line| !line.is_empty()).collect();
         assert_eq!(rows.len(), 6, "{text}");
         for (row, slug) in rows.iter().zip(["a_equal", "b_differ", "c_missing", "d_error"]) {
             assert!(row.contains(&format!("main/{slug}")), "{text}");

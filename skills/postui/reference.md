@@ -357,12 +357,13 @@ postui suite [--env E] [--against E] [--compare exact|shape] [--brief]
   a file holding the table. Run with two identical sides (`--compare exact`
   alone) to see which fields change between calls: those go in the lists.
 - Sides are named by their environments' display names when those differ,
-  else `A` and `B`. The text gives a row a request (each side's status and
-  time, `match`, `differs` or `-` when there was no comparison, the method
-  and slug, and after the slug of one that differs how much:
-  `status, 1 header, 5 fields`), each side's send error or failed checks
-  (`<side>: …`) and what differs under it, then the totals and each side's
-  time over the requests that passed their checks on both sides.
+  else `A` and `B`. The text gives a line with each side's name over its
+  columns, then a row a request (each side's status and time, `match`,
+  `differs` or `-` when there was no comparison, the method and slug, and
+  after the slug of one that differs how much: `status, 1 header, 5
+  fields`), each side's send error or failed checks (`<side>: …`) and what
+  differs under it, then the totals and each side's time over the requests
+  that passed their checks on both sides.
 - `--brief` prints the rows without the lines under them, a line a
   request. It needs `--against` or `--compare`. The JSON is the same with
   it or without, and is where to read every difference.
