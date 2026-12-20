@@ -226,9 +226,23 @@ mod tests {
         b: &str,
         f: fn(&JqDocument, &JqDocument, &mut Found),
     ) -> (Vec<Difference>, usize) {
+        timed(a, b, f).0
+    }
+
+    /// As [`found`], and how long `f` took. The clock starts once both
+    /// bodies are parsed: a debug build takes over a second to read the
+    /// big fixtures, a hundred times what comparing them takes.
+    fn timed(
+        a: &str,
+        b: &str,
+        f: fn(&JqDocument, &JqDocument, &mut Found),
+    ) -> ((Vec<Difference>, usize), std::time::Duration) {
+        let (a, b) = (doc(a), doc(b));
         let mut found = Found::default();
-        f(&doc(a), &doc(b), &mut found);
-        (found.kept, found.more)
+        let started = std::time::Instant::now();
+        f(&a, &b, &mut found);
+        let took = started.elapsed();
+        ((found.kept, found.more), took)
     }
 
     fn value(at: &str, a: &str, b: &str) -> Difference {
@@ -363,9 +377,8 @@ mod tests {
             format!("[{}]", items.join(","))
         };
         let (a, b) = (array(0), array(1));
-        let started = std::time::Instant::now();
-        let (kept, more) = found(&a, &b, exact);
-        assert!(started.elapsed() < std::time::Duration::from_secs(2), "{:?}", started.elapsed());
+        let ((kept, more), took) = timed(&a, &b, exact);
+        assert!(took < std::time::Duration::from_secs(2), "{took:?}");
         assert_eq!(kept.len(), 100);
         assert_eq!(more, 9900);
         assert_eq!(kept[0], value(".[0].i", "0", "1"));
@@ -381,9 +394,8 @@ mod tests {
             format!("[{}]", items.join(","))
         };
         let (a, b) = (array("x"), array("y"));
-        let started = std::time::Instant::now();
-        let (kept, more) = found(&a, &b, exact);
-        assert!(started.elapsed() < std::time::Duration::from_secs(2), "{:?}", started.elapsed());
+        let ((kept, more), took) = timed(&a, &b, exact);
+        assert!(took < std::time::Duration::from_secs(2), "{took:?}");
         assert_eq!((kept.len(), more), (100, 19_900));
         assert!(
             matches!(&kept[1], OnlyOn { side: Side::B, value, .. } if value.starts_with("[1,"))
