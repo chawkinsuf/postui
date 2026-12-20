@@ -465,10 +465,19 @@ pub(super) fn row(
 /// The lines under a final row, each indented 4 more than the row (`depth`
 /// levels in): each side's send error or failed checks, its label first,
 /// then what differs (§11). A file that can't be read gives its message
-/// after the first line, which its row shows.
-pub(super) fn under(done: &CompareResult, labels: &[String; 2], depth: usize) -> Vec<Seg> {
+/// after the first line, which its row shows, or all of it when its row
+/// was `cut` to the terminal's width (#356).
+pub(super) fn under(
+    done: &CompareResult,
+    labels: &[String; 2],
+    depth: usize,
+    cut: bool,
+) -> Vec<Seg> {
     let indent = " ".repeat(depth * 2 + 4);
-    let (skip, tone) = if done.method.is_none() { (1, Tone::NotSent) } else { (0, Tone::Bad) };
+    let (skip, tone) = match done.method {
+        None => (usize::from(!cut), Tone::NotSent),
+        Some(_) => (0, Tone::Bad),
+    };
     let lines = done.under(labels).into_iter().skip(skip);
     lines.map(|line| seg(format!("{indent}{line}"), Some(tone), 0)).collect()
 }
@@ -953,9 +962,12 @@ mod tests {
         let mut narrow = r.clone();
         fit(&mut narrow, 30);
         assert_eq!(text(&narrow), "  !        x  main/x.toml: TO…");
-        let lines: Vec<String> =
-            under(&done, &labels(), 1).iter().map(|s| text(std::slice::from_ref(s))).collect();
-        assert_eq!(lines, ["      at line 1"]);
+        let under = |cut| -> Vec<String> {
+            under(&done, &labels(), 1, cut).iter().map(|s| text(std::slice::from_ref(s))).collect()
+        };
+        assert_eq!(under(false), ["      at line 1"]);
+        // A row cut to the width (#356): the whole message goes under it.
+        assert_eq!(under(true), ["      main/x.toml: TOML parse error", "      at line 1"]);
     }
 
     /// §11: on a cancel an unfinished row is skipped, what landed on a side
@@ -1084,17 +1096,22 @@ mod tests {
             [a, unsent("connection refused")],
             Some(&["status differs: 200 vs 500", "body differs at .v"]),
         );
-        let lines: Vec<String> =
-            under(&done, &labels(), 2).iter().map(|s| text(std::slice::from_ref(s))).collect();
-        assert_eq!(
-            lines,
-            [
-                "        v1: check failed: status 200, expected 201",
-                "        v2: connection refused",
-                "        status differs: 200 vs 500",
-                "        body differs at .v",
-            ]
-        );
+        for cut in [false, true] {
+            let lines: Vec<String> = under(&done, &labels(), 2, cut)
+                .iter()
+                .map(|s| text(std::slice::from_ref(s)))
+                .collect();
+            assert_eq!(
+                lines,
+                [
+                    "        v1: check failed: status 200, expected 201",
+                    "        v2: connection refused",
+                    "        status differs: 200 vs 500",
+                    "        body differs at .v",
+                ],
+                "{cut}"
+            );
+        }
     }
 
     /// A plan whose sides use `envs`, one environment when the two names

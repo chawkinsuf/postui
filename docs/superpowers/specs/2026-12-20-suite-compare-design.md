@@ -623,10 +623,13 @@ main
   itself, so the `│` drifted from row to row, and a final row wrapped.
   - **What it costs:** a row printed for good is cut, not wrapped, so the
     time column, the description, a long name or side B's cells left out
-    on a narrow terminal stay out of the scrollback, as with `--brief`. A
-    broken file's first line on its row ends in `…`, and only the lines
-    after it go under the row. The plain text, `-o`'s file and the JSON
-    have the whole row.
+    on a narrow terminal stay out of the scrollback, as with `--brief`.
+    The plain text, `-o`'s file and the JSON have the whole row.
+  - **A broken file's message** (mine, review round 1): its row ends in
+    `…` when the message's first line doesn't fit, and then the whole
+    message goes under the row, its first line too, so it is printed whole
+    somewhere. A row it fits shows the first line, and only the lines
+    after it go under. With `--brief` nothing goes under (T11).
   - **The lines under a row** (mine): they are printed whole and wrap, as
     before. They are text, not columns, and are where what a narrow row
     left out of its description is said in full.

@@ -12,7 +12,7 @@
 use super::super::SuiteResult;
 use super::super::live::{FileNote, after_totals, put, wipe};
 use super::super::outline::Line;
-use super::super::paint::{Badge, Seg, Tone, fit, paint, printable, totals};
+use super::super::paint::{Badge, Seg, Tone, fit, paint, printable, totals, width};
 use super::board::CompareBoard;
 use super::paint::{
     Layout, bar, floor, head_lines, header, heads, lead, row, side_totals, speed_totals, under,
@@ -164,7 +164,9 @@ impl<W: Write> CompareLive<W> {
     /// the names and the columns by then, so the fit takes only a
     /// description, a broken file's message or the row's end. What is cut
     /// stays cut once printed. Without `--brief` the lines under a row
-    /// follow it whole: they are text, not columns, and wrap.
+    /// follow it whole: they are text, not columns, and wrap. A broken
+    /// file's row that was cut has its whole message under it, the first
+    /// line too, so the message is printed whole somewhere.
     fn redraw(&mut self, end: Option<&[Vec<Seg>]>) {
         let mut buf = Vec::new();
         wipe(&mut buf, self.drawn);
@@ -174,13 +176,15 @@ impl<W: Write> CompareLive<W> {
         let layout = self.layout(cols);
         for at in self.board.take_final() {
             let mut segs = self.row(at, layout, now);
+            let cut = width(&segs) > cols;
             fit(&mut segs, cols);
             let mut lines = vec![segs];
             if !self.brief
                 && let Line::Request { index, depth, .. } = &self.board.lines()[at]
                 && let Some(done) = self.board.done(*index)
             {
-                lines.extend(under(done, &self.labels, *depth).into_iter().map(|line| vec![line]));
+                let under = under(done, &self.labels, *depth, cut);
+                lines.extend(under.into_iter().map(|line| vec![line]));
             }
             for segs in lines {
                 put(&mut buf, &paint(&segs, self.color));
@@ -1205,22 +1209,43 @@ mod tests {
             ]
         );
         // Without it the rows are the same at every width, and the lines
-        // under them follow whole: they are text, not columns.
+        // under them follow whole: they are text, not columns. A broken
+        // file's row cut short has its message's first line under it too.
+        let message = "main/req-03.toml: TOML parse error";
         for cols in 20..=100 {
             let (brief, _) = run_of(true, cols, troubled());
             let (full, _) = run_of(false, cols, troubled());
-            let under = [
+            let first = format!("      {message}");
+            let mut under = vec![
                 "      body differs at .v (and 4 more)",
                 "      v1: check failed: status 404, expected 200",
                 "      v2: check failed: status 404, expected 200",
                 "      v2: connection refused",
-                "      at line 1",
             ];
+            if !brief[4].ends_with(message) {
+                under.push(&first);
+            }
+            under.push("      at line 1");
             let (lines_under, rows): (Vec<String>, Vec<String>) =
                 full.into_iter().partition(|line| under.contains(&line.as_str()));
             assert_eq!(rows, brief, "{cols}");
             assert_eq!(lines_under, under, "{cols}");
         }
+        // The row that was whole at 56 columns is cut at 50.
+        let (full, _) = run_of(false, 56, troubled());
+        assert_eq!(
+            full[full.len() - 2..],
+            ["  !        re…  main/req-03.toml: TOML parse error", "      at line 1"]
+        );
+        let (full, _) = run_of(false, 50, troubled());
+        assert_eq!(
+            full[full.len() - 3..],
+            [
+                "  !        req-03  main/req-03.toml: TOML parse e…",
+                "      main/req-03.toml: TOML parse error",
+                "      at line 1",
+            ]
+        );
     }
 
     /// Requests at three depths, an `OPTIONS` one among them, two differing

@@ -318,8 +318,9 @@ without —brief." So without `--brief` the band and the rows printed for
 good take this same `paint::Layout::fit`: the same order of what goes,
 the same lead and floor, the same note, a final row one line fitted to
 the width. The lines under a row still print, whole, and wrap: they are
-text, not columns (mine). What `--brief` changes is now only whether they
-print. "Without `--brief` the lines under a row are printed, the output
+text, not columns (mine). A broken file's row cut short has its whole
+message under it, the first line too (mine, #356 review round 1). What
+`--brief` changes is now only whether they print. "Without `--brief` the lines under a row are printed, the output
 is not a table, and a wide row wraps as before" (above) no longer holds
 for the row itself. Removed with it: `Layout::whole` outside tests,
 #355's `paint::band_speed` and `row_width`, and `Layout`'s `fixed` (a
