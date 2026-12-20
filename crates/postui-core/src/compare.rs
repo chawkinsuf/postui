@@ -197,7 +197,9 @@ fn body(
     if !compiles {
         return;
     }
-    let json = |body: &[u8]| JqDocument::parse(&String::from_utf8_lossy(body)).ok();
+    // JSON is UTF-8: a body that isn't is compared as bytes, never read
+    // lossily, which would make two different bytes the same U+FFFD.
+    let json = |body: &[u8]| JqDocument::parse(std::str::from_utf8(body).ok()?).ok();
     match (json(a), json(b)) {
         (Some(da), Some(db)) => {
             let removed = jq::without(&da, &skips.paths, limit)
@@ -338,22 +340,28 @@ impl Difference {
 /// What goes under a row: the status line, the first header line and the
 /// first body, shape or skip line, each with ` (and N more)` when its kind has more.
 /// The differences past the cap ([`Comparison::more`]) count with the
-/// last line, as the body's come last.
+/// last line given, as they are of its kind or one found after it.
 pub fn under_lines(
     c: &Comparison,
     labels: [&str; 2],
     shown: &dyn Fn(&str) -> String,
 ) -> Vec<String> {
     let groups: [&[&str]; 3] = [&["status"], &["header"], &["body", "shape", "skip"]];
-    let mut lines = Vec::new();
-    for (i, kinds) in groups.iter().enumerate() {
+    let mut firsts = Vec::new();
+    for kinds in groups {
         let mut of_kind = c.differences.iter().filter(|d| kinds.contains(&d.kind()));
-        let Some(first) = of_kind.next() else { continue };
-        let more = of_kind.count() + if i == groups.len() - 1 { c.more } else { 0 };
-        let line = first.line(labels, shown);
-        lines.push(if more > 0 { format!("{line} (and {more} more)") } else { line });
+        if let Some(first) = of_kind.next() {
+            firsts.push((first, of_kind.count()));
+        }
     }
-    lines
+    if let Some((_, more)) = firsts.last_mut() {
+        *more += c.more;
+    }
+    let line = |(first, more): (&Difference, usize)| {
+        let line = first.line(labels, shown);
+        if more > 0 { format!("{line} (and {more} more)") } else { line }
+    };
+    firsts.into_iter().map(line).collect()
 }
 
 /// One of a compare run's two sides.
@@ -603,6 +611,21 @@ mod tests {
         assert_eq!(exact(b"", b""), []);
     }
 
+    /// JSON is UTF-8: Latin-1 JSON is bytes, never read lossily (where
+    /// `\xe9` and `\xe8` would both be U+FFFD and match).
+    #[test]
+    fn a_body_that_is_not_utf8_is_not_json() {
+        let no = headers(&[]);
+        let (a, b) = (b"{\"n\":\"Jos\xe9\"}", b"{\"n\":\"Jos\xe8\"}");
+        let side = |body: &'static [u8]| Response { status: 200, headers: &no, body };
+        let (a, b) = (side(a), side(b));
+        assert_eq!(diffs(Strictness::Exact, &a, &b, &none()), [Bytes { a: 12, b: 12 }]);
+        assert_eq!(diffs(Strictness::Shape, &a, &b, &none()), []);
+        // Against UTF-8 JSON, only the UTF-8 side is JSON.
+        let utf8 = resp(200, &no, r#"{"n":"José"}"#);
+        assert_eq!(diffs(Strictness::Exact, &utf8, &a, &none()), [JsonOnOne { json: Side::A }]);
+    }
+
     /// Review Focus 2: JSON on one run and an HTML error page on the other.
     #[test]
     fn json_on_one_side() {
@@ -783,6 +806,17 @@ mod tests {
         assert_eq!(
             under_lines(&c, ["v1", "v2"], &|s| s.to_string()),
             ["shape differs at .a: string vs number"]
+        );
+        // Past the cap, the count goes on the last line given, here the
+        // headers': 1 status and 99 headers kept, 21 more counted.
+        let (a, b): (Vec<_>, Vec<_>) = (0..120)
+            .map(|n| ((format!("x-{n}"), "1".to_string()), (format!("x-{n}"), "2".to_string())))
+            .unzip();
+        let c = compare(Strictness::Exact, &resp(200, &a, ""), &resp(500, &b, ""), &none(), LIMIT);
+        assert_eq!((c.differences.len(), c.more), (100, 21));
+        assert_eq!(
+            under_lines(&c, ["v1", "v2"], &|s| s.to_string()),
+            ["status differs: 200 vs 500", "header x-0 differs: 1 vs 2 (and 119 more)"]
         );
         assert!(Comparison::default().is_match());
         assert!(under_lines(&Comparison::default(), ["v1", "v2"], &|s| s.to_string()).is_empty());
