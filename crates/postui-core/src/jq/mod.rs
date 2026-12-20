@@ -419,25 +419,49 @@ pub fn check(code: &str) -> Result<(), JqError> {
 /// - jaq's `delpaths` fails on a path through a null too, and walks the
 ///   whole value once per path (1.8 s for 10,000 paths in a debug build).
 ///
-/// So the paths are taken with `path`, those whose parent is null dropped
-/// (jq deletes nothing there and goes on), and the rest deleted in one
-/// `del`. An entry jq can't apply to the value at all, whose `path` fails
+/// So the paths are taken with `path`, only those that find something are
+/// kept, and those are deleted in one `del`, which jaq does without fail.
+/// jq deletes nothing at a path that finds nothing, and goes on with the
+/// others. A path finds something when its last step exists in its
+/// parent, judged by the parent's kind, the one rule for it (#346 review
+/// round 2):
+/// - an object has the key;
+/// - an array has the index, a negative one counted from the end as jq
+///   counts it;
+/// - a slice step always exists;
+/// - in anything else (null, a scalar) nothing exists.
+///
+/// The empty path (the entry `.`) is the value itself, which exists; jaq
+/// deletes it to no value at all, which [`without`] refuses.
+///
+/// An entry jq can't apply to the value at all, whose `path` fails
 /// (`.items[].id` where `items` is a string), removes nothing from it: the
 /// rule of spec §8.3, which the outer `try` keeps.
 fn removal(entry: &str) -> String {
     format!(
         ". as $v | try ((. as $w | [path({entry})] | unique \
-         | map(select(. as $p | $w | getpath($p[:-1]) != null)) | reverse) as $ps \
+         | map(select(. as $p | ($p | length) == 0 or ($w | getpath($p[:-1]) as $o \
+           | $p[-1] as $k | ($k | type) as $kt | ($o | type) as $ot \
+           | if $kt == \"object\" then true \
+             elif $ot == \"object\" then $kt == \"string\" and ($o | has($k)) \
+             elif $ot == \"array\" then $kt == \"number\" \
+               and $k < ($o | length) and $k >= -($o | length) \
+             else false end))) \
+         | reverse) as $ps \
          | del(getpath($ps[]))) catch $v"
     )
 }
 
 /// `doc` with every path of `paths` removed from each value, as jq's `del`
 /// removes it. A path that finds nothing, or that jq can't apply to a value,
-/// removes nothing from that value. `Err` when the run is stopped at `limit`,
-/// or when the removal doesn't give back one value for each value (`.` as a
-/// path deletes the whole value), rather than a document that lost values.
-/// Callers check that each path compiles first (`skip_compiles`).
+/// removes nothing from that value. Callers check that each path compiles
+/// first (`skip_compiles`).
+///
+/// `Err` in two cases, and never with a document that lost values:
+/// - the run is stopped at `limit`;
+/// - the removal doesn't give back one value for each value: the entry `.`
+///   deletes the whole value, and a jq error past the removal's `try`
+///   would end the run.
 ///
 /// One run removes every path, in order, so `limit` covers the whole
 /// document, as one jq program over all its inputs.
@@ -1184,11 +1208,16 @@ mod tests {
         assert_eq!(err.stopped_at(), Some(limit), "{err:?}");
     }
 
-    /// jaq's own `del` fails on a path through a null and removes nothing;
-    /// jq's deletes every path it finds (#346 review round 1).
+    /// Every path an entry finds is removed, as jq's `del` removes it, and
+    /// a path that finds nothing (through a null, past an array's end, a
+    /// key an object lacks) cancels only itself (#346 review rounds 1 and
+    /// 2). Each `want` is what jq gives.
     #[test]
-    fn a_path_through_a_null_removes_what_it_finds_and_the_next_path_still_applies() {
+    fn every_path_that_finds_something_is_removed_as_jqs_del_removes_it() {
+        let ids = r#"{"items":[{"id":1},{"id":2},{"id":3}]}"#;
+        let mixed = r#"{"id":0,"items":[{"id":1},"s",null,{"x":1},[{"id":2}]]}"#;
         for (body, paths, want) in [
+            // Through a null; the next path still applies.
             (
                 r#"{"items":[{"m":{"t":1}},{"m":null}],"z":1}"#,
                 &[".items[].m.t", ".z"][..],
@@ -1204,15 +1233,34 @@ mod tests {
                 &[".items[].m.t.u"],
                 r#"{"items":[{"m":{"t":{}}},{"m":null},{"m":{"t":null}}]}"#,
             ),
-            // As jq's `del`: every path at once, so removing one item
-            // doesn't move the next (jaq's own `del` gives `[2]`).
+            // Past an array's end.
+            (
+                r#"{"items":[{"tags":["a","b"]},{"tags":[]}]}"#,
+                &[".items[].tags[0]"],
+                r#"{"items":[{"tags":["b"]},{"tags":[]}]}"#,
+            ),
+            (r#"{"items":[[1,2],[1]]}"#, &[".items[][1]"], r#"{"items":[[1],[1]]}"#),
+            ("[1,2]", &[".[0,5]"], "[2]"),
+            ("[1,2,3]", &[".[-5]"], "[1,2,3]"),
+            // Every path at once, so removing one item doesn't move the
+            // next (jaq's own `del` gives `[2]` for `.[0,1]`).
             ("[1,2,3]", &[".[0,1]"], "[3]"),
             ("[1,2,3]", &[".[0,0]"], "[2,3]"),
+            ("[1,2,3]", &[".[0,-1]"], "[2]"),
+            (r#"{"a":{"b":1},"c":2}"#, &[".a,.a.b"], r#"{"c":2}"#),
+            (ids, &[".items[0], .items[0].id, .items[2].id"], r#"{"items":[{"id":2},{}]}"#),
+            (ids, &[".items[]"], r#"{"items":[]}"#),
+            (ids, &[".items[1:3]"], r#"{"items":[{"id":1}]}"#),
+            (ids, &[".items[] | select(.id > 1)"], r#"{"items":[{"id":1}]}"#),
+            (r#"{"a":[1,2,3]}"#, &[".a[1:]"], r#"{"a":[1]}"#),
+            (mixed, &["..|.id?"], r#"{"items":[{},"s",null,{"x":1},[{}]]}"#),
+            (mixed, &[".items[].id?"], r#"{"id":0,"items":[{},"s",null,{"x":1},[{"id":2}]]}"#),
+            ("null", &[".a"], "null"),
         ] {
             let got = without_all(&JqDocument::parse(body).unwrap(), paths);
             assert!(
                 same(&got, &JqDocument::parse(want).unwrap()),
-                "{body}: {:?}",
+                "{body} {paths:?}: {:?}",
                 outputs(".", &got)
             );
         }
