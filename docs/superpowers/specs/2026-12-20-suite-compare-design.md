@@ -380,6 +380,12 @@ check's are:
   `(and N more)` when there are more, and the first body line with its
   count. The JSON report carries the list (§12).
 - Side names in these lines are the side labels (§5).
+- *2026-12-20, task #353:* a row that differs also says how much, after
+  `differs`: `status, 1 header, 5 fields`, the counts being these lines'
+  (mine (approved): on every compare run). And `--brief` prints the rows
+  without the lines under them (you: "an option to just keep the simple
+  table as the output"). The rules are in
+  `2026-12-20-compare-table-only-design.md`.
 
 ## 11. The live view
 
@@ -450,6 +456,13 @@ main
   warnings, as today.
 - Ctrl+C, `NO_COLOR`, the hidden cursor, clipping a band row to the
   width and wrapping a final row's lines: as the ordinary live view.
+- *2026-12-20, task #353* (`2026-12-20-compare-table-only-design.md`):
+  a row that differs reads `differs  1 header, 5 fields`, the
+  description last on the row and the first thing a row too wide gives
+  up. With `--brief` nothing is printed under a final row, and a final
+  row is clipped to the width as a band row is, not wrapped: "it should
+  keep the table format. anything that would break that format should be
+  excluded." (you).
 
 ## 12. Plain text and JSON
 
@@ -473,6 +486,11 @@ v1 14290 ms, v2 36150 ms over the 36 requests that passed their checks on both s
 ```
 
 No URL or size columns (they are in the JSON).
+
+*2026-12-20, task #353* (`2026-12-20-compare-table-only-design.md`): a
+row that differs has a last column after the slug, its description
+(`1 header, 5 fields`), and `--brief` leaves out the lines under the
+rows. The JSON is as it was, with the flag or without.
 
 **JSON** (mine):
 
@@ -569,6 +587,9 @@ postui suite  my-api
   them so. Two calls with it (mine): the order is the same with Compare
   `off`, so no row moves when Compare is switched; and the cursor still
   starts on the row below Compare, which is now Space.
+- *2026-12-20, task #353* (mine (approved)): while Compare is on, a
+  `Details` row, `shown` or `hidden`, is the last row, below At once. It
+  is `--brief` from the form, and starts at what the command line gave.
 
 ## 14. Layers that change
 
@@ -675,6 +696,7 @@ the live view; the picker; the docs.
 | C22 | Side labels are the environments' names when they differ, else `A` and `B` | mine |
 | C23 | The picker gets a Compare row and two-value rows stepped together or one side at a time | you: "set them for both at once if they are the same or to test them individually if needed"; the form: mine |
 | C24 | An ordinary run is unchanged | mine |
+| C25 | A row that differs says how much (`status, 1 header, 5 fields`); `--brief` prints the table only (task #353, `2026-12-20-compare-table-only-design.md`, T1 to T12) | you: "an option to just keep the simple table as the output instead of including the details of why they differ"; the rest as that spec's table says |
 
 ## 18. `mine` choices, for veto
 

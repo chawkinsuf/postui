@@ -1,11 +1,11 @@
 # Compare run: the table only — Design
 
-Task #353. Written 2026-12-20, before any code, and **not yet approved**:
-four points are open on the ticket (§3). Labels on decisions: **you** is
-the user's own words, **mine (approved)** an option I offered that the
-user picked, **mine** a call of mine, listed in §8 for veto. Amends the
-suite compare design (`2026-12-20-suite-compare-design.md`, "the compare
-spec" below) once approved.
+Task #353. Written 2026-12-20, before any code. **Approved 2026-12-20:**
+the four points that were open are answered on the ticket (§3), and the
+rules below carry the answers. Labels on decisions: **you** is the user's
+own words, **mine (approved)** an option I offered that the user picked,
+**mine** a call of mine, listed in §8 for veto. Amends the suite compare
+design (`2026-12-20-suite-compare-design.md`, "the compare spec" below).
 
 ## 1. What is asked, and what is there today
 
@@ -15,7 +15,7 @@ could add a short description to the "differs" too, like "3 fields and 1
 header differs"." Its title: "Add option to suppress details in final
 suite compare view".
 
-Today (compare spec §10, §11, §12):
+Before this task (compare spec §10, §11, §12):
 
 - A compare run's row says `match` or `differs`. Under a finished row go
   each side's send error or failed checks, then what differs: the status
@@ -36,18 +36,19 @@ Today (compare spec §10, §11, §12):
   differs or not, and the header and body lines' `1 + (and N more)`.
   Nothing has to be counted differently.
 
-## 2. What the user would see
+## 2. What the user sees
 
-Today, and without the option:
+Without the option. The description after `differs` is new, and is on
+every compare run (T5):
 
 ```
 main
   accounts/
     ✓ GET    Get user     ✓ 200  120 ms  │ ✓ 200  131 ms   match
-    ✗ GET    List users   ✓ 200   80 ms  │ ✓ 200  310 ms   differs
+    ✗ GET    List users   ✓ 200   80 ms  │ ✓ 200  310 ms   differs  1 header, 5 fields
         header etag differs: "a1" vs "b7"
         body differs at .items[3].email (and 4 more)
-    ✗ POST   Create user  ✓ 201  100 ms  │ ✓ 200  110 ms   differs
+    ✗ POST   Create user  ✓ 201  100 ms  │ ✓ 200  110 ms   differs  status, 1 field
         status differs: 201 vs 200
         body differs at .id
     ✗ DELETE Remove user  ✗ 404   35 ms  │ ✗ 404   40 ms   match
@@ -60,8 +61,7 @@ main
         v1 0.30 s · v2 0.55 s  (3 requests that passed their checks on both sides)
 ```
 
-With the option (as proposed in §3: `--brief`, everything under a row
-hidden, the description beside `differs`):
+With `--brief`:
 
 ```
 main
@@ -76,7 +76,15 @@ main
         v1 0.30 s · v2 0.55 s  (3 requests that passed their checks on both sides)
 ```
 
-The plain text with the option:
+With `--brief` on a terminal too narrow for a row (here 60 columns), the
+row gives up its description, then its name, and stays one line (T11):
+
+```
+    ✗ GET    List…  ✓ 200   80 ms  │ ✓ 200  310 ms   differs
+```
+
+The plain text with `--brief` (without it, the same rows with the lines
+under them):
 
 ```
 suite  environment v1 / v2  space (all)  compare exact
@@ -90,48 +98,64 @@ suite  environment v1 / v2  space (all)  compare exact
 v1 300 ms, v2 551 ms over the 3 requests that passed their checks on both sides
 ```
 
-## 3. Open on the ticket
+## 3. Answered on the ticket
 
-Each has my recommendation first. The rest of this document is written
-as if the recommendations stand, and is corrected when the answers come.
+Four points were put to the user (comment 1559), each with my
+recommendation as A. The answers (comment 1563, 2026-12-20):
 
-1. **The flag's name.** `--brief` (as `diff --brief`: say whether they
-   differ, not how), or `--no-details`.
-2. **What it hides.** Everything under a row (also a side's failed
-   checks and why it was not sent), or only the lines that say what
-   differs.
-3. **The description beside `differs`.** Only with the option, always,
-   or not at all.
-4. **`suite -i`.** A row for it in the form, or the flag only.
+1. **The flag's name: A**, `--brief`. A bare pick: mine (approved). Not
+   picked: B, `--no-details`, or a name of the user's own.
+2. **What it hides: "A, yes it should keep the table format. anything
+   that would break that format should be excluded."** Option A,
+   everything under a row, a side's failed checks and send error
+   included, is mine (approved). Not picked: B, only the lines that say
+   what differs. The sentence is the user's own, and is a rule in its own
+   right (T3a): with the option the output is a table, one line a
+   request, and what would break that is left out. It changes what the
+   first draft said of a row too wide for the terminal (T11).
+3. **The description beside `differs`: B**, always, with the option or
+   without. A bare pick: mine (approved). It is **not** the option I
+   recommended, which was A, only with the option; C was to leave the
+   description out. B's cost, as the question named it: in every compare
+   run a row that differs gets up to about 30 columns wider, so more rows
+   wrap on a narrow terminal, and the counts repeat what the lines under
+   the row say (`and 4 more`). The first draft's rule that without the
+   flag every byte printed is as before is gone (T5).
+4. **`suite -i`: A**, a `Details` row, `shown` or `hidden`, the last row,
+   listed only while Compare is on. A bare pick: mine (approved). Not
+   picked: B, no row, the flag only.
+
+The "Mine, for your veto" list in the same comment drew no remark. Those
+stay mine (§8).
 
 ## 4. Approaches
 
-- **A. A flag that leaves the lines out — proposed.** Nothing is saved,
-  and without it the output is what it is today.
+- **A. A flag that leaves the lines out — chosen.** Nothing is saved.
 - B. A setting in `project.toml` or the config, so it sticks. A project
   file key is a file-format change older postui refuses to read
   (compare spec §9), and how a report prints is not the project's to
   say. #350 (`suite -i` remembers its last settings) is the place a
   sticky choice would come from.
 - C. Make the table the default and add a flag that brings the lines
-  back. It changes what every compare run prints today; the task asks
-  for an option.
+  back. It changes what every compare run prints; the task asks for an
+  option.
 
 ## 5. Rules
 
 | # | Rule | From |
 |---|---|---|
 | T1 | An option makes a compare run print its table only: the rows, without the lines under them | you: "an option to just keep the simple table as the output instead of including the details of why they differ" |
-| T2 | The option is the flag `--brief`, with no short letter | open (1); the name: mine |
-| T3 | With it nothing is printed under a row: not what differs, not a side's failed checks or send error, not the further lines of a broken file's message (its first line is in the row) | open (2); mine |
+| T2 | The option is the flag `--brief`, with no short letter | mine (approved), 2026-12-20, 1: A. Not picked: `--no-details` |
+| T3 | With it nothing is printed under a row: not what differs, not a side's failed checks or send error, not the further lines of a broken file's message | mine (approved), 2026-12-20, 2: A. Not picked: only the lines that say what differs |
+| T3a | With it the output is a table, one line a request; anything that would break that format is left out | you, 2026-12-20: "yes it should keep the table format. anything that would break that format should be excluded." |
 | T4 | A row that differs says how much after `differs`: `status`, `N header(s)`, `N field(s)`, in that order, joined with `, ` | you: "Maybe we could add a short description to the "differs" too, like "3 fields and 1 header differs""; the words, the order and the commas: mine |
-| T5 | The description is shown only with `--brief`; without the flag every byte printed is as today | open (3); mine |
+| T5 | The description is on every compare run's rows that differ, with `--brief` or without | mine (approved), 2026-12-20, 3: B. Not the option I recommended (A: only with `--brief`); C was no description. Cost: such a row is up to about 30 columns wider in every compare run, so more rows wrap on a narrow terminal, and the counts repeat the lines under the row |
 | T6 | The counts are the ones the lines under the row give: the first line of a kind and its `(and N more)` | mine |
 | T7 | A body that isn't compared field by field (text, bytes, JSON on one side only, or a stream with a different number of values and nothing else) reads `body`; a skip entry that couldn't be applied reads `skip error` (`2 skip errors`) | mine |
-| T8 | The live view, the plain text and `-o`'s file all follow the flag; the JSON is unchanged and still carries every difference | mine |
+| T8 | The live view, the plain text and `-o`'s file all follow the flag, and all three carry the description; the JSON is unchanged, has no description and still carries every difference | mine |
 | T9 | Compare runs only. On an ordinary run `--brief` is a usage error naming `--against` and `--compare`, as `--select-a` is | mine |
-| T10 | `suite -i` gets a `Details` row, `shown` or `hidden`, listed last and only while Compare is on; it starts at what the command line gave | open (4); mine |
-| T11 | The description is the last thing on its row, so no column moves. A row still being redrawn that is too wide loses the description first, ending in `…`, then its name. A row printed for good wraps, as today | mine |
+| T10 | `suite -i` gets a `Details` row, `shown` or `hidden`, listed last and only while Compare is on; it starts at what the command line gave | mine (approved), 2026-12-20, 4: A. Not picked: no row, the flag only |
+| T11 | The description is the last thing on its row, so no column moves. A row too wide for the terminal loses the description first, ending in `…`, then its name, then is cut at the edge. That holds for a row still being redrawn, as before, and with `--brief` for a row printed for good too, so it stays one line. Without `--brief` a row printed for good wraps, as before | T3a applied to a row too wide: mine. The rest: mine |
 | T12 | The finish (totals, per-side times, `written to`, warnings) is unchanged | mine |
 
 ### The description (T4, T6, T7)
@@ -146,31 +170,57 @@ as if the recommendations stand, and is corrected when the answers come.
 
 A count is of the differences the comparison reports, so an object one
 side lacks is one field, not one per value in it. Differences past the
-cap of 100 are counted, as they are in `(and N more)`. Nothing in the
-description comes from a response, so there is nothing to mask.
+cap of 100 are counted, as they are in `(and N more)`: with the last
+kind listed. Nothing in the description comes from a response, so there
+is nothing to mask.
+
+### A row too wide (T3a, T11)
+
+The user's rule says what breaks the table is left out. A row that wraps
+onto a second line breaks it, so with `--brief` a row printed for good
+is fitted to the terminal's width as the rows still being redrawn
+already are (`paint::fit`): the description goes first, then the name,
+and a terminal narrower than the fixed columns (about 55 plus the
+indent) cuts the row at its edge.
+
+What that costs: a printed row can't be redrawn, so what was cut stays
+cut in the scrollback when the terminal is widened afterwards. On a
+terminal under about 55 columns that is side B's cell and the
+`match`/`differs` word, not only the description. The plain text, `-o`'s
+file and the JSON always hold the whole row.
+
+Without `--brief` the lines under a row are printed, the output is not a
+table, and a wide row wraps as before; T5's cost stands there.
+
+The plain text is never fitted. A pipe and a file have no width, and
+`--plain` at a terminal prints the bytes a pipe would get, so a long
+slug or description there wraps if the terminal is narrow.
 
 ## 6. Design
 
-- **`postui-core`, `compare.rs`:** a function beside `under_lines` that
-  gives the description of a `Comparison`, the two sharing how the
+- **`postui-core`, `compare.rs`:** `summary`, beside `under_lines`,
+  gives the description of a `Comparison`; the two share how the
   differences are grouped and counted. No change to `Difference`,
   `Comparison` or `compare()`.
 - **`cli/suite/compare/mod.rs`:** `Shown` also holds the description.
-  `CompareOpts` carries the flag, so it travels through the picker with
-  the rest of a compare run's options. `CompareReport::text` leaves out
-  the lines under its rows and adds the description as a last column
-  when the flag is set. The JSON's serializer is untouched.
+  `CompareOpts` carries `brief`, so it travels through the picker with
+  the rest of a compare run's options, and the report keeps it for its
+  text. `CompareReport::text` adds the description as a last column, and
+  leaves out the lines under its rows when the flag is set. The JSON's
+  serializer is untouched.
 - **`compare/paint.rs`, `compare/live.rs`:** `row` puts the description
-  after `differs` as a segment that shrinks before the name; the live
-  view doesn't print `under` when the flag is set. Both changes are a
-  few lines, so they stay small next to #354's (a column header, not
-  yet on `main`).
+  after `differs` as a segment that shrinks before the name; with the
+  flag the live view doesn't print `under`, and fits each line it prints
+  for good to the width. The description stays the last thing on the
+  row: #355's proposed time column goes before `match`/`differs`.
 - **`cli/mod.rs`:** the flag, for `suite` only; the usage error of T9
   beside the one-side flags'; `SUITE_USAGE`.
 - **`picker.rs`:** a one-value `Details` row after At once while Compare
   is on (T10). No row above it moves when Compare is switched; the count
   and hint lines under the form move down one, as they already do when a
-  side's environment brings a selector row.
+  side's environment brings a selector row. At once is no longer always
+  the last row, so the two places that took the last row for it find it
+  by kind.
 - Nothing is removed. No file format changes, and no file access.
 
 ## 7. Tests
@@ -179,16 +229,18 @@ description comes from a response, so there is nothing to mask.
   and plural, `shape`, a non-JSON body, JSON on one side, a stream's
   count alone and with field differences, skip errors, and past the cap
   (the count agrees with `under_lines`' `and N more`).
-- **Rows as text:** a row that differs with the flag (description after
-  `differs`) and without (as today, the existing tests untouched); a
-  matching row and a not-sent row with the flag; a band row too wide
-  loses the description before the name.
-- **Live view:** with the flag, rows print for good with nothing under
-  them, for a difference, a failed check, a send error and a broken
-  file; the finish is unchanged. Without it, the existing tests pass
-  untouched.
-- **Plain text** with the flag, as text; **JSON** with the flag equals
-  the JSON without it.
+- **Rows as text:** a row that differs carries the description after
+  `differs` (the tests that pinned the old row get the new one); a
+  matching row and a not-sent row have none; a row too wide loses the
+  description before the name.
+- **Live view:** without the flag a row that differs prints with its
+  description and its lines under it. With the flag, rows print for good
+  with nothing under them, for a difference, a failed check, a send
+  error and a broken file; on a narrow terminal each is one line no
+  wider than the terminal; the finish is unchanged.
+- **Plain text** without the flag (the description as a last column, the
+  lines under the rows) and with it (no lines); **JSON** with the flag
+  equals the JSON without it.
 - **Flags:** `--brief` with `--against` and with `--compare`; alone it
   is the usage error; given twice.
 - **Picker:** the row appears with Compare on and goes with it off,
@@ -204,32 +256,50 @@ description comes from a response, so there is nothing to mask.
    the comparison reports it (T6).
 3. `body` and `skip error` for what has no fields to count (T7).
 4. The plain text and `-o`'s file follow the flag; the description is
-   the plain text's last column (T8).
-5. `--json` ignores the flag without an error, as it ignores `--plain`.
+   the plain text's last column, after the slug, so no column a script
+   reads by position moves (T8).
+5. `--json` ignores the flag without an error, as it ignores `--plain`,
+   and has no description: its `differences` and `more_differences`
+   already say more.
 6. `--brief` on an ordinary run is a usage error (T9). It could instead
    hide an ordinary run's `check failed:` lines; the task asks only
    about compare runs, so it doesn't. The error holds with `-i` too, as
-   it does for `--select-a` today: `postui suite -i --brief` needs
-   `--against` or `--compare` beside it, and the form's row is the way
-   to set it from `-i`.
+   it does for `--select-a`: `postui suite -i --brief` needs `--against`
+   or `--compare` beside it, and the form's row is the way to set it
+   from `-i`.
 7. With `-i`, turning Compare off drops the flag, as it drops `--var-a`
-   (compare spec §13).
-8. A row printed for good with a long description wraps on a narrow
-   terminal rather than being cut (T11): the existing rule for final
-   rows.
-9. The `Details` row is listed only while Compare is on (T10).
-10. Nothing at the finish says details were hidden (T12).
+   (compare spec §13). Turning it on again starts the Details row at
+   what the command line gave, as side B starts again from `--against`
+   and the `--select-b`s.
+8. With `--brief` a row printed for good is cut to the terminal's width
+   rather than wrapped (T11, from T3a). Its cost is in §5: what is cut
+   stays cut in the scrollback.
+9. The plain text is never fitted to a width, with `--brief` or without
+   (§5).
+10. With `--brief`, the plain text's row for a request whose file
+    couldn't be read, or that a side didn't send, says `error` and
+    nothing of why; the live view's row for a broken file keeps the
+    first line of its message, which was already in the row.
+11. The description is dim, as an ordinary row's URL is; `differs` stays
+    red.
+12. A broken file's message on a row too wide now ends in `…` before the
+    name gives way, as the ordinary view's does; it used to be cut with
+    no `…` after the name had gone.
+13. The `Details` row is listed only while Compare is on (T10), and is
+    not one of the settings #350 would remember.
+14. Nothing at the finish says details were hidden (T12).
 
-## 9. Plan (after approval)
+## 9. Plan
 
 One sequence, tests first at each step:
 
-- [ ] Record the answers in §3 and §5; amend the compare spec (§10 to
+- [x] Record the answers in §3 and §5; amend the compare spec (§10 to
       §13, a rules row) with a dated note.
 - [ ] Core: the description beside `under_lines`.
 - [ ] The flag: parse, the usage error, `CompareOpts`, `SUITE_USAGE`.
-- [ ] Plain text: no lines under rows, the last column.
-- [ ] Live view: the row's description and no `under`.
+- [ ] Plain text: the last column; no lines under rows with the flag.
+- [ ] Live view: the row's description; with the flag no `under`, and
+      final rows fitted.
 - [ ] Picker: the `Details` row.
 - [ ] Docs: `docs/guide.md`, `skills/postui/reference.md`, `CHANGELOG.md`
       (Added).
