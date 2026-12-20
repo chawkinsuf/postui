@@ -413,21 +413,27 @@ main
   that differs from the saved one (mine).
 - *2026-12-20, #354* (you: "Can we add a header to the columns when the
   suite compare is running so it's more clear which side is which
-  settings."; the form below: mine). **A column header** stands between
-  the header line and the list: one line for each thing that differs
-  between the sides, its name on the left, side A's value over side A's
-  cells, `│`, side B's value over side B's.
+  settings."; the form below: mine, reshaped after review round 3 by the
+  user's answer, quoted where it applies and whole at the end of this
+  block). **A column header** heads the rows still going: one line for
+  each thing that differs between the sides, its name on the left, side
+  A's value over side A's cells, `│`, side B's value over side B's.
 
   ```
-  postui suite  space all  compare exact · 40 requests · 3 at a time each side
+  postui suite  env v1 ↔ v2  space all  region east ↔ west  var model  compare exact · 40 requests · 3 at a time each side
 
-                    env  v1             │ v2
-                 region  east           │ west
-              var model  set            │ –
   main
     accounts/
       ✓ GET    Get user  ✓ 200  120 ms  │ ✓ 200  131 ms   match
-    ✓ GET    Health      ✓ 200   80 ms  │ ✓ 200   95 ms   match
+                    env  v1             │ v2
+                 region  east           │ west
+              var model  set            │ –
+    ⠹ GET    Health      ✓ 200   80 ms  │ ⠹       2.1 s
+    · GET    Search      ·              │ ·
+    … 37 more
+
+   v1  █░░░░░░░░░░░░░░░░░░░   2 of 40 ·  0.4 s
+   v2  █░░░░░░░░░░░░░░░░░░░   1 of 40 ·  0.4 s
   ```
 
   - **Its lines,** in this order. The side labels (§5), in bold: an `env`
@@ -438,17 +444,23 @@ main
     where a side has no pick). Then a line for each variable a one-side
     flag gave, named `var <name>`: `set` under a side that was given it,
     `–` under one that wasn't. The value is not printed, as before.
-  - **The header line keeps what both sides share:** `env <name>` when
-    both sides use one environment, the space, a pick both sides share
-    that differs from the saved one, `compare …` and the counts. `env
-    <A> ↔ <B>`, the picks that differ and the one-side variables are no
-    longer on it: the column header has them, so nothing is said twice.
+  - **At most five lines** (you: "Let's just set a limit for how many
+    rows we show as a table header. Maybe 3 or 5?"; five, and what shows
+    past it: mine). When more than five things would be listed, the
+    first four are, and a fifth line says `… N more` for the rest. The
+    header line has them all.
+  - **The header line is as it was** before #354, the bullet above (you:
+    "leave the full header at the top even if it might repeat something
+    in the table headers"): `env <A> ↔ <B>`, every pick that differs with
+    both options and every one-side variable by name are on it in full,
+    so what the column header clips or leaves out past its five lines is
+    still on screen. Each is then said twice.
   - *Review round 1 (mine):* whether the sides use one environment is
     the environments' own (their slugs), not their display names. Two
     environments given one display name in `project.toml` are two sides:
-    the header line names no environment, and the column header's `env`
-    line shows the name under each side. Their labels are both that name,
-    as before (§5).
+    the header line reads `env Prod ↔ Prod`, and the column header's
+    `env` line shows the name under each side. Their labels are both
+    that name, as before (§5).
   - **Both sides' cells start in one column on every row,** whatever
     folder the request is in and whatever its method: a row's name is
     padded out to where the widest row's ends, a row's indent, method and
@@ -458,28 +470,52 @@ main
     (C24). *Review round 1 (mine):* the method counts too. `OPTIONS` is a
     column wider than the six a method is padded to, so its name starts a
     column later, as in an ordinary run, and its cells no longer do.
-  - **Printed once,** before the list, and final from then on: it heads
-    the finished table in scrollback.
-  - **Kept on screen through a tall run.** The printed one scrolls away
-    once more lines follow it than the screen holds. So when the column
-    header, the list, the blank line, the bars and the cursor's line
-    together are more than the terminal's rows, the column header is also
-    the head of the band, redrawn with it above the rows still going. It
-    goes with the band at the finish. The two are never on screen
-    together: a band that has it is either cut to the screen or follows
-    enough final lines to have pushed the printed one off. It takes its
-    lines from the band's budget, and on a terminal too short for it, a
-    row, `… N more`, the blank line and the bars, it is the first thing
-    to give way. The rule counts the list's lines only, so in a list that
-    just fits, lines under failed rows can still push the printed header
-    off near the end.
-  - **Widths,** in display columns. Side A's value is clipped to its
+  - **Where it is** (you: "then we don't have to worry about them
+    scrolling off"; the reading and the form: mine). The column header is
+    the head of the band in every run: redrawn with it, right above the
+    rows still going, whatever the list's height and whatever has been
+    printed under earlier rows. A row printed for good goes above it, its
+    cells in the same columns. It is never printed above the list, so it
+    is never on screen twice and nothing has to decide whether a printed
+    copy has scrolled away. It goes with the band at the finish: **the
+    finished output has no column header**, and reads as it did before
+    #354, the header line saying which side is which (`env v1 ↔ v2`,
+    side A left of each arrow). That is the cost of this form: the
+    column header is there while the run is going (the ticket's "when
+    the suite compare is running") and not after.
+  - **A short terminal** (you: "If someone has a 5 row terminal, let them
+    scroll off."). The column header takes the lines the terminal has
+    past the ones the band keeps: a row, `… N more`, the blank line and
+    the two bars. A terminal of six rows or fewer shows none of it, and a
+    slightly taller one its first lines. Nothing else is done for it.
+  - **A run with no request** has no cells to head and no column header.
+  - **Widths,** in display columns (you: "For the length of names, just
+    use an ellipsis if it's too long."). Side A's value is clipped to its
     cell's 14 columns and the name to the room left of the cells, each
     ending in `…`. Side B's value comes last, so it can run on; it is
     clipped to the terminal's width. A column header line never wraps. On
-    a terminal narrower than the rows, the rows are as before (a final
-    row wraps, a band row's name is clipped), so there they no longer
-    stand under the header.
+    a terminal narrower than the rows, a band row's name is clipped as
+    before, so there the rows no longer stand under the header.
+  - *What review rounds 1 to 3 found, and what was taken out* (#354,
+    2026-12-20). The first form printed the column header once above the
+    list, drew a second copy at the head of the band only when the list
+    was taller than the terminal, and moved `env <A> ↔ <B>`, the
+    differing picks and the one-side variables off the header line so
+    nothing was said twice. Round 1: an `OPTIONS` row's cells stood a
+    column right of the header (fixed: the lead counts the method).
+    Round 3: the printed header scrolled away mid-run when rows had
+    lines under them, because the rule counted the list only; names and
+    side A's value were clipped with their full text no longer anywhere
+    on screen; a run with no request got `si…  A │ B`; a header of 17 or
+    more lines crowded out the rows (dismissed). The user's answer, in
+    full: "Let's just set a limit for how many rows we show as a table
+    header. Maybe 3 or 5? then we don't have to worry about them
+    scrolling off. If someone has a 5 row terminal, let them scroll off.
+    For the length of names, just use an ellipsis if it's too long. And
+    leave the full header at the top even if it might repeat something
+    in the table headers." Taken out: the copy printed above the list,
+    the rule for when the band has one, the all-or-nothing check for a
+    short terminal, and the shortened header line.
 - **A row:** the request's icon, method and name as today, then side
   A's cell, `│`, side B's cell, then `match` (green) or `differs` (red)
   once both sides have a response. No URL (mine: there are two).
@@ -749,7 +785,7 @@ the live view; the picker; the docs.
 | C22 | Side labels are the environments' names when they differ, else `A` and `B` | mine |
 | C23 | The picker gets a Compare row and two-value rows stepped together or one side at a time | you: "set them for both at once if they are the same or to test them individually if needed"; the form: mine |
 | C24 | An ordinary run is unchanged | mine |
-| C25 | A column header over the two sides' cells says which side has which settings (#354) | you: "add a header to the columns when the suite compare is running so it's more clear which side is which settings"; its lines, widths and the plain text's label line: mine |
+| C25 | A column header over the two sides' cells says which side has which settings (#354) | you: "add a header to the columns when the suite compare is running so it's more clear which side is which settings"; at most a few lines ("set a limit for how many rows we show as a table header. Maybe 3 or 5?"), long names clipped ("just use an ellipsis if it's too long"), the header line unchanged ("leave the full header at the top even if it might repeat something in the table headers"): you; its lines, five as the limit, its place at the head of the band and the plain text's label line: mine |
 
 ## 18. `mine` choices, for veto
 
@@ -781,24 +817,43 @@ Calls made while writing this that the user has not seen:
     event names, ids, comments and non-JSON events are not compared
     (§8.1).
 
-Added with #354's column header (§11, §12), 2026-12-20:
+Added with #354's column header (§11, §12), 2026-12-20. Items 13, 16
+and 17 were answered by the user after review round 3 (§11) and are no
+longer mine alone:
 
 12. The header is one line per thing that differs (side labels, picks,
     one-side variables), not one line of labels alone.
-13. `env <A> ↔ <B>`, the differing picks and the one-side variables left
-    the header line for the column header.
+13. Withdrawn (you: "leave the full header at the top"): the header line
+    keeps `env <A> ↔ <B>`, the differing picks and the one-side
+    variables. Was: they left it for the column header.
 14. A one-side variable shows as `set` or `–` a side, never its value.
 15. Both sides' cells start in one column at every folder depth and for
     every method, in the compare view only.
-16. The column header prints once above the list; when the list is too
-    tall for that one to stay on screen, it is also redrawn at the head
-    of the band, above the rows still going, until the finish.
-17. Side A's value is clipped to 14 columns; a column header line is
+16. Replaced. Was: printed once above the list, and redrawn at the head
+    of the band only for a list too tall for the screen. Now, my reading
+    of "then we don't have to worry about them scrolling off": the
+    column header is the head of the band in every run and is never
+    printed above the list. Its cost: the finished output has no column
+    header, since the band goes at the finish; the header line says
+    which side is which there. Leaving the header under the last rows at
+    the finish would keep it, as a line under the table, not over it.
+17. Side A's value is clipped to 14 columns and a name to the room left
+    of the cells (you: "just use an ellipsis"); a column header line is
     clipped to the terminal's width, never wrapped.
 18. The plain text gets a line of side labels over its rows, and nothing
     about picks or variables.
 19. Two environments with one display name are shown as two sides, the
-    name under each, not as one environment (review round 1).
+    name under each, not as one environment (review round 1). The
+    restored header line follows it: `env Prod ↔ Prod`, where before
+    #354 it read `env Prod`.
+20. The limit is five lines, of the user's "3 or 5": the side labels and
+    up to four settings.
+21. Past the limit: the first four lines and `… N more`, not the first
+    five alone, so the header never looks complete when it is not.
+22. A short terminal shows as much of the column header as it has lines
+    for past a row, `… N more`, the blank line and the bars, down to
+    none. The bars and a row stay, as before #354.
+23. A run with no request has no column header.
 
 ## 19. Left to the builder
 
