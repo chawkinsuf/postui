@@ -477,12 +477,24 @@ main
     printed under earlier rows. A row printed for good goes above it, its
     cells in the same columns. It is never printed above the list, so it
     is never on screen twice and nothing has to decide whether a printed
-    copy has scrolled away. It goes with the band at the finish: **the
-    finished output has no column header**, and reads as it did before
-    #354, the header line saying which side is which (`env v1 ↔ v2`,
-    side A left of each arrow). That is the cost of this form: the
-    column header is there while the run is going (the ticket's "when
-    the suite compare is running") and not after.
+    copy has scrolled away. **At the finish it stays where it was:**
+    printed once, for good, under the last rows and over the blank line
+    and the totals, cut to the terminal's width.
+
+    ```
+      ✓ GET    Request 14  ✓ 200   52 ms  │ ✓ 200  502 ms   match
+      ✓ GET    Request 15  ✓ 200   51 ms  │ ✓ 200  502 ms   match
+                      env  v1             │ v2
+
+      FAIL   16 requests · 10 passed · 6 failed · 8.0 s
+            v1 0.83 s · v2 8.03 s  (16 requests that passed their checks on both sides)
+    ```
+
+    The cost of this form: the finished table has its column header
+    under it, not over it. Over it would take the copy above the list
+    back, and with it the rule for when the band has one. Dropping it at
+    the finish instead would leave a quick run's header on screen for a
+    fraction of a second and the finished table with none.
   - **A short terminal** (you: "If someone has a 5 row terminal, let them
     scroll off."). The column header takes the lines the terminal has
     past the ones the band keeps: a row, `… N more`, the blank line and
@@ -833,10 +845,11 @@ longer mine alone:
     of the band only for a list too tall for the screen. Now, my reading
     of "then we don't have to worry about them scrolling off": the
     column header is the head of the band in every run and is never
-    printed above the list. Its cost: the finished output has no column
-    header, since the band goes at the finish; the header line says
-    which side is which there. Leaving the header under the last rows at
-    the finish would keep it, as a line under the table, not over it.
+    printed above the list. At the finish it is printed once where it
+    was, under the last rows. Its cost: the finished table has its
+    column header under it, not over it. The other form that needs no
+    rule is to drop it at the finish; a run that takes a third of a
+    second would then never really show it.
 17. Side A's value is clipped to 14 columns and a name to the room left
     of the cells (you: "just use an ellipsis"); a column header line is
     clipped to the terminal's width, never wrapped.
