@@ -154,7 +154,7 @@ stay mine (§8).
 | T3a | With it the output is a table, one line a request; anything that would break that format is left out | you, 2026-12-20: "yes it should keep the table format. anything that would break that format should be excluded." |
 | T4 | A row that differs says how much after `differs`: `status`, `N header(s)`, `N field(s)`, in that order, joined with `, ` | you: "Maybe we could add a short description to the "differs" too, like "3 fields and 1 header differs""; the words, the order and the commas: mine |
 | T5 | The description is on every compare run's rows that differ, with `--brief` or without | mine (approved), 2026-12-20, 3: B. Not the option I recommended (A: only with `--brief`); C was no description. Cost: such a row is up to about 30 columns wider in every compare run, so more rows wrap on a narrow terminal, and the counts repeat the lines under the row |
-| T6 | The counts are the ones the lines under the row give: the first line of a kind and its `(and N more)` | mine |
+| T6 | The counts are the ones the lines under the row give: the first line of a kind and its `(and N more)`. Past the cap each kind counts its own; when the headers fill the cap the body's read as a last `N more` (amended, review round 1) | mine |
 | T7 | A body that isn't compared field by field (text, bytes, JSON on one side only, or a stream with a different number of values and nothing else) reads `body`; a skip entry that couldn't be applied reads `skip error` (`2 skip errors`) | mine |
 | T8 | The live view, the plain text and `-o`'s file all follow the flag, and all three carry the description; the JSON is unchanged, has no description and still carries every difference | mine |
 | T9 | Compare runs only. On an ordinary run `--brief` is a usage error naming `--against` and `--compare`, as `--select-a` is | mine |
@@ -174,9 +174,20 @@ stay mine (§8).
 
 A count is of the differences the comparison reports, so an object one
 side lacks is one field, not one per value in it. Differences past the
-cap of 100 are counted, as they are in `(and N more)`: with the last
-kind listed. Nothing in the description comes from a response, so there
-is nothing to mask.
+cap of 100 are counted with their own kind: the headers' with the
+headers, the body's with the body's. Nothing in the description comes
+from a response, so there is nothing to mask.
+
+*Amended 2026-12-20, review round 1.* The first version counted the
+differences past the cap with the last kind listed, as `(and N more)`
+does. When the headers fill the cap, that last kind is the headers, so
+a body that differs too was counted as headers and `fields` never
+appeared: 150 headers and 50 fields read `status, 200 headers`. Now the
+comparison records how many of those past the cap are headers. When the
+headers fill the cap, no body difference is kept to say what kind the
+body's are, so they read as a last `N more`: `status, 150 headers, 50
+more` (mine). The line under the row is unchanged: it names no kind, so
+`(and 199 more)` on the header line still counts them all.
 
 ### A row too wide (T3a, T11)
 
@@ -224,8 +235,10 @@ slug or description there wraps if the terminal is narrow.
 
 - **`postui-core`, `compare.rs`:** `summary`, beside `under_lines`,
   gives the description of a `Comparison`; the two share how the
-  differences are grouped and counted. No change to `Difference`,
-  `Comparison` or `compare()`.
+  differences are grouped and counted. `Comparison` gains
+  `more_headers`, how many of `more` are headers, which `compare()`
+  records once the headers are compared (amended, review round 1). No
+  change to `Difference`.
 - **`cli/suite/compare/mod.rs`:** `Shown` also holds the description.
   `CompareOpts` carries `brief`, so it travels through the picker with
   the rest of a compare run's options, and the report keeps it for its
@@ -255,7 +268,8 @@ slug or description there wraps if the terminal is narrow.
 - **Core:** the description for each kind alone and together, singular
   and plural, `shape`, a non-JSON body, JSON on one side, a stream's
   count alone and with field differences, skip errors, and past the cap
-  (the count agrees with `under_lines`' `and N more`).
+  (headers alone, the body kept after the headers, and the headers
+  filling the cap with a body that differs too).
 - **Rows as text:** a row that differs carries the description after
   `differs` (the tests that pinned the old row get the new one); a
   matching row and a not-sent row have none; a row too wide loses the
