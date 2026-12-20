@@ -13,6 +13,7 @@ use super::out::{count, fields, rel, table};
 use super::read::{displayed, open, pick_env};
 use super::{CliError, Global, target};
 use indexmap::IndexMap;
+use postui_core::model::Compare;
 use postui_core::prepare::{self, PrepareError, UnresolvedCause};
 use postui_core::project::{self, Project, Skipped};
 use postui_core::storage;
@@ -105,6 +106,7 @@ pub fn check(g: &Global, env: Option<&str>) -> Result<CheckReport, CliError> {
             ));
         }
     }
+    errors.extend(skips_not_compiling(&root.join("project.toml"), &project.meta().compare));
 
     // D2: a value is used as written, so one holding a `{{name}}` is warned
     // of on the file it is written in (spec 2026-10-30, amended after review
@@ -195,6 +197,7 @@ pub fn check(g: &Global, env: Option<&str>) -> Result<CheckReport, CliError> {
                 ));
             }
         }
+        errors.extend(skips_not_compiling(&file, &req.compare));
         // A disabled row is never used, as `prepare` skips it, and a secret's
         // value is opaque data, never looked into (as `prepare` doesn't). A
         // row the URL uses gets the request's error below too: the two
@@ -246,6 +249,20 @@ pub fn check(g: &Global, env: Option<&str>) -> Result<CheckReport, CliError> {
         }
     }
     Ok(CheckReport::new(root, environment, errors, warnings))
+}
+
+/// An error on `file` for each `[compare]` skip entry in it that doesn't
+/// compile. Such an entry still reads, as a `[checks]` jq filter that
+/// doesn't compile does (compare spec §8.3).
+fn skips_not_compiling(file: &Path, compare: &Compare) -> Vec<Finding> {
+    let broken = |entry: &String| {
+        let e = postui_core::jq::skip_compiles(entry).err()?;
+        Some(Finding::at(
+            file.to_path_buf(),
+            format!("[compare] skip {entry:?} doesn't compile: {e}"),
+        ))
+    };
+    compare.skip.iter().filter_map(broken).collect()
 }
 
 /// A warning on `file` for each of `values` (a name, and the value written

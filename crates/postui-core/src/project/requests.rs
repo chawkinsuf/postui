@@ -2018,6 +2018,7 @@ mod tests {
             jq_views: Vec::new(),
             jq_current: None,
             checks: Default::default(),
+            compare: Default::default(),
             params: Default::default(),
             headers: Default::default(),
             variables: Default::default(),

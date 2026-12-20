@@ -1,0 +1,700 @@
+# `postui suite` compare run — Design
+
+Task #346. Written 2026-12-20 from a brainstorm with the user. Labels on
+decisions: **you** is the user's own words, **mine (approved)** an option
+I offered that the user picked, **mine** a call of mine they saw and did
+not object to, or one made while writing this (those are listed in §17
+for veto).
+
+## 1. Intent
+
+The user wants to run the same set of requests against two things at
+once and see how they compare. Two cases (you):
+
+- "a/b two things that might be runing in the same 'environment' but hit
+  different endpoints so its modeled in postui with two environments.
+  that would be a true desirect exact match on everything, or maybe we
+  could some how define what should be an exact match."
+- "a/b two really different things, where we would probably want to
+  mostly compare reponse times and maybe response shape more than the
+  exact data."
+
+And how it should feel (you): "an option to send them in parallel …
+and actually watch the requests come in from both envs like we can for
+one suite running"; "two lines moving downwards independantly, each side
+going as the requests complete"; "i want to be able to feel how much
+faster one side is than the other."
+
+### Goals
+
+- A `postui suite` run with **two sides**. A side is an environment plus
+  its selector picks and `--var` values, so the two sides may be two
+  environments, or one environment with different picks or variables
+  ("we should be able to pass the same environment with different
+  selections", you).
+- Both sides run at once, each as its own run down the list, each with
+  its own `--jobs` limit.
+- Each request shows both sides' status, time and checks, and whether
+  the two responses **match**: `exact` (status, headers, body, minus a
+  skip list) or `shape` (same fields and types, values ignored).
+- A skip list, in the project file and in request files, says what an
+  exact match leaves out.
+- At a terminal, a live view with both columns filling in and a progress
+  bar per side. Plain text and JSON for agents.
+
+### Non-goals
+
+- Judging times. They are shown, never compared ("show only", mine
+  (approved)). Each side's own `max_ttfb_ms` / `max_elapsed_ms` checks
+  still apply.
+- Sending each request several times, medians, or a "slower than"
+  threshold. A later addition if wanted.
+- One side's whole run followed by the other's ("lets start with always
+  both at once", you).
+- A jq filter both bodies pass through before comparing (reordered
+  arrays, rounding). `[compare]` leaves room to add a `jq` key later.
+- Showing or editing `[compare]` in the app. The app carries it unseen
+  (§9); a tab for it is a later task.
+- Comparing with `postui run`, more than two sides, or anything in the
+  TUI.
+- An option that passes a request when both sides fail alike (§7).
+
+### Anti-goals
+
+- Any change to an ordinary `postui suite` run: its flags, live view,
+  plain text and JSON stay byte for byte as they are when no compare
+  flag is given.
+- More sends in flight on one side than `--jobs` allows ("make sure its
+  3 thread for each environment so we dont get 6 requests at the same
+  time on one", you).
+- One side waiting on the other. Neither side's sends are ever held back
+  because of where the other side is ("id rather the requests just keep
+  going", you).
+- A value from either side's secrets printed unmasked.
+
+## 2. What exists today
+
+- `cli/suite/mod.rs`, `suite()`: builds one `Session` (`run::session`:
+  opens the project read-only, applies `--env`, `--select`, `--var`,
+  builds the mask, the prepare context and the clients), lists the
+  requests in sidebar order, and runs one loop. Preparing is inline and
+  in order (it needs `&mut Session`); each send is its own task in a
+  `JoinSet`, at most `--jobs` at once. The send task also evaluates the
+  request's `[checks]` and then drops the body.
+- A `Watch` hears `begin(plan)`, `started(index, url)`,
+  `finished(index, result)` and ticks. `Live` (`live.rs`, `board.rs`,
+  `paint.rs`) is the terminal view: rows above the first unfinished
+  request are printed for good, the rest is a band redrawn in place, and
+  `may_start` holds new requests back when the band would outgrow the
+  screen. `Quiet` is the watch for plain text and JSON.
+- `SuiteResult` holds a request's method, URL, status, `ttfb_ms`,
+  `elapsed_ms`, size, error and checks; `passed()` is "sent, and its
+  status and every check passed".
+- `http::RawResponse` has the status, the response headers
+  (`Vec<(String, String)>`) and the body bytes.
+- `picker.rs` is the `-i` form: Environment, Space, a row per selector,
+  At once.
+- Selectors: a selector is `shared` (options in `variables.toml`, one
+  saved pick for every environment) or per-environment (options in each
+  `environments/<env>.toml`, a saved pick per environment). So a
+  per-environment selector may have different options on each side.
+- `[checks]` lives in the request file (`model::Checks`,
+  `deny_unknown_fields`); the app carried it unseen through every save
+  path before it got a tab (suite checks spec 2026-11-14, R10).
+  `project.toml` (`project/meta.rs`, also `deny_unknown_fields`) holds
+  project-wide settings such as `jq_limit_ms` and the default headers.
+- `postui_core::jq` runs filters with a time limit (`jq_limit`);
+  `JqDocument::parse` reads a JSON body, an NDJSON stream or an SSE
+  stream as one or more values. `jq/shape.rs` already walks a document
+  into a structure-only outline for the AI prompt.
+
+## 3. Approaches
+
+**How the skip list is written.** The user picked A ("keep A", mine
+(approved)).
+
+- **A. Plain lists — chosen.** `[compare]` with `skip_headers` and
+  `skip` (body paths), in `project.toml` and in a request file, added
+  together. Reads at a glance and is easy to give a tab later. It can't
+  cope with the same items in a different order, or numbers that need
+  rounding.
+- B. A jq filter both bodies pass through before comparing. Handles
+  reordering and rounding, but differences are then reported against the
+  filtered output, a filter that errors on one side is one more way to
+  fail, and a project filter and a request filter don't add together as
+  two lists do.
+- C. Both. The most to build and explain. B's `jq` key can be added to
+  the same table later without changing what A wrote.
+
+**What the live view shows when one side is more than a screen ahead.**
+A line that has scrolled off the top of a terminal can't be changed, so
+a row can't scroll away half-filled. The user picked 1 after watching a
+throwaway animation of it ("ok lets see how the first option looks",
+then "good"; mine (approved)).
+
+- **1. The screen stays with the slower side, and a progress bar per
+  side shows the race — chosen.** Rows print for good once both sides
+  have landed, so scrollback is a complete record. Until the gap passes
+  a screen, both columns move down independently.
+- 2. A full-screen view while running that follows the faster side, with
+  the whole list printed to the normal terminal at the end. A second
+  kind of view to build, and the slower side goes out of sight.
+
+**How the two sides run.** Two full runs at once, each with its own
+queue and `--jobs` limit (you). Considered and dropped: sending the two
+sides of each request as a pair (mine; the user's picture was two
+independent runs), and one side's whole run then the other's (you).
+
+## 4. The command line
+
+```
+postui suite [--env <env>] [--against <env>] [--compare exact|shape]
+             [--select <sel>=<opt>]... [--select-a …]... [--select-b …]...
+             [--var <name>=<value>]... [--var-a …]... [--var-b …]...
+             [-j <n>] [-i] [--plain] [-o <file>] [--timeout <secs>]
+             [--show-secrets] [--json] [-p <dir|name>] [--space <space>]
+```
+
+- **A compare run** is one given `--against` or `--compare` (mine).
+  Side A's environment is `--env` (or the saved one, as today). Side B's
+  is `--against`; without it, side B uses side A's environment.
+  `--compare` without a value is not allowed; without the flag the
+  strictness is `exact`.
+- **`--select` and `--var` set both sides** (mine). A `--select` whose
+  selector or option is missing on either side is the error it is today,
+  and the message says which side.
+- **`--select-a`, `--select-b`, `--var-a`, `--var-b` set one side**
+  (mine; spelling mine). A selector or variable may be given once per
+  side: `--select region=east --select-a region=west` is "given twice",
+  as two `--select region=…` are today.
+- A one-side flag without `--against` or `--compare` is a usage error
+  naming those two flags.
+- The two sides may come out identical (same environment, picks and
+  variables). That is allowed: it shows which fields vary from one call
+  to the next, which is what goes in the skip list.
+- **`--jobs N`** is N in flight **per side** (you).
+- `--space`, `--timeout`, `--show-secrets`, `--plain`, `--json`, `-o`
+  and `-i` apply to the run as a whole. Which output a run gets is
+  decided as today (live view spec §4).
+- **Exit status:** 1 when any request failed (§7) or `-o` could not be
+  written, 130 on Ctrl+C, else 0.
+
+## 5. The two sides
+
+- Each side has its own environment, selections, `--var` values, prepare
+  context and mask, built the way one run's session is built today.
+  Nothing is written to the project.
+- **No requirement that picks be the same** (mine). Without flags each
+  side starts from its own saved picks, as an ordinary run of that
+  environment would: a shared selector has one saved pick, so both sides
+  get it; a per-environment selector has a pick per environment.
+- The list of requests is read once and is the same for both sides.
+- `check_vars` (a `--var` no request or variable file knows) runs for
+  each side before anything is sent.
+- **Side labels.** Where output names a side, it uses the environments'
+  display names when the two environments differ, else `A` and `B`
+  (mine).
+- **Every string printed goes through both sides' masks** (mine): a
+  difference line can hold values from either body.
+
+## 6. The run
+
+- Each side works down the list in sidebar order with at most `--jobs`
+  of its sends in flight, exactly as one run does today, and
+  independently of the other side: a side starts its next request as
+  soon as it has room. The live view never holds a side back (§11).
+- A request that can't be read is both sides' result at once. A request
+  one side can't prepare (a variable with no value there) or can't send
+  is that side's result; the other side still sends it.
+- *2026-12-20, review round 1 (mine):* each side reads a request's file
+  when it comes to it, so the file can change between the two reads. A
+  file that can't be read is both sides' result only when the other side
+  hasn't read it yet, and the other side then doesn't read it. Once the
+  other side has read it, the read that failed is only its own side's
+  result, and the request has no comparison.
+- Each side's result is what an ordinary run would give: status, times,
+  size, error, and its `[checks]`.
+- **When both sides of a request have a response, the two are
+  compared** (§8). The comparison runs off the async loop, as checks do.
+  A side with no response (not sent, send error) means no comparison.
+- **Cost, accepted (mine):** a response's headers and body are kept
+  until the other side's response for that request lands, so a side that
+  is far ahead holds that many bodies in memory. No cap in this version;
+  #347 is the later task for one ("a memory cap to pause requests if its
+  hit", you).
+- Ctrl+C: nothing more starts on either side, sends in flight are
+  dropped, a request without both sides finished is skipped, exit 130,
+  as today.
+- The run's `elapsed_ms` is its wall-clock time.
+
+## 7. What passes
+
+| Both sides passed their checks | Comparison | The request |
+|---|---|---|
+| yes | match | **passes** |
+| yes | differs | fails |
+| no (either side) | match, differs, or none | fails |
+
+- "a request should only be a 'match' if both sides actually passed
+  their checks. meaning if both sides failed with the exact same thing,
+  we shouldt then count that as a pass" (you). The comparison is still
+  worked out and shown when both sides got a response, so a row can read
+  `✗ 404 │ ✗ 404  match` and fail.
+- "i suppose maybe that choice could be an option" (you). Left out
+  (mine): a request that is meant to fail can say so with
+  `status = 404` in its `[checks]`, and then both sides pass.
+- A side "passed its checks" by today's rule: it was sent, and its
+  status and every check passed.
+- **Per-side time totals** at the end "should only include requests
+  where the request passed its checks on both sides" (you): for each
+  side, the sum of its `elapsed_ms` over those requests, whether or not
+  they matched.
+
+## 8. What is compared
+
+Times are never compared.
+
+### 8.1 `exact`
+
+- **Status:** the two codes are equal.
+- **Headers:** every response header, minus the skip list ("all of them
+  minus a skip list", mine (approved)). Names compare without case;
+  values compare as the strings shown. A header sent more than once
+  compares as its list of values in order. The skip list is `date`,
+  `age` and `content-length` (built in), plus `skip_headers` from
+  `project.toml` and from the request file. (`content-length`: mine. The
+  body comparison covers it, and a skipped body path would otherwise
+  make it differ.)
+- **Body:**
+  - Both bodies read as JSON (`JqDocument::parse`, so NDJSON and SSE
+    streams count, as a sequence of values): the skip paths are removed
+    from every value on both sides, then the values must be equal as
+    JSON values. Key order and whitespace are not compared; numbers
+    compare as jq's `==` does; array order and length are (mine). A
+    stream must have the same number of values, compared in order.
+  - **An SSE body is compared by its events' JSON data only** (mine,
+    from the builder check): that is what `JqDocument::parse` keeps.
+    Event names, ids, comments and events whose data isn't JSON
+    (`[DONE]`) are not compared, so two streams that differ only there
+    match. A known limit, named in the guide; no second comparison path
+    for SSE in this version.
+  - Neither reads as JSON: the bytes are equal.
+  - One reads as JSON and the other doesn't: differs.
+  - Skip paths apply only to JSON bodies.
+
+### 8.2 `shape`
+
+- **Status:** equal (mine).
+- **Headers:** only `content-type`, and only its media type
+  (`application/json`), not its parameters (mine).
+- **Body:** both read as JSON: after removing the skip paths, the two
+  have the same shape. Otherwise nothing more is compared (mine).
+- **Shape** is loose about nulls and gaps (mine (approved), from the
+  builder check; "more like a javascript == instead of ===", you). Two
+  services with different data should match unless their structure
+  differs, and a null is data.
+  - An array is the merged shape of its items: its length is not
+    compared, and an empty array matches any array. A stream's values
+    merge as an array's items do.
+  - At each position a side has the set of kinds seen there across the
+    merged items: boolean, number, string, object, array. Null is not a
+    kind.
+  - **Kinds:** a position where either side saw only nulls matches
+    whatever the other side has. Otherwise the two sets of kinds must be
+    equal: a string against a number differs, and so does "always a
+    string" against "a string in some items, a number in others".
+  - **Keys:** an object's keys are every key seen in any of the merged
+    items, so a key that some items lack still counts as present. A key
+    one side has and the other never has differs.
+  - Objects and arrays seen on both sides are compared inside in the
+    same way.
+
+### 8.3 Skip paths
+
+- A `skip` entry is a jq path expression such as `.timestamp` or
+  `.items[].id`, removed from a value as jq's `del` removes it, by the
+  jq engine. No new path language.
+- An entry that finds nothing in a body, or that jq can't apply to that
+  body (`.items[]` where there is no `items`, or it is a string),
+  removes nothing from it and is no error (mine). Before building this,
+  probe how jaq's `del` behaves on such paths; the rule is the
+  requirement, the jq spelling that gets it is the builder's.
+- Each removal is bound by the project's jq limit (`jq_limit`). One that
+  is stopped at the limit fails the comparison with a line saying so.
+- An entry that doesn't compile is not a read error (as a `[checks]` jq
+  filter that doesn't compile is not, suite checks R5): `postui check`
+  reports it, and in a compare run the request's comparison fails with a
+  line naming the entry (mine).
+
+## 9. `[compare]` in the files
+
+```toml
+[compare]
+skip_headers = ["x-request-id", "etag"]
+skip = ['.timestamp', '.items[].id']
+```
+
+- The table may sit in `project.toml`, for every request, and in a
+  request file, for that request. The two add together (mine
+  (approved), approach A).
+- Both keys are optional lists of strings. Any other key, or a value
+  that isn't a list of strings, refuses the read, as the rest of both
+  files does. Entries are trimmed; one listed twice reads once.
+- An ordinary run never looks at it.
+- **The app carries it unseen** (mine (approved)): every path that
+  writes a request file or `project.toml` keeps the table as read
+  (save, rename, move, duplicate, undo and redo, the project settings
+  screen's whole-file write, `postui edit`'s paths). The suite checks
+  spec's R10 and its tests are the pattern.
+- **Cost, accepted (mine (approved)):** postui 0.5.1 and older can't
+  read a request file or a `project.toml` that has the table (unknown
+  keys are refused).
+
+## 10. Saying what differs
+
+"ideally we can say something about what differs" (you). The lines
+(mine), each a single line, values masked and clipped as a failed
+check's are:
+
+| Difference | Line |
+|---|---|
+| Status | `status differs: 404 vs 204` |
+| A header's value | `header cache-control differs: no-store vs max-age=60` |
+| A header on one side | `header etag only on v1` |
+| JSON value, `exact` | `body differs at .items[3].email (and 4 more)` |
+| A key on one side | `body differs at .total: only on v2` |
+| Array length, `exact` | `body differs at .items: 5 items vs 7` |
+| Shape, kinds | `shape differs at .items[].id: string vs number` |
+| Shape, a key on one side | `shape differs at .items[].email: only on v1` |
+| Text that isn't JSON | `body differs from line 12` |
+| Other bytes | `body differs (1.2 KB vs 1.3 KB)` |
+| JSON on one side only | `body differs: JSON on v1, not on v2` |
+| A skip entry | `compare: skip '.x[' doesn't compile: <jq's message>` |
+
+- Under a row: the status line if any, the first header line with
+  `(and N more)` when there are more, and the first body line with its
+  count. The JSON report carries the list (§12).
+- Side names in these lines are the side labels (§5).
+
+## 11. The live view
+
+```
+postui suite  env v1 ↔ v2  space all  compare exact  · 40 requests · 3 at a time each side
+
+main
+  accounts/
+    ✓ GET    Get user      ✓ 200  120 ms │ ✓ 200  131 ms  match
+    ✗ GET    List users    ✓ 200   80 ms │ ✓ 200  310 ms  differs
+        body differs at .items[3].email (and 4 more)
+    ✗ DELETE Remove user   ✗ 404   35 ms │ ✗ 404   40 ms  match
+        v1: check failed: status 404, expected 200
+        v2: check failed: status 404, expected 200
+    ✗ GET    Stats         ✓ 200   90 ms │ ! not sent
+        v2: connection refused
+    ⠹ PUT    Update user   ✓ 200  0.2 s  │ ⠹      2.1 s
+    · GET    Search        ✓ 200   60 ms │ ·
+    … 31 more
+
+ v1  ██████████████░░░░░░  34 of 40 ·  4.9 s
+ v2  ███████░░░░░░░░░░░░░  17 of 40 ·  4.9 s
+```
+
+- **Header line:** as today's, with `env <A> ↔ <B>` (one name when both
+  sides use the same environment), `compare exact|shape`, and
+  `N at a time each side` (or `one at a time each side`). After the
+  space it names every selector whose pick differs between the sides
+  with both options (`region east ↔ west`), every variable given by a
+  one-side flag by name only, and, as today, a pick both sides share
+  that differs from the saved one (mine).
+- **A row:** the request's icon, method and name as today, then side
+  A's cell, `│`, side B's cell, then `match` (green) or `differs` (red)
+  once both sides have a response. No URL (mine: there are two).
+- **A side's cell** ("we probably need to indicate if either side
+  failed its checks as well as the match status", you): `·` waiting; a
+  spinner and the running time in flight; `✓` or `✗` for that side's
+  checks, then its status and time, colored as today (the time red when
+  `max_elapsed_ms` failed); `! not sent` when it was never sent or the
+  send failed, with the reason under the row.
+- **The row's icon:** `·` until either side starts, a spinner until
+  both sides have landed, then `✓` when the request passes (§7), else
+  `✗`. A broken request file is one `!` row with its error, as today.
+- **Under a final row,** in this order: each side's send error or
+  failed checks, prefixed with the side label, then the difference lines
+  (§10).
+- **What is final** (mine (approved), approach 1): a row is printed for
+  good once both sides have landed, and so is every line above the first
+  request either side hasn't finished. The band is from there down. It
+  is never taller than the screen: rows that don't fit are left out and
+  `… N more` stands for them, whatever state they are in. A row the
+  faster side finished below the band shows already filled when the band
+  reaches it.
+- **No throttle.** The compare view never asks a side to wait.
+- **The bars** (mine (approved), from the animation): one line per side
+  under the band: the side label, a bar of its finished requests,
+  `N of M`, and that side's wall-clock time so far, which stops and
+  reads `done` when the side finishes.
+- **The finish:**
+
+  ```
+   FAIL   40 requests · 32 passed · 8 failed · 14.7 s
+          v1 14.29 s · v2 36.15 s  (36 requests that passed their checks on both sides)
+  ```
+
+  The badge and first line as today (wall-clock time). The second line
+  is the per-side totals of §7. Then `written to <file>` and the
+  warnings, as today.
+- Ctrl+C, `NO_COLOR`, the hidden cursor, clipping a band row to the
+  width and wrapping a final row's lines: as the ordinary live view.
+
+## 12. Plain text and JSON
+
+Only a compare run gets these; an ordinary run's output is unchanged.
+
+**Plain text** (mine; exact columns are the builder's):
+
+```
+suite  environment v1 / v2  space (all)  compare exact  jobs 3
+200    120 ms  200    131 ms  match    GET     main/users/get
+200    80 ms   200    310 ms  differs  GET     main/users/list
+    body differs at .items[3].email (and 4 more)
+404    35 ms   404    40 ms   match    DELETE  main/users/remove
+    v1: check failed: status 404, expected 200
+    v2: check failed: status 404, expected 200
+200    90 ms   error          -        GET     main/stats
+    v2: connection refused
+
+40 requests, 32 passed, 8 failed, 14700 ms
+v1 14290 ms, v2 36150 ms over the 36 requests that passed their checks on both sides
+```
+
+No URL or size columns (they are in the JSON).
+
+**JSON** (mine):
+
+```json
+{
+  "compare": "exact",
+  "sides": [
+    {"label": "v1", "environment": "v1"},
+    {"label": "v2", "environment": "v2"}
+  ],
+  "space": null,
+  "jobs": 3,
+  "results": [
+    {
+      "request": "main/users/list",
+      "method": "GET",
+      "sides": [
+        {"url": "…", "status": 200, "ttfb_ms": 70, "elapsed_ms": 80,
+         "size": 512, "error": null, "checks": [], "passed": true},
+        {"url": "…", "status": 200, "ttfb_ms": 300, "elapsed_ms": 310,
+         "size": 512, "error": null, "checks": [], "passed": true}
+      ],
+      "match": false,
+      "differences": [
+        {"kind": "body", "at": ".items[3].email", "a": "\"x@a\"", "b": "\"x@b\""}
+      ],
+      "more_differences": 4,
+      "passed": false
+    }
+  ],
+  "totals": {
+    "requests": 40, "passed": 32, "failed": 8, "elapsed_ms": 14700,
+    "compared_requests": 36, "compared_ms": [14290, 36150]
+  },
+  "warnings": [],
+  "output_file": null
+}
+```
+
+- Each entry of a result's `sides` holds what an ordinary result holds
+  for that side. `match` is `null` when there was no comparison.
+- `differences` holds at most 100 entries, `more_differences` the count
+  of the rest. `kind` is `status`, `header`, `body`, `shape` or `skip`;
+  `a` and `b` are the two values as short text (`null` for the side that
+  lacks it), masked and clipped as a failed check's text is.
+- `compared_ms` is the per-side totals of §7, side A first.
+
+## 13. The picker: `-i`
+
+```
+postui suite  my-api
+
+  Compare       ‹ exact      ›
+  Environment   ‹ v1         ›  ‹ v2         ›
+▸ Space         ‹ all        ›
+  customer      ‹ acme       ›  ‹ acme       ›
+  region        ‹ east       ›  ‹ west       ›
+  At once       ‹ 3          ›
+
+  9 requests
+
+  ↑↓ move  ←→ change  tab side  enter run  esc cancel
+```
+
+- A **Compare** row is added at the top: `off`, `exact`, `shape`
+  (mine). It starts at what the command line gave, `off` without
+  `--against` or `--compare`. At `off` the form is today's.
+- With Compare on, the Environment row and every selector row hold two
+  values, side A's and side B's ("a way to set them for both at once if
+  they are the same or to test them individually if needed", you). The
+  selector rows are those of either side's environment; a selector one
+  side doesn't have shows `–` on that side.
+- **Both at once or one side** (mine): Tab on a two-value row moves
+  between *both*, *A* and *B*. On *both*, ←/→ steps the two values
+  together through the options both sides have. On *A* or *B* it steps
+  that side alone. A row starts on *both* when its two values are the
+  same, else on *A*. A row with no option in common has no *both*.
+- Changing a side's environment rebuilds that side's selector values, as
+  changing the environment does today.
+- The run that follows is exactly the one the matching flags would give.
+  `--var`, `--var-a` and `--var-b` pass through as given. Nothing is
+  saved.
+
+## 14. Layers that change
+
+- **`postui-core`:** a `[compare]` table (`skip_headers`, `skip`) on the
+  request model and on the project meta, carried by every writer of
+  those files. A new compare module, pure and without I/O: given the
+  strictness, the two statuses, header lists and bodies, and the skip
+  lists, it gives match or the list of differences. The skip step and
+  the shape walk use the jq engine and its limit; whether the shape walk
+  shares code with `jq/shape.rs` is the builder's call.
+- **`cli/suite`:** the run gains a two-side form: two sessions, two
+  queues, one loop, and a comparison when a request's second side lands.
+  The ordinary run's behaviour must not change; how much of the loop the
+  two forms share is the builder's call. The report types gain the
+  compare report (§12). The live view gains the two-column rows, the
+  rule for what is final, and the bars. The picker gains the Compare row
+  and two-value rows.
+- **`cli/mod.rs`:** the new flags for `suite` only, the usage text, and
+  the dispatch.
+- **`cli/check.rs`:** `postui check` reports a `skip` entry that
+  doesn't compile, in `project.toml` and in request files.
+- File access: none new. `[compare]` comes in through `Project`.
+
+The work splits into pieces that can land in order (mine): the core
+module and the file table; the two-side run with plain text and JSON;
+the live view; the picker; the docs.
+
+## 15. Docs
+
+- `README.md`: a short line beside the suite's.
+- `docs/guide.md`: the compare run, `exact` and `shape`, the `[compare]`
+  table, and two warnings: every request is sent twice, creating and
+  deleting requests included; and two sides that hit the same server
+  share its load, so each is timed while it serves the other.
+- The skill (`skills/postui/SKILL.md` and `reference.md`, the one
+  source `postui skill install` copies): the flags, the JSON's shape,
+  and that a compare run doubles every request's side effects.
+- `CHANGELOG.md`: an Added entry, naming the file-format cost (§9).
+- `SUITE_USAGE` in `cli/mod.rs`.
+
+## 16. Tests
+
+- **Ordinary run unchanged:** the existing suite tests pass untouched;
+  one new test pins that a project with `[compare]` tables runs an
+  ordinary suite exactly as before.
+- **Core compare,** as a table of cases: `exact` and `shape` over
+  status, headers (case, repeats, the built-in skips, `skip_headers`
+  from both files), JSON bodies (key order, numbers, arrays, streams),
+  non-JSON bodies, mixed, skip paths that match, match nothing, don't
+  apply and don't compile, and the jq limit. Each difference line of
+  §10.
+- **Shape:** merged array items and stream values; empty arrays; a
+  position that is null, or only null, on one side matches any kind; a
+  key some items lack still counts; a key one side never has differs;
+  a string against a number differs; mixed kinds on one side against
+  one kind on the other differs.
+- **`[compare]` in files:** read and written back by every writer; bad
+  keys and values refuse the read; lists add together.
+- **The run,** against a test server with two base URLs: each side keeps
+  to `--jobs` (never more in flight on one side); a slow side doesn't
+  delay the other's starts; a side that can't prepare or send still lets
+  the other go; the pass table of §7; the per-side totals count only
+  requests whose checks passed on both sides; both masks apply to
+  difference lines; a cancel.
+- **Flags:** `--against`, `--compare`, the one-side flags, "given
+  twice", a one-side flag without a compare, a `--select` missing on one
+  side naming the side.
+- **Plain text and JSON** of a compare run, as text.
+- **Live rows as text** for each cell state, with and without color and
+  at a few widths; **what is final** as results land out of order on
+  each side; a band taller than the screen with one side far ahead;
+  the bars; the finish.
+- **Picker model:** the Compare row, two-value rows, Tab between both,
+  A and B, stepping both through common options, an environment change
+  on one side.
+- A tmux check of the real live view and picker before merge.
+
+## 17. Rules table
+
+| # | Rule | From |
+|---|---|---|
+| C1 | Two sides, each an environment plus its picks and variables; the two may share an environment | you: "we should be able to pass the same environment with different selections" |
+| C2 | Both sides run at once, each its own run down the list | you: "two lines moving downwards independantly, each side going as the requests complete"; "lets start with always both at once" |
+| C3 | `--jobs N` is N in flight per side | you: "make sure its 3 thread for each environment" |
+| C4 | Neither side ever waits on the other | you: "id rather the requests just keep going" |
+| C5 | Strictness is per run: `exact` or `shape`; default `exact` | mine |
+| C6 | Times are shown, never compared | mine (approved): "show only" |
+| C7 | A request passes only when both sides pass their checks and the responses match | you |
+| C8 | No option to pass when both sides fail alike | mine (the user: "maybe that choice could be an option") |
+| C9 | Per-side time totals count only requests whose checks passed on both sides | you |
+| C10 | A row shows each side's checks mark and the match status | you |
+| C11 | `exact` compares every header minus a skip list | mine (approved): "all of them minus a skip list" |
+| C12 | Built-in header skips: `date`, `age`, `content-length` | `date`, `age`: mine (approved); `content-length`: mine |
+| C13 | `exact` JSON bodies compare as values: key order and whitespace don't count, array order and length do | mine |
+| C14 | `shape`: status, `content-type`'s media type, and the body's shape (§8.2) | mine |
+| C14a | Shape is loose about nulls and gaps: a null matches any kind, a key some items lack counts as present; different kinds, or a key one side never has, differ | mine (approved); you: "more like a javascript == instead of ===" |
+| C15 | Skip lists in `[compare]`, in `project.toml` and request files, added together | mine (approved): "keep A" |
+| C16 | A skip path that doesn't apply removes nothing; one that doesn't compile fails that request's comparison and is a `check` error | mine |
+| C17 | The app carries `[compare]` unseen; older postui can't read such files | mine (approved) |
+| C18 | Rows and reports say what differs (§10) | you: "ideally we can say something about what differs"; the lines: mine |
+| C19 | The live view stays with the slower side; a bar per side shows progress and wall-clock time | mine (approved), after the animation: "good" |
+| C20 | `--select`/`--var` set both sides; `--select-a/-b`, `--var-a/-b` set one; no requirement that picks be the same | mine |
+| C21 | A compare run is one given `--against` or `--compare`; side B defaults to side A's environment | mine |
+| C22 | Side labels are the environments' names when they differ, else `A` and `B` | mine |
+| C23 | The picker gets a Compare row and two-value rows stepped together or one side at a time | you: "set them for both at once if they are the same or to test them individually if needed"; the form: mine |
+| C24 | An ordinary run is unchanged | mine |
+
+## 18. `mine` choices, for veto
+
+Calls made while writing this that the user has not seen:
+
+1. The flag names: `--against`, `--compare`, `--select-a`, `--select-b`,
+   `--var-a`, `--var-b` (C20, C21).
+2. `--compare` alone compares an environment with itself, and two
+   identical sides are allowed (§4).
+3. `content-length` joins `date` and `age` as a built-in header skip
+   (C12).
+4. An `exact` JSON body compares as values, not bytes: key order and
+   whitespace don't count (C13).
+5. `shape` also requires the same status, compares only the media type
+   of `content-type`, and compares nothing in a body that isn't JSON
+   (C14). In the loose rule (C14a), my reading of where it stops: kinds
+   other than null still have to agree, so a string against a number
+   differs, and so does one kind against a mix of kinds.
+6. A skip path that doesn't compile fails that request's comparison
+   rather than refusing the file (C16).
+7. Responses wait in memory for their other side, with no cap (§6).
+8. No URL in a compare row or in the plain text; the JSON has both
+   (§11, §12).
+9. The picker's Compare row, so `suite -i` can turn a compare on, and
+   Tab to move between both, A and B (C23).
+10. Side labels fall back to `A` and `B` when both sides use one
+    environment (C22).
+11. An `exact` run compares an SSE body by its events' JSON data only;
+    event names, ids, comments and non-JSON events are not compared
+    (§8.1).
+
+## 19. Left to the builder
+
+- How the two-side run shares code with the ordinary one, and the shape
+  of the watch it reports to.
+- The jq spelling of the skip step, after probing jaq (§8.3).
+- Column widths, the bar's width on a narrow terminal, and what a very
+  short terminal drops first.
+- The plain text's exact columns and the JSON field order.
+- The header line's exact wording for picks and variables that differ.
+- How array differences are listed past a length mismatch.
+- The order the pieces of §14 land in, and the plan's task split.

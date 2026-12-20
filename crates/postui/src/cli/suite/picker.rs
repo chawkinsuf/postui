@@ -5,7 +5,14 @@
 //! around it. Nothing the form chooses is written: the project is opened
 //! read-only, and the picks only become the run's `--env`, `--select`s,
 //! `--space` and `--jobs`.
+//!
+//! A Compare row on top makes it a compare run's form (suite compare spec
+//! 2026-12-20 §13): the Environment and selector rows then hold a value per
+//! side, stepped together or a side at a time, and the picks become each
+//! side's options as `--against`, `--compare` and the one-side flags would
+//! give them. At `off` the form is the one above.
 
+use super::compare::{CompareOpts, on_side};
 use super::live::{put, wipe};
 use super::paint::{Seg, Tone, fit, pad_right, paint, printable, width};
 use crate::cli::read::{displayed, match_env, no_such_space};
@@ -17,14 +24,20 @@ use crossterm::event::{Event, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyM
 use crossterm::queue;
 use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
 use futures::StreamExt;
+use postui_core::compare::Strictness;
 use postui_core::project::Project;
 use postui_core::varmodel::{self, EnvData};
 use std::io::Write;
 
 /// What a selector with no selection shows as its first value.
 const NONE: &str = "(none)";
+/// What a two-value row shows for a side whose environment lacks the
+/// selector.
+const LACKS: &str = "–";
 /// At once offers 1 to this, then what `--jobs` gave if larger.
 const AT_ONCE: usize = 16;
+/// The Compare row's values after `off`, in order.
+const STRICTNESS: [Strictness; 2] = [Strictness::Exact, Strictness::Shape];
 
 /// A selector's options in one environment (or all of them, if shared) and
 /// the option selected for it.
@@ -118,6 +131,8 @@ pub(super) enum Key {
     Down,
     Left,
     Right,
+    /// Moves a two-value row's focus between both, A and B.
+    Tab,
     Enter,
     Cancel,
     Interrupt,
@@ -133,31 +148,31 @@ pub(super) enum Done {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
+    Compare,
     Env,
     Space,
     Selector,
     Jobs,
 }
 
-/// One row: its label, its values and which one is showing.
-struct Row {
-    label: String,
-    kind: Kind,
+/// One side's value on a row: what it steps through and which one shows.
+#[derive(Clone, PartialEq)]
+struct Cell {
     values: Vec<String>,
     at: usize,
     /// `values[0]` is `(none)`: the selector has no selection.
     none: bool,
 }
 
-impl Row {
-    fn plain(label: &str, kind: Kind, values: Vec<String>, at: usize) -> Row {
-        Row { label: label.to_string(), kind, values, at, none: false }
+impl Cell {
+    fn plain(values: Vec<String>, at: usize) -> Cell {
+        Cell { values, at, none: false }
     }
 
-    /// The selector's row: its option from the last of `selects` to name it
+    /// A selector's value: its option from the last of `selects` to name it
     /// (the one the run applies) if the environment has that option, else
     /// the selected one; with neither, `(none)` comes first.
-    fn selector(choice: &SelectorChoices, selects: &[(String, String)]) -> Row {
+    fn selector(choice: &SelectorChoices, selects: &[(String, String)]) -> Cell {
         let has = |option: &&String| choice.options.contains(option);
         let given = selects.iter().rfind(|(name, _)| *name == choice.name).map(|(_, o)| o);
         let pick = given.filter(has).or(choice.saved.as_ref().filter(has));
@@ -169,32 +184,145 @@ impl Row {
                 (0, true)
             }
         };
-        Row { label: choice.name.clone(), kind: Kind::Selector, values, at, none }
+        Cell { values, at, none }
+    }
+
+    fn value(&self) -> &str {
+        &self.values[self.at]
     }
 
     fn unset(&self) -> bool {
         self.none && self.at == 0
     }
+
+    /// The next value, or the one before, wrapping.
+    fn step(&mut self, forward: bool) {
+        let n = self.values.len();
+        self.at = if forward { (self.at + 1) % n } else { (self.at + n - 1) % n };
+    }
+
+    /// `values[i]` when it is an option: not the `(none)` placeholder.
+    fn option(&self, i: usize) -> Option<&str> {
+        (!(self.none && i == 0)).then(|| self.values[i].as_str())
+    }
+
+    /// Where option `option` is, the placeholder never matching.
+    fn find(&self, option: &str) -> Option<usize> {
+        (0..self.values.len()).find(|&i| self.option(i) == Some(option))
+    }
+
+    /// Whether the two have an option in common.
+    fn shares(&self, other: &Cell) -> bool {
+        (0..self.values.len()).any(|i| self.option(i).is_some_and(|o| other.find(o).is_some()))
+    }
 }
 
-/// The picker's model: rows, the cursor and the starting `--select`s.
+/// Steps `a` to its next option (or the one before), wrapping in its own
+/// order, that `b` has too, and `b` to that option: a two-value row stepped
+/// on both, through the options both sides have (spec §13). The `(none)`
+/// placeholder is no option.
+fn step_both(a: &mut Cell, b: &mut Cell, forward: bool) {
+    let n = a.values.len();
+    for k in 1..=n {
+        let i = if forward { (a.at + k) % n } else { (a.at + n - k) % n };
+        if let Some(j) = a.option(i).and_then(|option| b.find(option)) {
+            (a.at, b.at) = (i, j);
+            return;
+        }
+    }
+}
+
+/// Which of a two-value row's values ←/→ step, and are toned (spec §13).
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Focus {
+    Both,
+    A,
+    B,
+}
+
+impl Focus {
+    /// Whether it takes in side `side`, 0 for A.
+    fn has(self, side: usize) -> bool {
+        match self {
+            Focus::Both => true,
+            Focus::A => side == 0,
+            Focus::B => side == 1,
+        }
+    }
+}
+
+/// One row: its label and its value, or its two.
+struct Row {
+    label: String,
+    kind: Kind,
+    /// Side A's value, then side B's. Side B's is there only on a two-value
+    /// row: the Environment and selector rows while Compare is on. On a
+    /// selector row, a side whose environment lacks the selector has none.
+    cells: [Option<Cell>; 2],
+    /// What ←/→ step on a two-value row.
+    focus: Focus,
+}
+
+impl Row {
+    fn plain(label: &str, kind: Kind, values: Vec<String>, at: usize) -> Row {
+        let cells = [Some(Cell::plain(values, at)), None];
+        Row { label: label.to_string(), kind, cells, focus: Focus::A }
+    }
+
+    /// Where Tab stops: both, when the two have an option in common (the
+    /// `(none)` placeholder is none), then each side that has a value.
+    fn stops(&self) -> Vec<Focus> {
+        let [a, b] = &self.cells;
+        let common = match (a, b) {
+            (Some(a), Some(b)) => a.shares(b),
+            _ => false,
+        };
+        [(common, Focus::Both), (a.is_some(), Focus::A), (b.is_some(), Focus::B)]
+            .into_iter()
+            .filter_map(|(stops, focus)| stops.then_some(focus))
+            .collect()
+    }
+
+    /// Where the focus starts: on both when the two values are the same
+    /// and both is a stop, else on the first side with a value.
+    fn start(&self) -> Focus {
+        let both = self.stops().contains(&Focus::Both);
+        match &self.cells {
+            [Some(a), Some(b)] if both && a.value() == b.value() => Focus::Both,
+            [Some(_), _] => Focus::A,
+            _ => Focus::B,
+        }
+    }
+}
+
+/// The picker's model: rows, the cursor and each side's starting
+/// `--select`s.
 pub(super) struct Form {
     catalog: Catalog,
-    selects: Vec<(String, String)>,
+    /// Side A's `--select`s, then side B's: what a side's own selector
+    /// values are read with when its environment changes. Side B's are the
+    /// compare run's given, else side A's.
+    selects: [Vec<(String, String)>; 2],
+    /// What turning Compare on applies over a copy of side A: the
+    /// `--select-b`s and the `--against` environment, as given.
+    selects_b: Vec<(String, String)>,
+    against: Option<usize>,
     rows: Vec<Row>,
     cursor: usize,
-    /// How many of the rows after Space are the environment's own selectors.
-    env_rows: usize,
 }
 
 impl Form {
     /// The form for `catalog`, starting at `opts.env` (a slug or a name, as
     /// `--env` takes it) or the project's own, `space` (a slug) or all, the
-    /// selections `opts.selects` gives or the saved ones, and `jobs`.
+    /// selections `opts.selects` gives or the saved ones, and `jobs`. With
+    /// `compare`, Compare starts at its strictness and side B at its
+    /// environment (side A's when it names none) and selections, as the run
+    /// takes them.
     pub(super) fn new(
         catalog: Catalog,
         space: Option<&str>,
         opts: &RunOpts,
+        compare: Option<&CompareOpts>,
         jobs: usize,
     ) -> Result<Form, CliError> {
         let env_at = match opts.env.as_deref() {
@@ -203,6 +331,14 @@ impl Form {
                 // The first, when none is open.
                 (!catalog.envs.is_empty()).then_some(0),
             ),
+        };
+        let b_env_at = match compare.and_then(|c| c.b.env.as_deref()) {
+            Some(wanted) => Some(find_env(&catalog, wanted)?),
+            None => env_at,
+        };
+        let against = match compare.and_then(|c| c.against.as_deref()) {
+            Some(wanted) => Some(find_env(&catalog, wanted)?),
+            None => None,
         };
         let space_at = match space {
             None => 0,
@@ -214,30 +350,142 @@ impl Form {
                     .ok_or_else(|| no_such_space(wanted))?
             }
         };
-        let mut rows = Vec::new();
+        let mut words = vec!["off".to_string()];
+        words.extend(STRICTNESS.iter().map(|s| s.as_str().to_string()));
+        let strictness = compare.and_then(|c| STRICTNESS.iter().position(|s| *s == c.strictness));
+        let compare_at = strictness.map_or(0, |at| at + 1);
+        let mut rows = vec![Row::plain("Compare", Kind::Compare, words, compare_at)];
         if !catalog.envs.is_empty() {
-            let names = catalog.envs.iter().map(|e| e.name.clone()).collect();
-            rows.push(Row::plain("Environment", Kind::Env, names, env_at.unwrap_or(0)));
+            let names: Vec<String> = catalog.envs.iter().map(|e| e.name.clone()).collect();
+            let mut row = Row::plain("Environment", Kind::Env, names.clone(), env_at.unwrap_or(0));
+            if compare.is_some() {
+                row.cells[1] = Some(Cell::plain(names, b_env_at.unwrap_or(0)));
+                row.focus = row.start();
+            }
+            rows.push(row);
         }
         let mut spaces = vec!["all".to_string()];
         spaces.extend(catalog.spaces.iter().map(|(_, name)| name.clone()));
         rows.push(Row::plain("Space", Kind::Space, spaces, space_at));
-        let own = env_at.map_or(&[][..], |at| &catalog.envs[at].selectors[..]);
-        let env_rows = own.len();
-        rows.extend(own.iter().map(|c| Row::selector(c, &opts.selects)));
-        rows.extend(catalog.shared.iter().map(|c| Row::selector(c, &opts.selects)));
         let mut counts: Vec<String> = (1..=AT_ONCE).map(|n| n.to_string()).collect();
         if jobs > AT_ONCE {
             counts.push(jobs.to_string());
         }
         let at = if jobs > AT_ONCE { AT_ONCE } else { jobs.max(1) - 1 };
         rows.push(Row::plain("At once", Kind::Jobs, counts, at));
-        Ok(Form { catalog, selects: opts.selects.clone(), rows, cursor: 0, env_rows })
+        let b = compare.map_or(opts, |c| &c.b);
+        let selects_b = compare.map(|c| c.selects_b.clone()).unwrap_or_default();
+        let selects = [opts.selects.clone(), b.selects.clone()];
+        // The cursor starts on the row below Compare: the form's first
+        // without it.
+        let mut form =
+            Form { catalog, selects: selects.clone(), selects_b, against, rows, cursor: 1 };
+        form.layout(selects.map(Some));
+        Ok(form)
     }
 
-    /// The row the Space row is, and the first selector row after it.
+    /// Side A's value on one-value row `row`.
+    fn at(&self, row: usize) -> usize {
+        self.rows[row].cells[0].as_ref().map_or(0, |cell| cell.at)
+    }
+
+    /// The Compare row's strictness: `None` at `off`.
+    fn strictness(&self) -> Option<Strictness> {
+        self.at(0).checked_sub(1).map(|at| STRICTNESS[at])
+    }
+
+    fn on(&self) -> bool {
+        self.strictness().is_some()
+    }
+
+    /// The Environment row, when the project has environments.
+    fn env_row(&self) -> Option<usize> {
+        (!self.catalog.envs.is_empty()).then_some(1)
+    }
+
+    /// The row the Space row is; the selector rows come after it.
     fn space_row(&self) -> usize {
-        usize::from(!self.catalog.envs.is_empty())
+        1 + usize::from(!self.catalog.envs.is_empty())
+    }
+
+    /// Side `side`'s environment (0 for A), as the Environment row has it.
+    fn env_of(&self, side: usize) -> Option<usize> {
+        self.env_row().and_then(|at| self.rows[at].cells[side].as_ref()).map(|cell| cell.at)
+    }
+
+    /// Whether row `at` holds a value a side: the Environment and selector
+    /// rows, with Compare on.
+    fn two(&self, at: usize) -> bool {
+        self.on() && matches!(self.rows[at].kind, Kind::Env | Kind::Selector)
+    }
+
+    /// Side `side`'s selector picks, in row order: those it has, set.
+    fn picked(&self, side: usize) -> Vec<(String, String)> {
+        self.rows
+            .iter()
+            .filter(|row| row.kind == Kind::Selector)
+            .filter_map(|row| {
+                let cell = row.cells[side].as_ref().filter(|cell| !cell.unset())?;
+                Some((row.label.clone(), cell.value().to_string()))
+            })
+            .collect()
+    }
+
+    /// Rebuilds the selector rows for each side's environment as the
+    /// Environment row has it: side A's own selectors, then those of side
+    /// B's that side A lacks, then the shared ones (spec §13). A side given
+    /// `fresh` `--select`s reads its own selectors' values afresh: what is
+    /// saved in its environment, with those over it. Every other value is
+    /// the one its row had, or, with none, read afresh with the side's
+    /// `fresh` or else its own `--select`s. A row whose values are as they
+    /// were keeps its focus; the others start afresh.
+    fn layout(&mut self, fresh: [Option<Vec<(String, String)>>; 2]) {
+        let sides = if self.on() { 2 } else { 1 };
+        let env = [0, 1].map(|side| {
+            (side < sides).then(|| self.env_of(side)).flatten().map(|at| &self.catalog.envs[at])
+        });
+        let cell = |side: usize, choice: &SelectorChoices, own: bool| {
+            let selects = fresh[side].as_ref().unwrap_or(&self.selects[side]);
+            if own && fresh[side].is_some() {
+                return Cell::selector(choice, selects);
+            }
+            self.rows
+                .iter()
+                .find(|row| row.kind == Kind::Selector && row.label == choice.name)
+                .and_then(|row| row.cells[side].clone())
+                .unwrap_or_else(|| Cell::selector(choice, selects))
+        };
+        let mut names: Vec<&str> = Vec::new();
+        for choice in env.iter().flatten().flat_map(|e| &e.selectors) {
+            if !names.contains(&choice.name.as_str()) {
+                names.push(&choice.name);
+            }
+        }
+        let own = names.iter().map(|name| {
+            let cells = [0, 1].map(|side| {
+                let choice = env[side]?.selectors.iter().find(|c| c.name == *name)?;
+                Some(cell(side, choice, true))
+            });
+            (name.to_string(), cells)
+        });
+        let shared = self.catalog.shared.iter().map(|choice| {
+            let cells = [0, 1].map(|side| (side < sides).then(|| cell(side, choice, false)));
+            (choice.name.clone(), cells)
+        });
+        let rows: Vec<Row> = own
+            .chain(shared)
+            .map(|(label, cells)| {
+                let old = self.rows.iter().find(|r| r.kind == Kind::Selector && r.label == label);
+                let mut row = Row { label, kind: Kind::Selector, cells, focus: Focus::A };
+                row.focus = match old {
+                    Some(old) if old.cells == row.cells => old.focus,
+                    _ => row.start(),
+                };
+                row
+            })
+            .collect();
+        let (first, last) = (self.space_row() + 1, self.rows.len() - 1);
+        self.rows.splice(first..last, rows);
     }
 
     /// Answers `key`; `Some` when the form is over.
@@ -247,6 +495,7 @@ impl Form {
             Key::Down => self.cursor = (self.cursor + 1).min(self.rows.len() - 1),
             Key::Left => self.step(false),
             Key::Right => self.step(true),
+            Key::Tab => self.tab(),
             Key::Enter => return Some(Done::Run),
             Key::Cancel => return Some(Done::Cancel),
             Key::Interrupt => return Some(Done::Interrupt),
@@ -254,23 +503,72 @@ impl Form {
         None
     }
 
-    /// Steps the cursor row's value, wrapping; a new environment rebuilds
-    /// its selector rows from what is saved there (and the `--select`s that
-    /// fit), while the shared rows keep their picks.
-    fn step(&mut self, forward: bool) {
-        let row = &mut self.rows[self.cursor];
-        let n = row.values.len();
-        let before = row.at;
-        row.at = if forward { (row.at + 1) % n } else { (row.at + n - 1) % n };
-        if row.kind == Kind::Env && row.at != before {
-            let first = self.space_row() + 1;
-            let env = &self.catalog.envs[self.rows[0].at];
-            let own: Vec<Row> =
-                env.selectors.iter().map(|c| Row::selector(c, &self.selects)).collect();
-            let old = first..first + self.env_rows;
-            self.env_rows = own.len();
-            self.rows.splice(old, own);
+    /// Moves a two-value cursor row's focus on: both, A, B, skipping those
+    /// it doesn't stop at.
+    fn tab(&mut self) {
+        if !self.two(self.cursor) {
+            return;
         }
+        let row = &mut self.rows[self.cursor];
+        let stops = row.stops();
+        let next = stops.iter().position(|f| *f == row.focus).map_or(0, |at| at + 1);
+        if let Some(focus) = stops.get(next % stops.len().max(1)) {
+            row.focus = *focus;
+        }
+    }
+
+    /// Steps the cursor row's value, wrapping: on a two-value row the
+    /// focused side's, or on both the two together. A side's new
+    /// environment reads its own selectors afresh from what is saved there
+    /// (and its `--select`s that fit), while the other values keep their
+    /// picks. Turning Compare on starts side B as a copy of side A; turning
+    /// it off leaves side A's rows.
+    fn step(&mut self, forward: bool) {
+        let at = self.cursor;
+        let was_on = self.on();
+        let focus = if self.two(at) { self.rows[at].focus } else { Focus::A };
+        let row = &mut self.rows[at];
+        let before = row.cells.clone();
+        if let (Focus::Both, [Some(a), Some(b)]) = (focus, &mut row.cells) {
+            step_both(a, b, forward);
+        } else {
+            for (side, cell) in row.cells.iter_mut().enumerate() {
+                if let Some(cell) = cell.as_mut().filter(|_| focus.has(side)) {
+                    cell.step(forward);
+                }
+            }
+        }
+        let changed = [0, 1].map(|side| row.cells[side] != before[side]);
+        let kind = row.kind;
+        match kind {
+            Kind::Compare if self.on() != was_on => self.turn(self.on()),
+            Kind::Env if changed.contains(&true) => {
+                let fresh = [0, 1].map(|side| changed[side].then(|| self.selects[side].clone()));
+                self.layout(fresh);
+            }
+            _ => {}
+        }
+    }
+
+    /// Compare turned on or off. On, side B starts as a copy of side A: in
+    /// side A's environment, or `--against`'s, with side A's picks and the
+    /// `--select-b`s over them (spec §13). Off, side B is dropped.
+    fn turn(&mut self, on: bool) {
+        if let Some(env) = self.env_row() {
+            let against = self.against;
+            let row = &mut self.rows[env];
+            row.cells[1] = row.cells[0]
+                .clone()
+                .filter(|_| on)
+                .map(|cell| Cell { at: against.unwrap_or(cell.at), ..cell });
+            row.focus = row.start();
+        }
+        let copy = on.then(|| {
+            let mut copy = self.picked(0);
+            copy.extend(self.selects_b.iter().cloned());
+            copy
+        });
+        self.layout([None, copy]);
     }
 
     /// The form as styled lines (spec §7) for a terminal of `cols` × `rows`,
@@ -281,6 +579,11 @@ impl Form {
     /// the height less one, so the next draw can reach the first (as R13):
     /// the blank lines go first, then the count line, the key line and the
     /// title; then only the rows up to the cursor's show.
+    ///
+    /// With Compare on, a two-value row draws side B's value after side
+    /// A's, `–` for a side that lacks the selector, and every value is
+    /// padded to the widest of all so side B's line up (suite compare spec
+    /// §13); the focused value is toned, or both on both.
     pub(super) fn lines(&self, cols: usize, rows: usize) -> Vec<Vec<Seg>> {
         let seg = |text: &str, tone, shrink| Seg::new(text, tone, shrink);
         let title = vec![
@@ -289,32 +592,55 @@ impl Form {
             seg(&printable(&self.catalog.project), Some(Tone::Dim), 1),
         ];
         let label_col = self.rows.iter().map(|r| cells(&printable(&r.label))).max().unwrap_or(0);
+        let widest = |values: &mut dyn Iterator<Item = &String>| {
+            values.map(|v| cells(&printable(v))).max().unwrap_or(0)
+        };
+        let all = self.on().then(|| {
+            widest(
+                &mut self
+                    .rows
+                    .iter()
+                    .flat_map(|r| r.cells.iter().flatten())
+                    .flat_map(|c| &c.values),
+            )
+        });
         let mut form: Vec<Vec<Seg>> = self
             .rows
             .iter()
             .enumerate()
             .map(|(at, row)| {
-                let values: Vec<String> = row.values.iter().map(|v| printable(v)).collect();
-                let widest = values.iter().map(|v| cells(v)).max().unwrap_or(0);
-                let value = &values[row.at];
                 let here = at == self.cursor;
-                vec![
+                let two = self.two(at);
+                let mut line = vec![
                     seg(if here { "▸ " } else { "  " }, None, 0),
                     seg(&pad_right(&printable(&row.label), label_col), Some(Tone::Dim), 3),
-                    seg("  ‹ ", None, 0),
-                    seg(value, here.then_some(Tone::Space), 2),
-                    seg(&pad_right("", widest - cells(value)), None, 1),
-                    seg(" ›", None, 0),
-                ]
+                ];
+                for (side, cell) in row.cells.iter().enumerate().take(if two { 2 } else { 1 }) {
+                    let value = cell.as_ref().map_or(LACKS.to_string(), |c| printable(c.value()));
+                    let wide = all.unwrap_or_else(|| {
+                        cell.as_ref().map_or(0, |c| widest(&mut c.values.iter()))
+                    });
+                    let toned = here && cell.is_some() && (!two || row.focus.has(side));
+                    line.extend([
+                        seg("  ‹ ", None, 0),
+                        seg(&value, toned.then_some(Tone::Space), 2),
+                        seg(&pad_right("", wide.saturating_sub(cells(&value))), None, 1),
+                        seg(" ›", None, 0),
+                    ]);
+                }
+                line
             })
             .collect();
-        let space = &self.rows[self.space_row()];
-        let n = match space.at {
+        let n = match self.at(self.space_row()) {
             0 => self.catalog.counts.iter().sum(),
             at => self.catalog.counts.get(at - 1).copied().unwrap_or(0),
         };
         let count = vec![seg(&format!("  {n} requests"), Some(Tone::Dim), 0)];
-        let hints = [("↑↓", "move"), ("←→", "change"), ("enter", "run"), ("esc", "cancel")];
+        let mut hints = vec![("↑↓", "move"), ("←→", "change")];
+        if self.two(self.cursor) {
+            hints.push(("tab", "side"));
+        }
+        hints.extend([("enter", "run"), ("esc", "cancel")]);
         // As many hints as fit, whole; with not even one, the first, clipped.
         let keys = (1..=hints.len())
             .rev()
@@ -363,24 +689,38 @@ impl Form {
 
     /// What the form chose: the space (`None` for all), `opts` with the
     /// environment (when the project has any) and the selections replaced,
-    /// and how many go at once.
-    pub(super) fn picks(&self, opts: &RunOpts) -> (Option<String>, RunOpts, usize) {
-        let space = match self.rows[self.space_row()].at {
+    /// how many go at once, and with Compare on the compare run: its
+    /// strictness, side B as side A is (from `compare`'s side B, else
+    /// `opts`), `compare`'s one-side names, and the `--against` (by slug)
+    /// and `--select-b`s the form holds. Each side keeps the `vars` it was
+    /// given.
+    pub(super) fn picks(
+        &self,
+        opts: &RunOpts,
+        compare: Option<&CompareOpts>,
+    ) -> (Option<String>, RunOpts, usize, Option<CompareOpts>) {
+        let space = match self.at(self.space_row()) {
             0 => None,
             at => Some(self.catalog.spaces[at - 1].0.clone()),
         };
-        let mut run = opts.clone();
-        if !self.catalog.envs.is_empty() {
-            run.env = Some(self.catalog.envs[self.rows[0].at].slug.clone());
-        }
-        run.selects = self
-            .rows
-            .iter()
-            .filter(|row| row.kind == Kind::Selector && !row.unset())
-            .map(|row| (row.label.clone(), row.values[row.at].clone()))
-            .collect();
-        let jobs = self.rows.last().and_then(|row| row.values[row.at].parse().ok()).unwrap_or(1);
-        (space, run, jobs)
+        let side = |side: usize, given: &RunOpts| {
+            let mut run = given.clone();
+            if let Some(at) = self.env_of(side) {
+                run.env = Some(self.catalog.envs[at].slug.clone());
+            }
+            run.selects = self.picked(side);
+            run
+        };
+        let jobs = self.rows.last().and_then(|row| row.cells[0].as_ref());
+        let jobs = jobs.and_then(|cell| cell.value().parse().ok()).unwrap_or(1);
+        let compare = self.strictness().map(|strictness| CompareOpts {
+            strictness,
+            b: side(1, compare.map_or(opts, |c| &c.b)),
+            one_side_vars: compare.map(|c| c.one_side_vars.clone()).unwrap_or_default(),
+            against: self.against.map(|at| self.catalog.envs[at].slug.clone()),
+            selects_b: self.selects_b.clone(),
+        });
+        (space, side(0, opts), jobs, compare)
     }
 }
 
@@ -405,14 +745,16 @@ fn find_env(catalog: &Catalog, wanted: &str) -> Result<usize, CliError> {
 
 /// What [`pick`] came to.
 pub(in crate::cli) enum Picked {
-    /// Run with these, as if given on the command line.
-    Run { space: Option<String>, opts: RunOpts, jobs: usize },
+    /// Run with these, as if given on the command line: side A's options,
+    /// and side B's with the strictness for a compare run. Boxed, as
+    /// `Command::Suite`'s is, for clippy's `large_enum_variant`.
+    Run { space: Option<String>, opts: RunOpts, jobs: usize, compare: Option<Box<CompareOpts>> },
     /// Nothing is sent: the exit status (1 for Esc or `q`, 130 for Ctrl+C).
     Cancelled(u8),
 }
 
 /// The key a terminal event is, if it is one the form answers: arrows and
-/// `k j h l`, Enter, Esc or `q`, Ctrl+C.
+/// `k j h l`, Tab, Enter, Esc or `q`, Ctrl+C.
 fn key_of(key: KeyEvent) -> Option<Key> {
     if key.modifiers.contains(KeyModifiers::CONTROL) {
         return (key.code == KeyCode::Char('c')).then_some(Key::Interrupt);
@@ -422,6 +764,7 @@ fn key_of(key: KeyEvent) -> Option<Key> {
         KeyCode::Down | KeyCode::Char('j') => Some(Key::Down),
         KeyCode::Left | KeyCode::Char('h') => Some(Key::Left),
         KeyCode::Right | KeyCode::Char('l') => Some(Key::Right),
+        KeyCode::Tab => Some(Key::Tab),
         KeyCode::Enter => Some(Key::Enter),
         KeyCode::Esc | KeyCode::Char('q') => Some(Key::Cancel),
         _ => None,
@@ -452,6 +795,33 @@ impl Drop for RawGuard {
     }
 }
 
+/// The form [`pick`] shows. Each side's `--env` and `--select`s are first
+/// checked by the run's own code, so `-i` refuses what the run without it
+/// would, in its words (spec §7; suite compare spec §4). The catalog is then
+/// read from the project as saved, so that one side's `--select`s are only
+/// that side's starting picks ([`Form::new`] applies them), never the other
+/// side's saved ones.
+fn form_of(
+    g: &Global,
+    space: Option<&str>,
+    opts: &RunOpts,
+    compare: Option<&CompareOpts>,
+    jobs: usize,
+) -> Result<Form, CliError> {
+    match compare {
+        None => {
+            session(g, opts)?;
+        }
+        Some(c) => {
+            session(g, opts).map_err(|e| on_side("A", e))?;
+            session(g, &c.b).map_err(|e| on_side("B", e))?;
+        }
+    }
+    let saved = RunOpts { selects: Vec::new(), ..opts.clone() };
+    let catalog = Catalog::of(&mut session(g, &saved)?.project);
+    Form::new(catalog, space, opts, compare, jobs)
+}
+
 /// Shows the form where the cursor is and reads keys until it is over, then
 /// clears it, so the run starts where the form was (spec §7). `color` is
 /// false under `NO_COLOR`.
@@ -459,14 +829,11 @@ pub(in crate::cli) async fn pick(
     g: &Global,
     space: Option<&str>,
     opts: &RunOpts,
+    compare: Option<&CompareOpts>,
     jobs: usize,
     color: bool,
 ) -> Result<Picked, CliError> {
-    // The run's own checks of `--env` and the `--select`s, so `-i` refuses
-    // what the run without it would (spec §7); the form reads the project
-    // the session opened.
-    let catalog = Catalog::of(&mut session(g, opts)?.project);
-    let mut form = Form::new(catalog, space, opts, jobs)?;
+    let mut form = form_of(g, space, opts, compare, jobs)?;
     let _raw = RawGuard::new()?;
     let mut events = EventStream::new();
     let mut out = std::io::stdout();
@@ -510,8 +877,8 @@ pub(in crate::cli) async fn pick(
     let _ = out.flush();
     Ok(match done {
         Done::Run => {
-            let (space, opts, jobs) = form.picks(opts);
-            Picked::Run { space, opts, jobs }
+            let (space, opts, jobs, compare) = form.picks(opts, compare);
+            Picked::Run { space, opts, jobs, compare: compare.map(Box::new) }
         }
         Done::Cancel => Picked::Cancelled(1),
         Done::Interrupt => Picked::Cancelled(super::INTERRUPTED),
@@ -567,7 +934,91 @@ mod tests {
     }
 
     fn form() -> Form {
-        Form::new(catalog(), None, &opts(None, &[]), 1).unwrap()
+        Form::new(catalog(), None, &opts(None, &[]), None, 1).unwrap()
+    }
+
+    /// Spec §13's sketch: v1 (open) and v2, each with customer acme|globex
+    /// (acme saved) and region, v1's east|west|north (east saved) and v2's
+    /// west|north|south (north saved). No shared selector. Spaces main (6)
+    /// and Admin (3).
+    fn pair() -> Catalog {
+        let env = |slug: &str, regions: &[&str], saved: &str| EnvChoices {
+            slug: slug.into(),
+            name: slug.into(),
+            selectors: vec![
+                sel("customer", &["acme", "globex"], Some("acme")),
+                sel("region", regions, Some(saved)),
+            ],
+        };
+        Catalog {
+            envs: vec![
+                env("v1", &["east", "west", "north"], "east"),
+                env("v2", &["west", "north", "south"], "north"),
+            ],
+            shared: Vec::new(),
+            ..catalog()
+        }
+    }
+
+    /// The compare run `sides` makes of side A's `a`, `--against env` (or
+    /// `--compare` alone with `None`) and `selects_b` as `--select-b`s.
+    fn compare_of(a: &RunOpts, env: Option<&str>, selects_b: &[(&str, &str)]) -> CompareOpts {
+        let selects_b: Vec<(String, String)> =
+            selects_b.iter().map(|(s, o)| (s.to_string(), o.to_string())).collect();
+        let mut b = a.clone();
+        b.env = env.map(str::to_string).or(a.env.clone());
+        b.selects.extend(selects_b.iter().cloned());
+        CompareOpts {
+            strictness: Strictness::Exact,
+            b,
+            one_side_vars: Vec::new(),
+            against: env.map(str::to_string),
+            selects_b,
+        }
+    }
+
+    fn form_with(catalog: Catalog, a: &RunOpts, compare: Option<&CompareOpts>) -> Form {
+        Form::new(catalog, None, a, compare, 1).unwrap()
+    }
+
+    /// The row labelled `label`'s line, on a terminal with room for it all.
+    fn line_of(form: &Form, label: &str) -> String {
+        let after_marker = |l: &str| l.chars().skip(2).collect::<String>();
+        text(form).into_iter().find(|l| after_marker(l).starts_with(label)).unwrap()
+    }
+
+    /// The row labelled `label`'s two values; the second is empty on a
+    /// one-value row.
+    fn values(form: &Form, label: &str) -> (String, String) {
+        let line = line_of(form, label);
+        let mut parts = line
+            .split("‹ ")
+            .skip(1)
+            .map(|p| p.trim_end().trim_end_matches('›').trim_end().to_string());
+        (parts.next().unwrap(), parts.next().unwrap_or_default())
+    }
+
+    fn pair_of(a: &str, b: &str) -> (String, String) {
+        (a.to_string(), b.to_string())
+    }
+
+    /// The values the cursor row `label` shows in `Space` tone: the
+    /// focused one, or both.
+    fn focused(form: &Form, label: &str) -> Vec<String> {
+        let lines = form.lines(200, 100);
+        let line = lines
+            .iter()
+            .find(|l| paint(l, false).chars().skip(2).collect::<String>().starts_with(label))
+            .unwrap();
+        line.iter()
+            .filter(|s| s.tone == Some(Tone::Space))
+            .map(|s| paint(std::slice::from_ref(s), false))
+            .collect()
+    }
+
+    /// Puts the cursor on the row labelled `label`.
+    fn to(form: &mut Form, label: &str) {
+        form.cursor = form.rows.iter().position(|r| r.label == label).unwrap();
     }
 
     /// The plain text of every line on a terminal of `cols` × `rows`.
@@ -604,23 +1055,27 @@ mod tests {
         assert_eq!(value(&plain, "locale"), "fr");
         assert_eq!(value(&plain, "At once"), "1");
         let flagged =
-            Form::new(catalog(), None, &opts(None, &[("customer", "globex")]), 1).unwrap();
+            Form::new(catalog(), None, &opts(None, &[("customer", "globex")]), None, 1).unwrap();
         assert_eq!(value(&flagged, "customer"), "globex");
         // Of a selector given twice, the last, as the run applies it.
         let twice = opts(None, &[("customer", "globex"), ("customer", "acme")]);
-        assert_eq!(value(&Form::new(catalog(), None, &twice, 1).unwrap(), "customer"), "acme");
+        assert_eq!(
+            value(&Form::new(catalog(), None, &twice, None, 1).unwrap(), "customer"),
+            "acme"
+        );
         // An option the environment doesn't have falls back to the saved one.
-        let missing = Form::new(catalog(), None, &opts(None, &[("customer", "nope")]), 1).unwrap();
+        let missing =
+            Form::new(catalog(), None, &opts(None, &[("customer", "nope")]), None, 1).unwrap();
         assert_eq!(value(&missing, "customer"), "acme");
         // `--env` by slug or by name, as `pick_env` matches them.
         for given in ["prod", "Prod", "PROD"] {
-            let form = Form::new(catalog(), None, &opts(Some(given), &[]), 1).unwrap();
+            let form = Form::new(catalog(), None, &opts(Some(given), &[]), None, 1).unwrap();
             assert_eq!(value(&form, "Environment"), "Prod", "{given}");
         }
-        assert!(Form::new(catalog(), None, &opts(Some("qa"), &[]), 1).is_err());
-        let admin = Form::new(catalog(), Some("admin"), &opts(None, &[]), 1).unwrap();
+        assert!(Form::new(catalog(), None, &opts(Some("qa"), &[]), None, 1).is_err());
+        let admin = Form::new(catalog(), Some("admin"), &opts(None, &[]), None, 1).unwrap();
         assert_eq!(value(&admin, "Space"), "Admin");
-        assert!(Form::new(catalog(), Some("nope"), &opts(None, &[]), 1).is_err());
+        assert!(Form::new(catalog(), Some("nope"), &opts(None, &[]), None, 1).is_err());
     }
 
     /// The picker matches `--env` and `--space` through the plain run's own
@@ -629,17 +1084,17 @@ mod tests {
     fn unknown_env_and_space_say_what_the_plain_run_says() {
         let message = |r: Result<Form, CliError>| r.err().unwrap().message;
         assert_eq!(
-            message(Form::new(catalog(), None, &opts(Some("qa"), &[]), 1)),
+            message(Form::new(catalog(), None, &opts(Some("qa"), &[]), None, 1)),
             "no such environment \"qa\"; the environments are dev, prod"
         );
         assert_eq!(
-            message(Form::new(catalog(), Some("nope"), &opts(None, &[]), 1)),
+            message(Form::new(catalog(), Some("nope"), &opts(None, &[]), None, 1)),
             "no such space \"nope\" in this project"
         );
         let mut bare = catalog();
         bare.envs.clear();
         assert_eq!(
-            message(Form::new(bare, None, &opts(Some("qa"), &[]), 1)),
+            message(Form::new(bare, None, &opts(Some("qa"), &[]), None, 1)),
             "no such environment \"qa\"; this project has none"
         );
     }
@@ -647,9 +1102,12 @@ mod tests {
     #[test]
     fn left_right_wrap_and_up_down_stop() {
         let mut form = form();
-        // Up on the first row stays on it.
-        form.press(Key::Up);
-        assert!(text(&form)[2].starts_with("▸ Environment"));
+        // The cursor starts on Environment, below Compare; Up on the first
+        // row, Compare, stays on it.
+        assert!(text(&form)[3].starts_with("▸ Environment"));
+        presses(&mut form, &[Key::Up, Key::Up]);
+        assert!(text(&form)[2].starts_with("▸ Compare"));
+        form.press(Key::Down);
         // Right on Dev (of two) goes to Prod, and wraps back to Dev.
         form.press(Key::Right);
         assert_eq!(value(&form, "Environment"), "Prod");
@@ -690,7 +1148,7 @@ mod tests {
     #[test]
     fn changing_env_reapplies_flags_that_fit() {
         let flags = opts(None, &[("customer", "globex"), ("region", "us")]);
-        let mut form = Form::new(catalog(), None, &flags, 1).unwrap();
+        let mut form = Form::new(catalog(), None, &flags, None, 1).unwrap();
         assert_eq!(value(&form, "customer"), "globex");
         form.press(Key::Right);
         assert_eq!(value(&form, "region"), "us");
@@ -698,10 +1156,10 @@ mod tests {
 
     #[test]
     fn an_unset_selector_offers_none_first() {
-        let mut form = Form::new(catalog(), None, &opts(Some("prod"), &[]), 1).unwrap();
+        let mut form = Form::new(catalog(), None, &opts(Some("prod"), &[]), None, 1).unwrap();
         presses(&mut form, &[Key::Down, Key::Down]);
         assert_eq!(value(&form, "region"), "(none)");
-        let (_, run, _) = form.picks(&opts(None, &[]));
+        let (_, run, _, _) = form.picks(&opts(None, &[]), None);
         assert_eq!(run.selects, [("locale".to_string(), "fr".to_string())]);
         form.press(Key::Right);
         assert_eq!(value(&form, "region"), "eu");
@@ -727,19 +1185,19 @@ mod tests {
         let mut bare = catalog();
         bare.envs.clear();
         bare.active_env = None;
-        let form = Form::new(bare, None, &opts(None, &[]), 1).unwrap();
+        let form = Form::new(bare, None, &opts(None, &[]), None, 1).unwrap();
         let rows = text(&form);
-        assert_eq!(rows[2], "▸ Space    ‹ all   ›");
+        assert_eq!(rows[3], "▸ Space    ‹ all   ›");
         assert!(rows.iter().all(|l| !l.contains("Environment")));
         // No environment to name: the run keeps what was given.
-        let (_, run, _) = form.picks(&opts(None, &[]));
+        let (_, run, _, _) = form.picks(&opts(None, &[]), None);
         assert_eq!(run.env, None);
         assert_eq!(run.selects, [("locale".to_string(), "fr".to_string())]);
     }
 
     #[test]
     fn at_once_offers_one_to_sixteen_and_a_bigger_flag() {
-        let mut form = Form::new(catalog(), None, &opts(None, &[]), 20).unwrap();
+        let mut form = Form::new(catalog(), None, &opts(None, &[]), None, 20).unwrap();
         assert_eq!(value(&form, "At once"), "20");
         presses(&mut form, &[Key::Down; 9]);
         form.press(Key::Left);
@@ -752,18 +1210,20 @@ mod tests {
             .collect();
         assert_eq!(seen[..15], (1..=15).rev().map(|n| n.to_string()).collect::<Vec<_>>());
         assert_eq!(seen[15], "20");
-        let small = Form::new(catalog(), None, &opts(None, &[]), 16).unwrap();
+        let small = Form::new(catalog(), None, &opts(None, &[]), None, 16).unwrap();
         assert_eq!(value(&small, "At once"), "16");
     }
 
     #[test]
     fn picks_become_run_opts() {
-        let mut form = Form::new(catalog(), Some("admin"), &opts(Some("prod"), &[]), 1).unwrap();
+        let mut form =
+            Form::new(catalog(), Some("admin"), &opts(Some("prod"), &[]), None, 1).unwrap();
         // region eu, jobs 4.
         presses(&mut form, &[Key::Down, Key::Down, Key::Right]);
         presses(&mut form, &[Key::Down, Key::Down, Key::Right, Key::Right, Key::Right]);
         let given = opts(None, &[("ignored", "x")]);
-        let (space, run, jobs) = form.picks(&given);
+        let (space, run, jobs, compare) = form.picks(&given, None);
+        assert_eq!(compare, None);
         assert_eq!(space.as_deref(), Some("admin"));
         assert_eq!(run.env.as_deref(), Some("prod"));
         assert_eq!(
@@ -773,7 +1233,7 @@ mod tests {
         assert_eq!((&run.vars, run.show_secrets, run.timeout), (&given.vars, true, given.timeout));
         assert_eq!(jobs, 4);
         // All spaces is no space.
-        assert_eq!(form_all().picks(&given).0, None);
+        assert_eq!(form_all().picks(&given, None).0, None);
     }
 
     fn form_all() -> Form {
@@ -816,6 +1276,7 @@ mod tests {
             [
                 "postui suite  my-api",
                 "",
+                "  Compare      ‹ off   ›",
                 "  Environment  ‹ Dev  ›",
                 "▸ Space        ‹ all   ›",
                 "  customer     ‹ acme   ›",
@@ -829,7 +1290,7 @@ mod tests {
         );
         let mut long = catalog();
         long.shared[0].name = "a-much-longer-selector".into();
-        let rows = text(&Form::new(long, None, &opts(None, &[]), 1).unwrap());
+        let rows = text(&Form::new(long, None, &opts(None, &[]), None, 1).unwrap());
         let at = |l: &String| cells(&l[..l.find('‹').unwrap()]);
         let columns: Vec<usize> = rows.iter().filter(|l| l.contains('‹')).map(at).collect();
         assert!(columns.iter().all(|&c| c == 2 + 22 + 2), "{rows:#?}");
@@ -840,12 +1301,12 @@ mod tests {
     fn the_cursor_value_is_toned() {
         let form = form();
         let lines = form.lines(200, 100);
-        let line = &lines[2];
+        let line = &lines[3];
         let at =
             line.iter().find(|s| paint(std::slice::from_ref(s), false).starts_with("Dev")).unwrap();
         assert_eq!(at.tone, Some(Tone::Space));
         assert_eq!(line[1].tone, Some(Tone::Dim));
-        let other = &lines[3];
+        let other = &lines[4];
         assert!(other.iter().all(|s| s.tone != Some(Tone::Space)));
     }
 
@@ -865,7 +1326,7 @@ mod tests {
     /// count of what it drew is right and nothing is left behind.
     #[test]
     fn the_form_fits_a_narrow_terminal() {
-        for form in [form(), Form::new(long_catalog(), None, &opts(None, &[]), 1).unwrap()] {
+        for form in [form(), Form::new(long_catalog(), None, &opts(None, &[]), None, 1).unwrap()] {
             for cols in [20, 30, 38, 43, 80] {
                 for line in text_in(&form, cols, 100) {
                     assert!(cells(&line) <= cols, "{cols}: {line:?}");
@@ -875,13 +1336,13 @@ mod tests {
         // The key line gives up whole hints from its end; the values clip
         // before the labels do.
         let narrow = text_in(&form(), 38, 100);
-        assert_eq!(narrow[10], "  ↑↓ move  ←→ change  enter run");
-        let long = Form::new(long_catalog(), None, &opts(None, &[]), 1).unwrap();
+        assert_eq!(narrow[11], "  ↑↓ move  ←→ change  enter run");
+        let long = Form::new(long_catalog(), None, &opts(None, &[]), None, 1).unwrap();
         let narrow = text_in(&long, 30, 100);
         assert_eq!(narrow[0], "postui suite  a project with…");
         // Padded to `customer-account`, the widest label.
-        assert!(narrow[2].starts_with(&format!("▸ {}  ‹ D", pad_right("Environment", 16))));
-        assert!(narrow[2].contains('…'), "{narrow:#?}");
+        assert!(narrow[3].starts_with(&format!("▸ {}  ‹ D", pad_right("Environment", 16))));
+        assert!(narrow[3].contains('…'), "{narrow:#?}");
     }
 
     /// Final review I2, as R13 for the band: the form never draws more lines
@@ -891,12 +1352,13 @@ mod tests {
     #[test]
     fn a_short_terminal_drops_lines_and_keeps_the_cursor_row() {
         let form = form();
-        // Five rows: eleven lines with everything.
-        assert_eq!(text_in(&form, 80, 12).len(), 11);
+        // Six rows: twelve lines with everything.
+        assert_eq!(text_in(&form, 80, 13).len(), 12);
         assert_eq!(
-            text_in(&form, 80, 10),
+            text_in(&form, 80, 11),
             [
                 "postui suite  my-api",
+                "  Compare      ‹ off   ›",
                 "▸ Environment  ‹ Dev  ›",
                 "  Space        ‹ all   ›",
                 "  customer     ‹ acme   ›",
@@ -906,14 +1368,15 @@ mod tests {
                 "  ↑↓ move  ←→ change  enter run  esc cancel",
             ]
         );
-        assert!(!text_in(&form, 80, 8).iter().any(|l| l.contains("requests")));
-        assert!(text_in(&form, 80, 8).iter().any(|l| l.contains("esc cancel")));
-        assert_eq!(text_in(&form, 80, 7)[0], "postui suite  my-api");
-        assert!(!text_in(&form, 80, 7).iter().any(|l| l.contains("esc")));
-        assert!(text_in(&form, 80, 6)[0].starts_with("▸ Environment"));
+        assert!(!text_in(&form, 80, 9).iter().any(|l| l.contains("requests")));
+        assert!(text_in(&form, 80, 9).iter().any(|l| l.contains("esc cancel")));
+        assert_eq!(text_in(&form, 80, 8)[0], "postui suite  my-api");
+        assert!(!text_in(&form, 80, 8).iter().any(|l| l.contains("esc")));
+        assert!(text_in(&form, 80, 7)[0].starts_with("  Compare"));
+        assert!(text_in(&form, 80, 7)[1].starts_with("▸ Environment"));
         let mut form = form;
-        for rows in 1..=12 {
-            for cursor in 0..5 {
+        for rows in 1..=13 {
+            for cursor in 0..6 {
                 form.cursor = cursor;
                 let lines = text_in(&form, 80, rows);
                 assert!(lines.len() <= rows.saturating_sub(1).max(1), "{rows}: {lines:#?}");
@@ -924,7 +1387,7 @@ mod tests {
                 );
             }
         }
-        form.cursor = 4;
+        form.cursor = 5;
         assert_eq!(text_in(&form, 80, 3), ["  locale       ‹ fr ›", "▸ At once      ‹ 1  ›"]);
     }
 
@@ -936,13 +1399,13 @@ mod tests {
         c.project = "my\napi".into();
         c.envs[0].name = "D\tev".into();
         c.shared[0].name = "lo\u{1b}cale".into();
-        let form = Form::new(c, None, &opts(None, &[]), 1).unwrap();
+        let form = Form::new(c, None, &opts(None, &[]), None, 1).unwrap();
         let rows = text(&form);
         assert_eq!(rows[0], "postui suite  my?api");
         assert!(rows.iter().any(|l| l.contains("‹ D?ev")), "{rows:#?}");
         assert!(rows.iter().any(|l| l.starts_with("  lo?cale")), "{rows:#?}");
         assert!(rows.iter().all(|l| !l.chars().any(char::is_control)), "{rows:#?}");
-        let (_, run, _) = form.picks(&opts(None, &[]));
+        let (_, run, _, _) = form.picks(&opts(None, &[]), None);
         assert!(run.selects.contains(&("lo\u{1b}cale".to_string(), "fr".to_string())));
     }
 
@@ -981,8 +1444,10 @@ mod tests {
         assert_eq!(catalog.counts, [2, 1]);
     }
 
-    /// The catalog of the project at `root`, as `pick` reads it: from the
-    /// session for `selects`.
+    /// The catalog of the project at `root`, read from a session opened
+    /// with `selects`, so the selections it holds are those with `selects`
+    /// applied. (`pick` itself reads it from a session with none: see
+    /// `form_of`.)
     fn catalog_of(root: &std::path::Path, selects: &[(&str, &str)]) -> Catalog {
         let g = Global { project: Some(root.to_str().unwrap().into()), json: false };
         let mut s = session(&g, &opts(None, selects)).unwrap();
@@ -1026,7 +1491,7 @@ mod tests {
         let refused = |selects: &[(&str, &str)]| {
             let opts = opts(None, selects);
             let g = &g;
-            async move { pick(g, None, &opts, 1, false).await.err().unwrap().message }
+            async move { pick(g, None, &opts, None, 1, false).await.err().unwrap().message }
         };
         assert_eq!(
             refused(&[("regoin", "eu")]).await,
@@ -1072,6 +1537,453 @@ mod tests {
         }
     }
 
+    /// Suite compare spec §13, C24: Compare starts at `off`, and at `off`
+    /// every other row, line and pick is today's; Tab does nothing.
+    #[test]
+    fn compare_starts_off_and_the_form_is_todays() {
+        let mut form = form();
+        let lines = text(&form);
+        assert_eq!(lines[2], "  Compare      ‹ off   ›");
+        assert_eq!(lines[3], "▸ Environment  ‹ Dev  ›");
+        assert_eq!(values(&form, "customer"), pair_of("acme", ""));
+        assert!(lines.iter().all(|l| !l.contains("tab")), "{lines:#?}");
+        form.press(Key::Tab);
+        assert_eq!(text(&form), lines);
+        let (space, run, jobs, compare) = form.picks(&opts(None, &[]), None);
+        assert_eq!((space, jobs, compare), (None, 1, None));
+        assert_eq!(run.env.as_deref(), Some("dev"));
+    }
+
+    /// Turning Compare on starts side B as a copy of side A: its
+    /// environment and its picks, each two-value row holding the same value
+    /// twice; the other rows keep one. `off` again is today's form.
+    #[test]
+    fn turning_compare_on_gives_each_row_two_values() {
+        let mut form = form();
+        let today = text(&form);
+        // customer stepped to globex, then Compare on.
+        presses(&mut form, &[Key::Down, Key::Down, Key::Right]);
+        presses(&mut form, &[Key::Up, Key::Up, Key::Up, Key::Right]);
+        assert_eq!(value(&form, "Compare"), "exact");
+        assert_eq!(values(&form, "Environment"), pair_of("Dev", "Dev"));
+        assert_eq!(values(&form, "customer"), pair_of("globex", "globex"));
+        assert_eq!(values(&form, "locale"), pair_of("fr", "fr"));
+        for one in ["Compare", "Space", "At once"] {
+            assert_eq!(values(&form, one).1, "", "{one}");
+        }
+        form.press(Key::Right);
+        assert_eq!(value(&form, "Compare"), "shape");
+        // Off, customer back to acme, the cursor back on Environment.
+        presses(&mut form, &[Key::Right, Key::Down, Key::Down, Key::Down, Key::Left]);
+        presses(&mut form, &[Key::Up, Key::Up]);
+        assert_eq!(text(&form), today);
+        // From another environment, side B starts there too.
+        let mut form = form_all();
+        presses(&mut form, &[Key::Right, Key::Up, Key::Right]);
+        assert_eq!(values(&form, "Environment"), pair_of("Prod", "Prod"));
+        assert_eq!(values(&form, "region"), pair_of("(none)", "(none)"));
+    }
+
+    /// Tab on a two-value row moves between A, B and both, and the key line
+    /// says so on those rows only.
+    #[test]
+    fn tab_moves_between_both_a_and_b() {
+        let a = opts(None, &[]);
+        let mut form = form_with(catalog(), &a, Some(&compare_of(&a, Some("prod"), &[])));
+        // Dev and Prod differ: the row starts on A.
+        assert_eq!(focused(&form, "Environment"), ["Dev"]);
+        form.press(Key::Tab);
+        assert_eq!(focused(&form, "Environment"), ["Prod"]);
+        form.press(Key::Tab);
+        assert_eq!(focused(&form, "Environment"), ["Dev", "Prod"]);
+        form.press(Key::Tab);
+        assert_eq!(focused(&form, "Environment"), ["Dev"]);
+        assert!(text(&form).last().unwrap().contains("  tab side  "));
+        // Space has one value: no hint, and Tab changes nothing.
+        form.press(Key::Down);
+        let before = text(&form);
+        assert!(!before.last().unwrap().contains("tab"), "{before:#?}");
+        form.press(Key::Tab);
+        assert_eq!(text(&form), before);
+        // The same values start on both.
+        let same = form_with(catalog(), &a, Some(&compare_of(&a, None, &[])));
+        assert_eq!(focused(&same, "Environment"), ["Dev", "Dev"]);
+    }
+
+    /// On both, ←/→ steps the two together through the options both sides
+    /// have, in side A's order.
+    #[test]
+    fn both_steps_the_two_through_their_common_options() {
+        let a = opts(None, &[("region", "west")]);
+        let mut form = form_with(pair(), &a, Some(&compare_of(&a, Some("v2"), &[])));
+        to(&mut form, "region");
+        assert_eq!(values(&form, "region"), pair_of("west", "west"));
+        assert_eq!(focused(&form, "region"), ["west", "west"]);
+        form.press(Key::Right);
+        assert_eq!(values(&form, "region"), pair_of("north", "north"));
+        // Past side A's last, east is skipped: side B has none.
+        form.press(Key::Right);
+        assert_eq!(values(&form, "region"), pair_of("west", "west"));
+        form.press(Key::Left);
+        assert_eq!(values(&form, "region"), pair_of("north", "north"));
+    }
+
+    /// On A or B, ←/→ steps that side alone, through all its options.
+    #[test]
+    fn a_side_steps_alone() {
+        let a = opts(None, &[("region", "west")]);
+        let mut form = form_with(pair(), &a, Some(&compare_of(&a, Some("v2"), &[])));
+        to(&mut form, "region");
+        form.press(Key::Tab);
+        form.press(Key::Right);
+        assert_eq!(values(&form, "region"), pair_of("north", "west"));
+        form.press(Key::Right);
+        assert_eq!(values(&form, "region"), pair_of("east", "west"));
+        form.press(Key::Tab);
+        assert_eq!(focused(&form, "region"), ["west"]);
+        presses(&mut form, &[Key::Right, Key::Right]);
+        assert_eq!(values(&form, "region"), pair_of("east", "south"));
+        // The environment too: v1 and v2 start on A; B alone back to v1.
+        to(&mut form, "Environment");
+        form.press(Key::Tab);
+        form.press(Key::Left);
+        assert_eq!(values(&form, "Environment"), pair_of("v1", "v1"));
+    }
+
+    /// A row whose two sides have no option in common has no both: Tab
+    /// goes between A and B.
+    #[test]
+    fn no_common_option_has_no_both() {
+        let mut c = pair();
+        c.envs[0].selectors[1].options = vec!["east".into()];
+        c.envs[1].selectors[1].options = vec!["south".into()];
+        c.envs[1].selectors[1].saved = Some("south".into());
+        let a = opts(None, &[]);
+        let mut form = form_with(c, &a, Some(&compare_of(&a, Some("v2"), &[])));
+        to(&mut form, "region");
+        assert_eq!(values(&form, "region"), pair_of("east", "south"));
+        assert_eq!(focused(&form, "region"), ["east"]);
+        form.press(Key::Tab);
+        assert_eq!(focused(&form, "region"), ["south"]);
+        form.press(Key::Tab);
+        assert_eq!(focused(&form, "region"), ["east"]);
+    }
+
+    /// The selector rows are side A's own, then side B's, then the shared
+    /// ones; a side whose environment lacks one shows `–` there, can't be
+    /// focused or stepped, and sends no pick for it.
+    #[test]
+    fn a_selector_one_side_lacks_shows_a_dash() {
+        let a = opts(None, &[]);
+        let c = compare_of(&a, Some("prod"), &[]);
+        let mut form = form_with(catalog(), &a, Some(&c));
+        let labels: Vec<&str> = form.rows.iter().map(|r| r.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            ["Compare", "Environment", "Space", "customer", "region", "locale", "At once"]
+        );
+        assert_eq!(values(&form, "customer"), pair_of("acme", "–"));
+        assert_eq!(values(&form, "region"), pair_of("–", "(none)"));
+        to(&mut form, "customer");
+        assert_eq!(focused(&form, "customer"), ["acme"]);
+        form.press(Key::Tab);
+        assert_eq!(focused(&form, "customer"), ["acme"]);
+        form.press(Key::Right);
+        assert_eq!(values(&form, "customer"), pair_of("globex", "–"));
+        to(&mut form, "region");
+        assert_eq!(focused(&form, "region"), ["(none)"]);
+        form.press(Key::Tab);
+        form.press(Key::Right);
+        assert_eq!(values(&form, "region"), pair_of("–", "eu"));
+        let (_, run, _, compare) = form.picks(&a, Some(&c));
+        assert_eq!(run.selects, [pair_of("customer", "globex"), pair_of("locale", "fr")]);
+        assert_eq!(compare.unwrap().b.selects, [pair_of("region", "eu"), pair_of("locale", "fr")]);
+    }
+
+    /// Stepping one side's environment reads that side's own selectors
+    /// afresh from what is saved there; the other side's values, and the
+    /// shared ones, stay as they were.
+    #[test]
+    fn stepping_one_sides_environment_rebuilds_only_that_side() {
+        let a = opts(None, &[]);
+        let mut form = form_with(catalog(), &a, Some(&compare_of(&a, None, &[])));
+        // Side B's customer to globex, side A's locale to en.
+        to(&mut form, "customer");
+        presses(&mut form, &[Key::Tab, Key::Tab, Key::Right]);
+        to(&mut form, "locale");
+        presses(&mut form, &[Key::Tab, Key::Left]);
+        assert_eq!(values(&form, "customer"), pair_of("acme", "globex"));
+        assert_eq!(values(&form, "locale"), pair_of("en", "fr"));
+        // Side A to Prod.
+        to(&mut form, "Environment");
+        presses(&mut form, &[Key::Tab, Key::Right]);
+        assert_eq!(values(&form, "Environment"), pair_of("Prod", "Dev"));
+        assert_eq!(values(&form, "customer"), pair_of("–", "globex"));
+        assert_eq!(values(&form, "region"), pair_of("(none)", "–"));
+        assert_eq!(values(&form, "locale"), pair_of("en", "fr"));
+        // Back to Dev: side A's customer is the saved acme again.
+        form.press(Key::Left);
+        assert_eq!(values(&form, "customer"), pair_of("acme", "globex"));
+        // Both to Prod: both read afresh.
+        presses(&mut form, &[Key::Tab, Key::Tab, Key::Right]);
+        assert_eq!(values(&form, "Environment"), pair_of("Prod", "Prod"));
+        assert_eq!(values(&form, "region"), pair_of("(none)", "(none)"));
+        assert!(text(&form).iter().all(|l| !l.contains("customer")));
+    }
+
+    /// Each side's run options: its environment and picks, the `vars` it
+    /// was given, and the compare run's strictness and one-side names.
+    #[test]
+    fn picks_give_each_side_its_own_run_opts() {
+        let a = opts(None, &[]);
+        let mut c = compare_of(&a, Some("v2"), &[("region", "west")]);
+        c.b.vars = vec![pair_of("v", "2")];
+        c.one_side_vars = vec!["v".into()];
+        let mut form = Form::new(pair(), Some("admin"), &a, Some(&c), 3).unwrap();
+        // customer on both, to globex.
+        to(&mut form, "customer");
+        form.press(Key::Right);
+        let (space, run, jobs, compare) = form.picks(&a, Some(&c));
+        assert_eq!((space.as_deref(), jobs), (Some("admin"), 3));
+        assert_eq!(run.env.as_deref(), Some("v1"));
+        assert_eq!(run.selects, [pair_of("customer", "globex"), pair_of("region", "east")]);
+        assert_eq!(run.vars, a.vars);
+        let compare = compare.unwrap();
+        assert_eq!(compare.strictness, Strictness::Exact);
+        assert_eq!(compare.b.env.as_deref(), Some("v2"));
+        assert_eq!(compare.b.selects, [pair_of("customer", "globex"), pair_of("region", "west")]);
+        assert_eq!(compare.b.vars, c.b.vars);
+        assert_eq!((compare.b.show_secrets, compare.b.timeout), (true, a.timeout));
+        assert_eq!(compare.one_side_vars, ["v"]);
+        to(&mut form, "Compare");
+        form.press(Key::Right);
+        assert_eq!(form.picks(&a, Some(&c)).3.unwrap().strictness, Strictness::Shape);
+        // Turned on in the form with no compare flag: side B sends with
+        // side A's options, and no names are one side's.
+        let mut form = form_all();
+        presses(&mut form, &[Key::Up, Key::Right]);
+        let compare = form.picks(&a, None).3.unwrap();
+        assert_eq!((compare.b.env.as_deref(), &compare.b.vars), (Some("dev"), &a.vars));
+        assert!(compare.one_side_vars.is_empty());
+    }
+
+    /// Task 7's carried point: with no `--against`, side B runs in side A's
+    /// environment. After `-i` that is the one the form ends with: stepped
+    /// together, or Compare turned on after side A's is stepped, side B's
+    /// is side A's; stepped alone, it is side B's own.
+    #[test]
+    fn with_no_against_side_b_runs_in_the_environment_the_form_ends_with() {
+        let a = opts(None, &[]);
+        let c = compare_of(&a, None, &[]);
+        assert_eq!(c.b.env, None);
+        let envs = |form: &Form, c: Option<&CompareOpts>| {
+            let (_, run, _, compare) = form.picks(&a, c);
+            (run.env, compare.unwrap().b.env)
+        };
+        let prod = || (Some("prod".to_string()), Some("prod".to_string()));
+        let mut form = form_with(catalog(), &a, Some(&c));
+        form.press(Key::Right);
+        assert_eq!(envs(&form, Some(&c)), prod());
+        let mut form = form_all();
+        presses(&mut form, &[Key::Right, Key::Up, Key::Right]);
+        assert_eq!(envs(&form, None), prod());
+        presses(&mut form, &[Key::Down, Key::Tab, Key::Tab, Key::Right]);
+        assert_eq!(envs(&form, None), (Some("prod".to_string()), Some("dev".to_string())));
+    }
+
+    /// The flags start the form: `--against` and `--select-b` give side B's
+    /// values, `--compare` the Compare row, and a side's one-side flag is
+    /// that side's alone; a side B environment the project lacks is
+    /// refused as `--env` is.
+    #[test]
+    fn the_flags_start_the_form() {
+        let a = opts(None, &[]);
+        let c = compare_of(&a, Some("v2"), &[("region", "west")]);
+        let form = form_with(pair(), &a, Some(&c));
+        assert_eq!(value(&form, "Compare"), "exact");
+        assert_eq!(values(&form, "Environment"), pair_of("v1", "v2"));
+        assert_eq!(values(&form, "customer"), pair_of("acme", "acme"));
+        assert_eq!(values(&form, "region"), pair_of("east", "west"));
+        // Without `--select-b`, side B's saved option.
+        let saved = form_with(pair(), &a, Some(&compare_of(&a, Some("v2"), &[])));
+        assert_eq!(values(&saved, "region"), pair_of("east", "north"));
+        let shape = CompareOpts { strictness: Strictness::Shape, ..c.clone() };
+        assert_eq!(value(&form_with(pair(), &a, Some(&shape)), "Compare"), "shape");
+        // `--compare --select-a region=north`: side B is as saved.
+        let a_only = opts(None, &[("region", "north")]);
+        let b = CompareOpts { b: opts(None, &[]), ..compare_of(&a, None, &[]) };
+        assert_eq!(
+            values(&form_with(pair(), &a_only, Some(&b)), "region"),
+            pair_of("north", "east")
+        );
+        let missing = Form::new(pair(), None, &a, Some(&compare_of(&a, Some("v3"), &[])), 1);
+        assert_eq!(
+            missing.err().unwrap().message,
+            "no such environment \"v3\"; the environments are v1, v2"
+        );
+    }
+
+    /// Spec §13's sketch, unpainted at 80×24: two values on the Environment
+    /// and selector rows, each value column as wide as the widest value so
+    /// side B's line up, and `tab side` on a two-value row.
+    #[test]
+    fn lines_draw_two_values_and_the_tab_hint() {
+        let a = opts(None, &[]);
+        let c = compare_of(&a, Some("v2"), &[("region", "west")]);
+        let mut form = Form::new(pair(), None, &a, Some(&c), 3).unwrap();
+        to(&mut form, "region");
+        assert_eq!(
+            text_in(&form, 80, 24),
+            [
+                "postui suite  my-api",
+                "",
+                "  Compare      ‹ exact  ›",
+                "  Environment  ‹ v1     ›  ‹ v2     ›",
+                "  Space        ‹ all    ›",
+                "  customer     ‹ acme   ›  ‹ acme   ›",
+                "▸ region       ‹ east   ›  ‹ west   ›",
+                "  At once      ‹ 3      ›",
+                "",
+                "  9 requests",
+                "",
+                "  ↑↓ move  ←→ change  tab side  enter run  esc cancel",
+            ]
+        );
+        assert_eq!(focused(&form, "region"), ["east"]);
+    }
+
+    /// Review focus 5 for the form: with Compare on, each line is one
+    /// terminal line however narrow, and the form never draws more lines
+    /// than the height less one, the cursor's row always among them.
+    #[test]
+    fn a_narrow_or_short_terminal_still_fits() {
+        let a = opts(None, &[]);
+        let forms = [
+            form_with(pair(), &a, Some(&compare_of(&a, Some("v2"), &[("region", "west")]))),
+            form_with(catalog(), &a, Some(&compare_of(&a, Some("prod"), &[]))),
+            form_with(long_catalog(), &a, Some(&compare_of(&a, Some("prod"), &[]))),
+        ];
+        for mut form in forms {
+            let n = form.rows.len();
+            for cursor in 0..n {
+                form.cursor = cursor;
+                for cols in [20, 30, 38, 43, 80] {
+                    for line in text_in(&form, cols, 100) {
+                        assert!(cells(&line) <= cols, "{cols}: {line:?}");
+                    }
+                }
+                for rows in 1..=14 {
+                    let lines = text_in(&form, 80, rows);
+                    assert!(lines.len() <= rows.saturating_sub(1).max(1), "{rows}: {lines:#?}");
+                    let marked = lines.iter().filter(|l| l.starts_with('▸')).count();
+                    assert_eq!(marked, 1, "{rows} rows, cursor {cursor}: {lines:#?}");
+                }
+            }
+        }
+        // The key line keeps the hints that fit whole, `tab side` among them.
+        let mut form = form_with(pair(), &a, Some(&compare_of(&a, Some("v2"), &[])));
+        to(&mut form, "region");
+        assert_eq!(text_in(&form, 38, 100)[11], "  ↑↓ move  ←→ change  tab side");
+    }
+
+    /// `-i` on a compare run checks each side as the run does, in its
+    /// words, and each side's rows start from its own flags over what is
+    /// saved: side A's `--select-a`s are not side B's.
+    #[test]
+    fn each_side_starts_from_its_own_flags_over_what_is_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        shop(dir.path());
+        let g = Global { project: Some(dir.path().to_str().unwrap().into()), json: false };
+        // `--env dev --compare exact --select-a customer=acme
+        // --select-a locale=en`.
+        let a = opts(Some("dev"), &[("customer", "acme"), ("locale", "en")]);
+        let c = CompareOpts { b: opts(Some("dev"), &[]), ..compare_of(&a, None, &[]) };
+        let form = form_of(&g, None, &a, Some(&c), 1).unwrap();
+        assert_eq!(values(&form, "customer"), pair_of("acme", "globex"));
+        assert_eq!(values(&form, "locale"), pair_of("en", "(none)"));
+        let refused = |a: &RunOpts, b: RunOpts| {
+            let c = CompareOpts { b, ..c.clone() };
+            form_of(&g, None, a, Some(&c), 1).err().unwrap().message
+        };
+        assert_eq!(
+            refused(&a, opts(Some("prod"), &[("region", "nosuch")])),
+            "side B: no such option \"nosuch\" for selector \"region\"; the options are eu"
+        );
+        assert_eq!(
+            refused(&opts(Some("qa"), &[]), opts(None, &[])),
+            "side A: no such environment \"qa\"; the environments are dev, prod"
+        );
+    }
+
+    /// Ruling R22: turning Compare off and on again starts side B from the
+    /// flags as given, carried in from the parse: `--against`'s
+    /// environment and the `--select-b`s over a copy of side A. The picks
+    /// hand both back as the form holds them.
+    #[test]
+    fn turning_compare_on_again_applies_against_and_select_b_as_given() {
+        let a = opts(None, &[]);
+        let c = compare_of(&a, Some("v2"), &[("region", "west")]);
+        let mut form = form_with(pair(), &a, Some(&c));
+        // Off; side A to v2, its region to south; on again.
+        presses(&mut form, &[Key::Up, Key::Left, Key::Down, Key::Right]);
+        presses(&mut form, &[Key::Down, Key::Down, Key::Down, Key::Right]);
+        presses(&mut form, &[Key::Up, Key::Up, Key::Up, Key::Up, Key::Right]);
+        assert_eq!(values(&form, "Environment"), pair_of("v2", "v2"));
+        assert_eq!(values(&form, "region"), pair_of("south", "west"));
+        let compare = form.picks(&a, Some(&c)).3.unwrap();
+        assert_eq!(compare.against.as_deref(), Some("v2"));
+        assert_eq!(compare.selects_b, [pair_of("region", "west")]);
+    }
+
+    /// `--env v1 --against v1`: `--against` was given, so side B goes back
+    /// to v1 when Compare is turned on again, whatever side A is on.
+    #[test]
+    fn an_against_naming_side_as_environment_is_still_against() {
+        let a = opts(Some("v1"), &[]);
+        let c = compare_of(&a, Some("v1"), &[]);
+        let mut form = form_with(pair(), &a, Some(&c));
+        assert_eq!(values(&form, "Environment"), pair_of("v1", "v1"));
+        presses(&mut form, &[Key::Up, Key::Left, Key::Down, Key::Right, Key::Up, Key::Right]);
+        assert_eq!(values(&form, "Environment"), pair_of("v2", "v1"));
+    }
+
+    /// `--compare --select-a region=west --select-b region=west`: the
+    /// `--select-b` is side B's whatever side A has, so it still applies
+    /// when Compare is turned on again after side A's region is stepped.
+    #[test]
+    fn a_select_b_equal_to_a_select_a_still_applies() {
+        let a = opts(None, &[("region", "west")]);
+        let c = compare_of(&opts(None, &[]), None, &[("region", "west")]);
+        let mut form = form_with(pair(), &a, Some(&c));
+        assert_eq!(values(&form, "region"), pair_of("west", "west"));
+        presses(&mut form, &[Key::Up, Key::Left]);
+        presses(&mut form, &[Key::Down, Key::Down, Key::Down, Key::Down, Key::Right]);
+        presses(&mut form, &[Key::Up, Key::Up, Key::Up, Key::Up, Key::Right]);
+        assert_eq!(values(&form, "region"), pair_of("north", "west"));
+    }
+
+    /// Spec §13, "a row with no option in common has no *both*": the
+    /// `(none)` placeholder is no option, so two unset selectors with no
+    /// option in common start on A and Tab goes between A and B.
+    #[test]
+    fn two_unset_selectors_with_no_option_in_common_have_no_both() {
+        let mut c = pair();
+        c.envs[0].selectors[1] = sel("region", &["east"], None);
+        c.envs[1].selectors[1] = sel("region", &["south"], None);
+        let a = opts(None, &[]);
+        let mut form = form_with(c, &a, Some(&compare_of(&a, Some("v2"), &[])));
+        to(&mut form, "region");
+        assert_eq!(values(&form, "region"), pair_of("(none)", "(none)"));
+        assert_eq!(focused(&form, "region"), ["(none)"]);
+        form.press(Key::Right);
+        assert_eq!(values(&form, "region"), pair_of("east", "(none)"));
+        form.press(Key::Tab);
+        form.press(Key::Right);
+        assert_eq!(values(&form, "region"), pair_of("east", "south"));
+        form.press(Key::Tab);
+        assert_eq!(focused(&form, "region"), ["east"]);
+    }
+
     #[test]
     fn keys_map_from_terminal_events() {
         use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -1083,6 +1995,7 @@ mod tests {
         assert_eq!(key(KeyCode::Char('h'), none), Some(Key::Left));
         assert_eq!(key(KeyCode::Char('l'), none), Some(Key::Right));
         assert_eq!(key(KeyCode::Enter, none), Some(Key::Enter));
+        assert_eq!(key(KeyCode::Tab, none), Some(Key::Tab));
         assert_eq!(key(KeyCode::Esc, none), Some(Key::Cancel));
         assert_eq!(key(KeyCode::Char('q'), none), Some(Key::Cancel));
         assert_eq!(key(KeyCode::Char('c'), KeyModifiers::CONTROL), Some(Key::Interrupt));

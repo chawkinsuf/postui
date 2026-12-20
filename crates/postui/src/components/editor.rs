@@ -16,7 +16,7 @@ use edtui::{
 };
 use indexmap::IndexMap;
 use postui_core::model::{
-    Body, Checks, Entry, HttpRequest, JqView, Method, StatusTerm, ViewNameRefusal,
+    Body, Checks, Compare, Entry, HttpRequest, JqView, Method, StatusTerm, ViewNameRefusal,
 };
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -276,6 +276,10 @@ pub struct Editor {
     /// seen. An answer depends on the text alone, so none goes stale;
     /// the draw drops the texts no row holds any more.
     check_compiles: std::collections::HashMap<String, bool>,
+    /// The request's `[compare]` (suite compare spec 2026-12-20 §9): file
+    /// content the app never shows, held so every save writes it back as
+    /// read and an undo step's snapshot puts it back.
+    compare: Compare,
     /// The id the next view gets, a new one or one `load` numbers: past
     /// every id this editor (and any it replaced, [`Self::fresh`]) ever
     /// handed out or took in (a load, a snapshot), so an id never names two views
@@ -504,6 +508,7 @@ impl Default for Editor {
             check_limits: [None; 2],
             check_rows: IndexMap::new(),
             check_compiles: Default::default(),
+            compare: Compare::default(),
             next_view_id: 1,
             env_tls: None,
             params: IndexMap::new(),
@@ -763,6 +768,7 @@ impl Editor {
         self.jq_views = req.jq_views.clone();
         self.jq_current = req.jq_current.clone();
         self.set_checks(&req.checks);
+        self.compare = req.compare.clone();
         self.params = req.params.clone();
         self.headers = req.headers.clone();
         self.variables = req.variables.clone();
@@ -818,6 +824,7 @@ impl Editor {
         let past = self.jq_views.iter().map(|v| v.id + 1).max().unwrap_or(0);
         self.next_view_id = self.next_view_id.max(past);
         self.set_checks(&req.checks);
+        self.compare = req.compare.clone();
         self.params = req.params.clone();
         self.headers = req.headers.clone();
         self.variables = req.variables.clone();
@@ -1012,6 +1019,7 @@ impl Editor {
             jq_views: self.jq_views.clone(),
             jq_current: self.jq_current.clone(),
             checks: self.checks(),
+            compare: self.compare.clone(),
             params: self.params.clone(),
             headers: self.headers.clone(),
             variables: self.variables.clone(),
@@ -7545,6 +7553,29 @@ mod tests {
         let other = HttpRequest { url: "v".into(), ..Default::default() };
         ed.apply_snapshot(&other, None);
         assert!(ed.current_request().checks.is_empty());
+        ed.apply_snapshot(&read, None);
+        assert_eq!(ed.current_request(), read);
+    }
+
+    /// Suite compare spec §9 (C17): the editor carries `[compare]` it never
+    /// shows, as it carries `[checks]`.
+    #[test]
+    fn compare_is_carried_through_load_edit_save_and_snapshot() {
+        let text = "method = \"GET\"\nurl = \"u\"\n\n[compare]\nskip_headers = [\"etag\"]\n\
+                    skip = ['.t']\n";
+        let read = HttpRequest::from_toml_str(text).unwrap();
+        assert_eq!(read.compare.skip_headers, ["etag"]);
+        assert_eq!(read.compare.skip, [".t"]);
+        let mut ed = Editor::default();
+        ed.load(Some("s".into()), read.clone());
+        assert!(!ed.is_dirty(), "opens clean");
+        ed.url = LineInput::new("https://x");
+        let saved = ed.current_request().to_toml_string();
+        let back = HttpRequest::from_toml_str(&saved).unwrap();
+        assert_eq!(back.compare, read.compare, "{saved}");
+        let other = HttpRequest { url: "v".into(), ..Default::default() };
+        ed.apply_snapshot(&other, None);
+        assert!(ed.current_request().compare.is_empty());
         ed.apply_snapshot(&read, None);
         assert_eq!(ed.current_request(), read);
     }

@@ -1195,6 +1195,7 @@ mod tests {
             jq_views: Vec::new(),
             jq_current: None,
             checks: Default::default(),
+            compare: Default::default(),
             params: IndexMap::new(),
             headers: IndexMap::new(),
             variables: IndexMap::new(),

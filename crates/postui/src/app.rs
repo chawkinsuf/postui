@@ -654,6 +654,7 @@ fn blank_request() -> postui_core::model::HttpRequest {
         jq_views: Vec::new(),
         jq_current: None,
         checks: Default::default(),
+        compare: Default::default(),
         params: Default::default(),
         headers: Default::default(),
         variables: Default::default(),

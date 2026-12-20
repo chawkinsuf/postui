@@ -115,13 +115,7 @@ impl<W: Write> Live<W> {
             Duration::from_millis(report.totals.elapsed_ms),
         );
         self.redraw(Some(&end));
-        let mut text = match file {
-            FileNote::None => String::new(),
-            FileNote::Written(path) => format!("written to {}\n", path.display()),
-            FileNote::Cancelled(path) => format!("not written to {}: cancelled\n", path.display()),
-        };
-        text.push_str(&warnings_text(&report.warnings));
-        let mut buf = text.into_bytes();
+        let mut buf = after_totals(file, &report.warnings).into_bytes();
         if self.hidden {
             let _ = queue!(buf, Show);
             self.hidden = false;
@@ -258,6 +252,18 @@ pub(super) fn wipe(buf: &mut Vec<u8>, up: usize) {
     if up > 0 {
         let _ = queue!(buf, MoveToPreviousLine(up));
     }
+}
+
+/// What the finish prints after the totals: what became of `-o`'s `file`,
+/// then the `warnings`.
+pub(super) fn after_totals(file: FileNote, warnings: &[String]) -> String {
+    let mut text = match file {
+        FileNote::None => String::new(),
+        FileNote::Written(path) => format!("written to {}\n", path.display()),
+        FileNote::Cancelled(path) => format!("not written to {}: cancelled\n", path.display()),
+    };
+    text.push_str(&warnings_text(warnings));
+    text
 }
 
 /// `line` and the line end the view uses.

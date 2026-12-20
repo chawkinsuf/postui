@@ -12,6 +12,8 @@ use jaq_std::input::{HasInputs, Inputs, RcIter};
 
 pub mod ai;
 pub mod complete;
+mod delpaths;
+pub mod diff;
 pub mod path;
 pub mod shape;
 pub use path::{PathSeg, collect_into_array, compose, render_path};
@@ -404,6 +406,81 @@ fn with_compiled<T>(
 
 pub fn check(code: &str) -> Result<(), JqError> {
     with_compiled(code, |_| Ok(()))
+}
+
+/// The filter that collects the paths `entry` finds in a value.
+fn paths_of(entry: &str) -> String {
+    format!("[path({entry})]")
+}
+
+/// `doc` with every path of `paths` removed from each value. The entries
+/// apply in turn; a path that finds nothing removes nothing, and an entry
+/// that can't be applied to a value removes nothing from that value (spec
+/// §8.3). `.` leaves null in the value's place, so the document keeps its
+/// count of values. `Err` only when the run is stopped at `limit` (or an
+/// entry doesn't compile: callers check each with [`skip_compiles`] first).
+///
+/// Each entry's paths are collected by jaq (`[path(entry)]`) and deleted
+/// by [`delpaths::delpaths`], jq 1.7's `delpaths` over jaq's values: jaq's
+/// own `del` fails through a null and past an array's end, and deletes
+/// several array items one after the other (#346 review rounds 1 to 3).
+/// Where jaq's `path()` refuses an entry, the entry removes nothing from
+/// that value: a slice of a null or missing value (`.a[1:]` where `.a` is
+/// null) and a fractional index or slice bound (`.[1.5]`), which jq 1.7
+/// accepts. A value jq's `delpaths` would fail on (a key in an array, an
+/// index in a string) keeps that entry's paths too.
+///
+/// The entries apply in order, each to what the one before left. One run
+/// covers every entry and value, so `limit` covers the whole document, as
+/// one jq program over all its inputs.
+pub fn without(
+    doc: &JqDocument,
+    paths: &[String],
+    limit: std::time::Duration,
+) -> Result<JqDocument, JqError> {
+    if paths.is_empty() {
+        return Ok(doc.clone());
+    }
+    // One program for every entry, picked by the index beside the value.
+    let mut code = String::from(".[1] as $entry | .[0] | ");
+    for (i, entry) in paths.iter().enumerate() {
+        let word = if i == 0 { "if" } else { "elif" };
+        code.push_str(&format!("{word} $entry == {i} then {} ", paths_of(entry)));
+    }
+    code.push_str("else empty end");
+    with_compiled(&code, |filter| {
+        with_limit(limit, None, |stop| {
+            let mut values = Vec::with_capacity(doc.0.len());
+            for value in doc.0.iter() {
+                let mut value = value.clone();
+                for i in 0..paths.len() {
+                    let input: Val = [value.clone(), Val::from(i)].into_iter().collect();
+                    let mut found = None;
+                    // An error collecting the paths is the entry not
+                    // applying to this value.
+                    for_each_output(filter, &JqDocument(Arc::from([input])), stop, |item| {
+                        found = item.ok();
+                        Ok(ControlFlow::Break(()))
+                    })?;
+                    if let Some(Val::Arr(found)) = found
+                        && let Some(left) = delpaths::delpaths(value.clone(), &found)
+                    {
+                        value = left;
+                    }
+                }
+                values.push(value);
+            }
+            Ok(JqDocument(values.into()))
+        })
+    })
+}
+
+/// Whether `entry` is usable as a skip path: it compiles alone and inside
+/// `path(…)`. Alone, so an entry can't close the `path(` it is put in
+/// (`.a) | (.b`).
+pub fn skip_compiles(entry: &str) -> Result<(), JqError> {
+    check(entry)?;
+    check(&paths_of(entry))
 }
 
 /// What a filter made of a document: every output, as compact JSON in
@@ -1060,6 +1137,208 @@ mod tests {
         // A switch nobody sets changes nothing.
         let run = super::run(".data.total", &doc(), LIMIT, Some(&Cancel::default()));
         assert_eq!(run.unwrap().outputs, ["2"]);
+    }
+
+    /// Whether `exact` finds nothing between the two.
+    fn same(a: &JqDocument, b: &JqDocument) -> bool {
+        let mut found = crate::compare::Found::default();
+        diff::exact(a, b, &mut found);
+        found.kept.is_empty() && found.more == 0
+    }
+
+    fn without_all(doc: &JqDocument, paths: &[&str]) -> JqDocument {
+        let paths: Vec<String> = paths.iter().map(|p| p.to_string()).collect();
+        without(doc, &paths, LIMIT).unwrap()
+    }
+
+    #[test]
+    fn without_removes_each_path_from_every_value() {
+        let body = r#"{"t":1,"items":[{"id":1,"n":"a"},{"id":2,"n":"b"}]}"#;
+        let want = JqDocument::parse(r#"{"items":[{"n":"a"},{"n":"b"}]}"#).unwrap();
+        let got = without_all(&JqDocument::parse(body).unwrap(), &[".t", ".items[].id"]);
+        assert!(same(&got, &want), "{:?}", outputs(".", &got));
+        let stream = JqDocument::parse(&format!("{body}\n{body}\n")).unwrap();
+        let got = without_all(&stream, &[".t", ".items[].id"]);
+        let want =
+            JqDocument::parse(r#"{"items":[{"n":"a"},{"n":"b"}]} {"items":[{"n":"a"},{"n":"b"}]}"#)
+                .unwrap();
+        assert!(same(&got, &want), "{:?}", outputs(".", &got));
+    }
+
+    /// Each `want` is what jq 1.7 gives for `del` of the entries in turn
+    /// (#346 review rounds 1 to 3), "unchanged" where jq's `del` fails (spec
+    /// §8.3). Where jaq's own `path()` refuses an entry that jq's takes, the
+    /// entry removes nothing from that body: those rows are marked, and jq
+    /// 1.7 differs on them.
+    #[test]
+    fn without_removes_what_jqs_del_removes() {
+        let ids = r#"{"items":[{"id":1},{"id":2},{"id":3}]}"#;
+        let mixed = r#"{"id":0,"items":[{"id":1},"s",null,{"x":1},[{"id":2}]]}"#;
+        let rows: &[(&str, &[&str], &str)] = &[
+            (
+                r#"{"items":[{"tags":["a","b"]},{"tags":[]}]}"#,
+                &[".items[].tags[0]"],
+                r#"{"items":[{"tags":["b"]},{"tags":[]}]}"#,
+            ),
+            (r#"{"items":[[1,2],[1]]}"#, &[".items[][1]"], r#"{"items":[[1],[1]]}"#),
+            ("[1,2]", &[".[0,5]"], "[2]"),
+            ("[1,2,3]", &[".[0,1]"], "[3]"),
+            ("[1,2,3]", &[".[0,0]"], "[2,3]"),
+            ("[1,2,3]", &[".[0,-1]"], "[2]"),
+            (r#"{"a":{"b":1},"c":2}"#, &[".a,.a.b"], r#"{"c":2}"#),
+            (ids, &[".items[0], .items[0].id, .items[2].id"], r#"{"items":[{"id":2},{}]}"#),
+            (ids, &[".items[]"], r#"{"items":[]}"#),
+            (ids, &[".items[1:3]"], r#"{"items":[{"id":1}]}"#),
+            (ids, &[".items[] | select(.id > 1)"], r#"{"items":[{"id":1}]}"#),
+            (mixed, &["..|.id?"], r#"{"items":[{},"s",null,{"x":1},[{}]]}"#),
+            (mixed, &[".items[].id?"], r#"{"id":0,"items":[{},"s",null,{"x":1},[{"id":2}]]}"#),
+            (
+                r#"{"items":[{"m":{"t":1}},{"m":null}],"z":1}"#,
+                &[".items[].m.t", ".z"],
+                r#"{"items":[{"m":{}},{"m":null}]}"#,
+            ),
+            (
+                r#"{"items":[{"id":1},null],"z":1}"#,
+                &[".items[].id", ".z"],
+                r#"{"items":[{},null]}"#,
+            ),
+            (
+                r#"{"items":[{"m":{"t":{"u":1}}},{"m":null},{"m":{"t":null}}]}"#,
+                &[".items[].m.t.u"],
+                r#"{"items":[{"m":{"t":{}}},{"m":null},{"m":{"t":null}}]}"#,
+            ),
+            ("[1,2,3]", &[".[2,-2]"], "[1]"),
+            ("[1,2,3]", &[".[2,-3]"], "[2]"),
+            ("[1,2,3]", &[".[0,-3]"], "[2,3]"),
+            ("[1,2,3]", &[".[-1,2]"], "[1,2]"),
+            ("[1,2,3]", &[".[-5]"], "[1,2,3]"),
+            ("[1,2,3]", &[".[0,-5]"], "[2,3]"),
+            // jaq's `path()` refuses a slice of null; unchanged is jq's
+            // answer here too.
+            ("{}", &[".a[1:]"], "{}"),
+            // jaq's `path()` refuses a slice of null (jq 1.7: `{}`).
+            (r#"{"b":1}"#, &[".a[1:], .b"], r#"{"b":1}"#),
+            // jaq's `path()` refuses a fractional index (jq 1.7: `[1,3]`).
+            ("[1,2,3]", &[".[1.5]"], "[1,2,3]"),
+            (r#"{"a":[1,2]}"#, &[".a[5:7]"], r#"{"a":[1,2]}"#),
+            ("[[1,2],[3]]", &[".[][-1]"], "[[1],[]]"),
+            ("[[1,2],[3]]", &[".[][-2]"], "[[2],[3]]"),
+            (r#"{"a":null}"#, &[".a[0]"], r#"{"a":null}"#),
+            (r#"{"a":[{"b":1}]}"#, &[".a[0], .a[0].b"], r#"{"a":[]}"#),
+            ("[1,2,3]", &[".[-1,-1]"], "[1,2]"),
+            (r#"{"a":[1,2,3]}"#, &[".a[0]", ".a[0]"], r#"{"a":[3]}"#),
+            (r#"{"a":"s"}"#, &[".a[1:]"], r#"{"a":"s"}"#),
+            (r#"{"a":[1,2,3]}"#, &[".a[1:], .a[0]"], r#"{"a":[]}"#),
+            (r#"[{"a":1},{"b":2}]"#, &[".[].a"], r#"[{},{"b":2}]"#),
+            ("[1,2,3]", &[".[-1]"], "[1,2]"),
+            ("[1,2,3]", &[".[3]"], "[1,2,3]"),
+            ("[1,2,3]", &[".[-4]"], "[1,2,3]"),
+            // jaq's `path()` refuses a slice of null (jq 1.7:
+            // `{"items":[{"tags":[1]},{"tags":null}]}`).
+            (
+                r#"{"items":[{"tags":[1,2]},{"tags":null}]}"#,
+                &[".items[].tags[1:]"],
+                r#"{"items":[{"tags":[1,2]},{"tags":null}]}"#,
+            ),
+            // jaq's `path()` refuses a slice of null (jq 1.7: `{"a":null}`).
+            (r#"{"a":null,"b":1}"#, &[".a[1:], .b"], r#"{"a":null,"b":1}"#),
+            // jaq's `path()` refuses a slice of a missing key (jq 1.7:
+            // `{"items":[{"tags":[1]},{}]}`).
+            (
+                r#"{"items":[{"tags":[1,2]},{}]}"#,
+                &[".items[].tags[1:]"],
+                r#"{"items":[{"tags":[1,2]},{}]}"#,
+            ),
+            // jaq's `path()` refuses a fractional index (jq 1.7: `[1,2]`).
+            ("[1,2,3]", &[".[-1.5]"], "[1,2,3]"),
+            // jaq's `path()` refuses a fractional index (jq 1.7: `[[2],[3]]`).
+            ("[[1,2],[3]]", &[".[0.5][0]"], "[[1,2],[3]]"),
+            ("[1,2,3]", &[".[1:][0]"], "[1,3]"),
+            ("[1,2,3]", &[".[1:][0], .[0]"], "[3]"),
+            // jaq's `path()` refuses a fractional slice bound (jq 1.7: `[1,4]`).
+            ("[1,2,3,4]", &[".[1.2:2.5]"], "[1,2,3,4]"),
+            ("[1,2,3]", &[".[-2:]"], "[1]"),
+            ("[1,2,3]", &[".[:-1]"], "[3]"),
+            (r#"{"a":1}"#, &["."], "null"),
+            ("null", &["."], "null"),
+            ("[1,2,3]", &[".[0], ."], "null"),
+            (r#"{"a":{"b":1}}"#, &[".a.b, .a"], "{}"),
+            (r#"{"a":"s"}"#, &[".a[0]"], r#"{"a":"s"}"#),
+            (r#"{"a":5}"#, &[".a.b"], r#"{"a":5}"#),
+            ("[1,2]", &[r#".["x"]"#], "[1,2]"),
+            (r#"{"a":{"b":1},"c":{"b":2}}"#, &[".[].b"], r#"{"a":{},"c":{}}"#),
+            (r#"{"a":1}"#, &[".a, .a"], "{}"),
+            ("[1,2,3]", &[".[1:2], .[1]"], "[1,3]"),
+            (r#"{"a":"s","b":1}"#, &[".a[1:], .b"], r#"{"a":"s","b":1}"#),
+            ("[[1,2,3]]", &[".[0][1:][0]"], "[[1,3]]"),
+            (r#"{"a":[1,2,3]}"#, &[".a[1:][-1]"], r#"{"a":[1,2]}"#),
+            ("[1,2,3]", &[".[5:]"], "[1,2,3]"),
+            ("[1,2,3]", &[".[-10:1]"], "[2,3]"),
+            ("[true]", &[".[0].a"], "[true]"),
+            (r#"{"a":[1,2,3]}"#, &[".a[-1], .a[0]"], r#"{"a":[2]}"#),
+            (r#"{"a":[1,2,3]}"#, &[".a[1:]"], r#"{"a":[1]}"#),
+            ("null", &[".a"], "null"),
+        ];
+        for (body, paths, want) in rows {
+            let got = without_all(&JqDocument::parse(body).unwrap(), paths);
+            assert!(
+                same(&got, &JqDocument::parse(want).unwrap()),
+                "{body} {paths:?}: want {want}, got {:?}",
+                outputs(".", &got)
+            );
+        }
+    }
+
+    /// The entry `.` deletes each whole value to null, as jq's `del(.)`
+    /// does, so a stream keeps its count of values.
+    #[test]
+    fn the_whole_value_as_a_path_leaves_null_in_its_place() {
+        let got = without_all(&JqDocument::parse("1 {\"a\":2}").unwrap(), &["."]);
+        assert_eq!(outputs(".", &got), ["null", "null"]);
+    }
+
+    #[test]
+    fn a_path_that_does_not_apply_removes_nothing() {
+        for body in ["{}", r#"{"items":"x"}"#, "[1,2]"] {
+            let doc = JqDocument::parse(body).unwrap();
+            let got = without_all(&doc, &[".items[].id", ".a.b.c"]);
+            assert!(same(&got, &doc), "{body}: {:?}", outputs(".", &got));
+        }
+        let got = without_all(&JqDocument::parse(r#"{"t":1}"#).unwrap(), &[".items[].id", ".t"]);
+        assert!(same(&got, &JqDocument::parse("{}").unwrap()), "{:?}", outputs(".", &got));
+    }
+
+    /// The index is computed before the path is taken, so the run loops.
+    /// (`last(range(1e12))` alone is no path expression to jaq: its `del`
+    /// fails at once, and the entry removes nothing.)
+    #[test]
+    fn without_stops_at_the_limit() {
+        let limit = std::time::Duration::from_millis(50);
+        let err = without(&doc(), &[".[last(range(1e12))]".to_string()], limit).unwrap_err();
+        assert_eq!(err.stopped_at(), Some(limit), "{err:?}");
+    }
+
+    /// jaq's `delpaths` walks the whole document once per path (1.8 s for
+    /// 10,000 paths in a debug build, measured); the removal deletes every
+    /// path an entry finds in one walk of the value.
+    #[test]
+    fn a_path_found_in_many_items_is_removed_in_one_walk() {
+        let items: Vec<String> = (0..20_000).map(|n| format!(r#"{{"id":{n},"n":"x"}}"#)).collect();
+        let big = JqDocument::parse(&format!(r#"{{"items":[{}]}}"#, items.join(","))).unwrap();
+        let started = std::time::Instant::now();
+        let got = without_all(&big, &[".items[].id"]);
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
+        assert_eq!(outputs("[.items[] | select(has(\"id\"))] | length", &got), ["0"]);
+    }
+
+    #[test]
+    fn skip_compiles_refuses_what_is_not_a_path_expression() {
+        for entry in [".a", ".items[].id", r#".["odd key"]"#] {
+            assert_eq!(skip_compiles(entry), Ok(()), "{entry}");
+        }
+        for entry in [".x[", ".a) | (.b", "nosuchfn"] {
+            assert!(skip_compiles(entry).is_err(), "{entry}");
+        }
     }
 
     #[test]

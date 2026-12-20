@@ -626,6 +626,7 @@ impl App {
             jq_views: current.jq_views.clone(),
             jq_current: current.jq_current.clone(),
             checks: current.checks.clone(),
+            compare: current.compare.clone(),
             variables: current.variables.clone(),
             ..import.request
         };

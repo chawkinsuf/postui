@@ -13,6 +13,7 @@ use postui_core::varmodel::VarMeta;
 pub const MASK_MIN_CHARS: usize = 4;
 
 /// The secret values to hide.
+#[derive(Clone)]
 pub struct Mask {
     /// The values themselves, those long enough, each once.
     values: Vec<String>,
@@ -32,6 +33,13 @@ impl Mask {
     /// A mask that hides nothing (`--show-secrets`).
     pub fn none() -> Mask {
         Mask { values: Vec::new() }
+    }
+
+    /// Masks what either of the two masks: a compare run's, where a value
+    /// from one side's secrets may turn up in the other side's response
+    /// (suite compare spec 2026-12-20 §5).
+    pub fn both(a: &Mask, b: &Mask) -> Mask {
+        Mask::new(a.values.iter().chain(&b.values).cloned())
     }
 
     /// `text` with every secret value replaced by `SECRET_MASK`: one pass,
@@ -210,6 +218,13 @@ mod tests {
         assert_eq!(m.apply("a pa●●word b"), format!("a {SECRET_MASK} b"));
         // The text's own mask is not a secret.
         assert_eq!(m.apply(SECRET_MASK), SECRET_MASK);
+    }
+
+    #[test]
+    fn both_masks_what_either_masks() {
+        let m = Mask::both(&mask(&["alpha-1"]), &mask(&["beta-22", "alpha-1"]));
+        assert_eq!(m.apply("alpha-1 beta-22 gamma"), format!("{SECRET_MASK} {SECRET_MASK} gamma"));
+        assert_eq!(Mask::both(&Mask::none(), &Mask::none()).apply("alpha-1"), "alpha-1");
     }
 
     #[test]

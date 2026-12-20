@@ -16,12 +16,15 @@ mod skill;
 mod suite;
 pub mod target;
 
+use mask::Mask;
+use postui_core::compare::Strictness;
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
 pub use run::{Filter, RunOpts, Shown};
+pub use suite::compare::CompareOpts;
 
 /// The `--timeout` a send gets when none is given.
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -75,10 +78,15 @@ pub enum Command {
     Suite {
         g: Global,
         space: Option<String>,
+        /// Side A's, in a compare run.
         opts: RunOpts,
+        /// `--against`/`--compare`: a compare run, and its side B. Boxed:
+        /// a second side's options would make every `Command` twice the
+        /// size.
+        compare: Option<Box<CompareOpts>>,
         output: Option<PathBuf>,
-        /// `-j/--jobs`: how many requests are in flight at once; 1 unless
-        /// given.
+        /// `-j/--jobs`: how many requests are in flight at once (on each
+        /// side, in a compare run); 1 unless given.
         jobs: usize,
         /// `--plain`: the plain text even at a terminal.
         plain: bool,
@@ -298,7 +306,10 @@ fails.
 const SUITE_USAGE: &str = concat!(
     "\
 usage: postui suite [-p <dir|name>] [--space <space>] [--env <env>]
+                    [--against <env>] [--compare exact|shape]
                     [--select <sel>=<opt>]... [--var <name>=<value>]...
+                    [--select-a …]... [--select-b …]...
+                    [--var-a …]... [--var-b …]...
                     [-j <n>] [-i] [--plain]
                     [-o <file>] [--timeout <secs>] [--show-secrets] [--json]
 
@@ -311,6 +322,11 @@ rule). Nothing is written to the project. Each secret's exact value is
 masked in everything printed; a value the server transforms is not. Exits
 1 when any request failed.
 
+With --against or --compare it is a compare run: every request is sent on
+two sides, A (--env) and B (--against, else A's environment), and fails
+when the two responses differ as well. --jobs counts the requests in flight
+on each side.
+
 ",
     project_flag!(),
     "  --space <space>           only this space's requests
@@ -321,10 +337,21 @@ masked in everything printed; a value the server transforms is not. Exits
   --var <name>=<value>      give a variable this value for this run only,
                             over every other source; can be given more than
                             once
+  --against <env>           a compare run, side B in this environment
+  --compare exact|shape     a compare run; the responses must match exactly
+                            (status, headers and body; the default), or in
+                            shape (status, media type and the body's
+                            structure)
+  --select-a, --select-b <sel>=<opt>
+                            as --select, on side A or side B only
+  --var-a, --var-b <name>=<value>
+                            as --var, on side A or side B only
   -j, --jobs <n>            send up to <n> requests at once (default: 1);
                             requests that depend on each other may race
   -i, --interactive         pick the environment, space, selector options
-                            and jobs first (needs a terminal)
+                            and jobs first (needs a terminal); its Compare
+                            row makes it a compare run, with an environment
+                            and options for each side
   --plain                   plain text even at a terminal
   -o, --output <file>       also write the report to <file>: the plain text,
                             or the JSON with --json
@@ -476,7 +503,8 @@ const SPECS: [Spec; 13] = [
     Spec { name: "check",    flags: &["--project", "--json", "--env"],                                                                                                                          positional: None,                      usage: CHECK_USAGE },
     Spec { name: "init",     flags: &["--json", "--name"],                                                                                                                                      positional: Some(Positional::Dir),     usage: INIT_USAGE },
     Spec { name: "run",      flags: &["--project", "--json", "--env", "--select", "--var", "--show-secrets", "--timeout", "--jq", "--view", "--output", "--dry-run", "--include", "--verbose"], positional: Some(Positional::Request), usage: RUN_USAGE },
-    Spec { name: "suite",    flags: &["--project", "--json", "--space", "--env", "--select", "--var", "--show-secrets", "--timeout", "--output", "--jobs", "--interactive", "--plain"],         positional: None,                      usage: SUITE_USAGE },
+    Spec { name: "suite",    flags: &["--project", "--json", "--space", "--env", "--select", "--var", "--show-secrets", "--timeout", "--output", "--jobs", "--interactive", "--plain",
+                                      "--against", "--compare", "--select-a", "--select-b", "--var-a", "--var-b"],                                                                              positional: None,                      usage: SUITE_USAGE },
     Spec { name: "edit begin",  flags: &["--project", "--json", "--note"],                                                                                                                      positional: None,                      usage: EDIT_BEGIN_USAGE },
     Spec { name: "edit end",    flags: &["--project", "--json", "--force"],                                                                                                                     positional: None,                      usage: EDIT_END_USAGE },
     Spec { name: "edit status", flags: &["--project", "--json"],                                                                                                                                positional: None,                      usage: EDIT_STATUS_USAGE },
@@ -559,8 +587,9 @@ pub fn parse(args: &[OsString]) -> Result<Parsed, String> {
     if wants_help {
         return Ok(Parsed::Help(spec.usage));
     }
-    // Only `run` and `suite` take these options; the rest ignore the value.
-    let opts = run_opts(&options)?;
+    // Only `run` and `suite` take these options, and only `suite` a compare
+    // run's; the rest ignore the value.
+    let (opts, compare) = sides(&options, run_opts(&options)?)?;
     let g = Global { project: options.project, json: options.json };
     let positional =
         |what: &str| options.positional.clone().ok_or(format!("{} needs a {what}", spec.name));
@@ -587,6 +616,7 @@ pub fn parse(args: &[OsString]) -> Result<Parsed, String> {
             g,
             space: options.space,
             opts,
+            compare,
             output: options.output.map(PathBuf::from),
             jobs: jobs(options.jobs.as_deref())?,
             plain: options.plain,
@@ -663,6 +693,69 @@ fn run_opts(o: &Options) -> Result<RunOpts, String> {
     })
 }
 
+/// Side A's options and, for a compare run (one given `--against` or
+/// `--compare`), the run's strictness and side B (suite compare spec §4).
+/// `opts` are `--select` and `--var`, which set both sides; each side adds
+/// its own `-a` or `-b` ones, and sends as side A does. Side B's environment
+/// is `--against`, else side A's.
+fn sides(o: &Options, opts: RunOpts) -> Result<(RunOpts, Option<Box<CompareOpts>>), String> {
+    let one_side = [
+        ("--select-a", &o.selects_a),
+        ("--select-b", &o.selects_b),
+        ("--var-a", &o.vars_a),
+        ("--var-b", &o.vars_b),
+    ];
+    if o.against.is_none() && o.compare.is_none() {
+        return match one_side.iter().find(|(_, given)| !given.is_empty()) {
+            Some((flag, _)) => {
+                Err(format!("{flag} needs a compare run: give --against or --compare"))
+            }
+            None => Ok((opts, None)),
+        };
+    }
+    let strictness = match o.compare.as_deref() {
+        None => Strictness::Exact,
+        Some(word) => Strictness::parse(word)
+            .ok_or_else(|| format!("--compare takes exact or shape, not '{word}'"))?,
+    };
+    let side = |label: &str, selects: &[(String, String)], vars: &[(String, String)]| {
+        Ok::<_, String>(RunOpts {
+            selects: joined(&opts.selects, selects, "--select", label)?,
+            vars: joined(&opts.vars, vars, "--var", label)?,
+            ..opts.clone()
+        })
+    };
+    let a = side("A", &o.selects_a, &o.vars_a)?;
+    let mut b = side("B", &o.selects_b, &o.vars_b)?;
+    b.env = o.against.clone().or_else(|| opts.env.clone());
+    let mut one_side_vars: Vec<String> = Vec::new();
+    for (name, _) in o.vars_a.iter().chain(&o.vars_b) {
+        if !one_side_vars.contains(name) {
+            one_side_vars.push(name.clone());
+        }
+    }
+    let (against, selects_b) = (o.against.clone(), o.selects_b.clone());
+    Ok((a, Some(Box::new(CompareOpts { strictness, b, one_side_vars, against, selects_b }))))
+}
+
+/// `both` (what `--select` or `--var` gave) then `one`, a side's own: a
+/// name given in both is given twice for that side.
+fn joined(
+    both: &[(String, String)],
+    one: &[(String, String)],
+    flag: &str,
+    side: &str,
+) -> Result<Vec<(String, String)>, String> {
+    let mut all = both.to_vec();
+    for (name, value) in one {
+        if all.iter().any(|(given, _)| given == name) {
+            return Err(format!("{flag} {name} is given twice for side {side}"));
+        }
+        all.push((name.clone(), value.clone()));
+    }
+    Ok(all)
+}
+
 /// `--jobs`, read: a whole number of 1 or more, 1 when not given (spec
 /// 2026-11-13 §6).
 fn jobs(given: Option<&str>) -> Result<usize, String> {
@@ -689,6 +782,14 @@ struct Options {
     positional: Option<OsString>,
     selects: Vec<(String, String)>,
     vars: Vec<(String, String)>,
+    /// `--select-a` … `--var-b`: one side's, as given; [`sides`] checks
+    /// each against `--select` and `--var`.
+    selects_a: Vec<(String, String)>,
+    selects_b: Vec<(String, String)>,
+    vars_a: Vec<(String, String)>,
+    vars_b: Vec<(String, String)>,
+    against: Option<String>,
+    compare: Option<String>,
     jq: Option<String>,
     /// `--view` (`Some(None)`) or `--view=NAME`.
     view: Option<Option<String>>,
@@ -798,33 +899,46 @@ fn scan(spec: &Spec, args: &[&OsString]) -> Result<Options, String> {
         }
         .ok_or(format!("{spelled}'s value is not UTF-8"))?;
         let slot = match flag {
-            // The one option that repeats, once per selector.
-            "--select" => {
+            // The options that repeat, once per selector or variable (a
+            // side's own once per side: `sides` checks those).
+            "--select" | "--select-a" | "--select-b" => {
                 let (name, option) = value
                     .split_once('=')
-                    .ok_or_else(|| format!("--select takes SELECTOR=OPTION, not '{value}'"))?;
-                if o.selects.iter().any(|(s, _)| s == name) {
+                    .ok_or_else(|| format!("{flag} takes SELECTOR=OPTION, not '{value}'"))?;
+                let given = match flag {
+                    "--select" => &mut o.selects,
+                    "--select-a" => &mut o.selects_a,
+                    _ => &mut o.selects_b,
+                };
+                if flag == "--select" && given.iter().any(|(s, _)| s == name) {
                     return Err(format!("--select {name} is given twice"));
                 }
-                o.selects.push((name.to_string(), option.to_string()));
+                given.push((name.to_string(), option.to_string()));
                 continue;
             }
-            "--var" => {
+            "--var" | "--var-a" | "--var-b" => {
                 let (name, var_value) = value
                     .split_once('=')
-                    .ok_or_else(|| format!("--var takes NAME=VALUE, not '{value}'"))?;
+                    .ok_or_else(|| format!("{flag} takes NAME=VALUE, not '{value}'"))?;
                 if !postui_core::vars::is_valid_var_name(name) {
                     return Err(format!(
-                        "--var: '{name}' is not a variable name (letters, digits, _ and -)"
+                        "{flag}: '{name}' is not a variable name (letters, digits, _ and -)"
                     ));
                 }
-                if o.vars.iter().any(|(n, _)| n == name) {
+                let given = match flag {
+                    "--var" => &mut o.vars,
+                    "--var-a" => &mut o.vars_a,
+                    _ => &mut o.vars_b,
+                };
+                if flag == "--var" && given.iter().any(|(n, _)| n == name) {
                     return Err(format!("--var {name} is given twice"));
                 }
-                o.vars.push((name.to_string(), var_value.to_string()));
+                given.push((name.to_string(), var_value.to_string()));
                 continue;
             }
             "--project" => &mut o.project,
+            "--against" => &mut o.against,
+            "--compare" => &mut o.compare,
             "--space" => &mut o.space,
             "--env" => &mut o.env,
             "--jq" => &mut o.jq,
@@ -875,7 +989,7 @@ pub async fn run(cmd: Command) -> ExitCode {
                 Err(e) => out::fail(&e, g.json),
             }
         }
-        Command::Suite { g, space, opts, output, jobs, plain, interactive } => {
+        Command::Suite { g, space, opts, compare, output, jobs, plain, interactive } => {
             use std::io::IsTerminal;
             // Lossy: a value that isn't UTF-8 is still set, and isn't `dumb`.
             let env = |name: &str| std::env::var_os(name).map(|v| v.to_string_lossy().into_owned());
@@ -887,19 +1001,45 @@ pub async fn run(cmd: Command) -> ExitCode {
                 return out::fail_usage("-i needs a terminal to pick in", g.json, SUITE_USAGE);
             }
             let no_color = env("NO_COLOR");
-            // The picks replace what the command line gave, and the run goes
-            // on from there as if they had been given on it (spec §7).
-            let (space, opts, jobs) = if interactive {
+            // The picks replace what the command line gave, both sides' and
+            // whether it is a compare run, and the run goes on from there as
+            // if they had been given on it (spec §7; suite compare spec §13).
+            let (space, opts, jobs, compare) = if interactive {
                 let color = no_color.as_deref().is_none_or(str::is_empty);
-                match suite::pick(&g, space.as_deref(), &opts, jobs, color).await {
-                    Ok(suite::Picked::Run { space, opts, jobs }) => (space, opts, jobs),
+                let given = compare.as_deref();
+                match suite::pick(&g, space.as_deref(), &opts, given, jobs, color).await {
+                    Ok(suite::Picked::Run { space, opts, jobs, compare }) => {
+                        (space, opts, jobs, compare)
+                    }
                     Ok(suite::Picked::Cancelled(code)) => return ExitCode::from(code),
                     Err(e) => return out::fail(&e, g.json),
                 }
             } else {
-                (space, opts, jobs)
+                (space, opts, jobs, compare)
             };
             let mode = suite::mode(g.json, plain, stdout_tty, term.as_deref(), no_color.as_deref());
+            if let Some(compare) = &compare {
+                if let suite::Mode::Live { color } = mode {
+                    let (space, output) = (space.as_deref(), output.as_deref());
+                    return live_compare(&g, space, &opts, compare, output, jobs, color).await;
+                }
+                let watch = &mut suite::QuietCompare;
+                let cancel = std::future::pending();
+                return match suite::compare_suite(
+                    &g,
+                    space.as_deref(),
+                    &opts,
+                    compare,
+                    jobs,
+                    watch,
+                    cancel,
+                )
+                .await
+                {
+                    Ok((report, mask)) => print_report(report, &mask, g.json, output.as_deref()),
+                    Err(e) => out::fail(&e, g.json),
+                };
+            }
             if let suite::Mode::Live { color } = mode {
                 return live_suite(&g, space.as_deref(), &opts, output.as_deref(), jobs, color)
                     .await;
@@ -910,32 +1050,7 @@ pub async fn run(cmd: Command) -> ExitCode {
             match suite::suite(&g, space.as_deref(), &opts, jobs, watch, std::future::pending())
                 .await
             {
-                Ok((mut report, mask)) => {
-                    // The file is named (made absolute once) before
-                    // rendering, so the report in it and on stdout are the
-                    // same bytes.
-                    let file = output.as_deref().map(run::absolute);
-                    if let Some(Ok(path)) = &file {
-                        report.set_output_file(path.clone());
-                    }
-                    let mut printed = match out::render(&report, g.json, suite::SuiteReport::text) {
-                        Ok(printed) => printed,
-                        Err(e) => return out::fail(&e, g.json),
-                    };
-                    // Written before printing, so stdout can say whether it
-                    // worked. The requests are sent, so a failed write is a
-                    // warning on the one report, not an error envelope.
-                    if let Some(Err(e)) = file
-                        .map(|path| path.and_then(|p| run::write_output(&p, printed.as_bytes())))
-                    {
-                        report.note_write_failure(mask.apply(&e.message));
-                        printed = match out::render(&report, g.json, suite::SuiteReport::text) {
-                            Ok(printed) => printed,
-                            Err(e) => return out::fail(&e, g.json),
-                        };
-                    }
-                    sent_status(crate::cli_out::print_out(&printed), report.status())
-                }
+                Ok((report, mask)) => print_report(report, &mask, g.json, output.as_deref()),
                 Err(e) => out::fail(&e, g.json),
             }
         }
@@ -963,6 +1078,40 @@ pub async fn run(cmd: Command) -> ExitCode {
     }
 }
 
+/// A finished suite's report, an ordinary run's or a compare run's, as the
+/// JSON (`json`) or the plain text: written to `output` when given, then
+/// printed. `mask` masks a failed write's message.
+fn print_report<R: suite::Reported>(
+    mut report: R,
+    mask: &Mask,
+    json: bool,
+    output: Option<&Path>,
+) -> ExitCode {
+    // The file is named (made absolute once) before rendering, so the
+    // report in it and on stdout are the same bytes.
+    let file = output.map(run::absolute);
+    if let Some(Ok(path)) = &file {
+        report.set_output_file(path.clone());
+    }
+    let mut printed = match out::render(&report, json, R::text) {
+        Ok(printed) => printed,
+        Err(e) => return out::fail(&e, json),
+    };
+    // Written before printing, so stdout can say whether it worked. The
+    // requests are sent, so a failed write is a warning on the one report,
+    // not an error envelope.
+    if let Some(Err(e)) =
+        file.map(|path| path.and_then(|p| run::write_output(&p, printed.as_bytes())))
+    {
+        report.note_write_failure(mask.apply(&e.message));
+        printed = match out::render(&report, json, R::text) {
+            Ok(printed) => printed,
+            Err(e) => return out::fail(&e, json),
+        };
+    }
+    sent_status(crate::cli_out::print_out(&printed), report.status())
+}
+
 /// `postui suite` at a terminal: the live view on stdout while the run goes,
 /// Ctrl+C cancelling it, and `-o` given the plain text once it is over (spec
 /// 2026-11-13 §4, §5). An error before the run starts is printed as any
@@ -975,16 +1124,56 @@ async fn live_suite(
     jobs: usize,
     color: bool,
 ) -> ExitCode {
-    // 80×24 if the terminal can't say: the size of the view, not the run.
-    let size = Box::new(|| crossterm::terminal::size().unwrap_or((80, 24)));
-    let mut live = suite::Live::new(std::io::stdout(), color, size);
-    // Ctrl+C cancels the run (spec §5.4). Polled once now, so its handler
-    // is set before the view hides the cursor: from here a Ctrl+C ends the
-    // run, not the process. Without a handler nothing cancels the run,
-    // rather than its being cancelled at once.
-    let mut ctrl_c = std::pin::pin!(tokio::signal::ctrl_c());
+    let mut live = suite::Live::new(std::io::stdout(), color, terminal_size());
+    let cancel = ctrl_c_cancels().await;
+    let (mut report, mask) = match suite::suite(g, space, opts, jobs, &mut live, cancel).await {
+        Ok(done) => done,
+        Err(e) => return out::fail(&e, g.json),
+    };
+    let note = live_output(&mut report, &mask, output);
+    live.finish(&report, note);
+    live_status(&report)
+}
+
+/// `postui suite` comparing two sides at a terminal: the compare live view
+/// on stdout while the run goes, Ctrl+C cancelling it and `-o` given the
+/// plain text once it is over, as [`live_suite`] (suite compare spec
+/// 2026-12-20 §11).
+async fn live_compare(
+    g: &Global,
+    space: Option<&str>,
+    opts: &RunOpts,
+    compare: &CompareOpts,
+    output: Option<&std::path::Path>,
+    jobs: usize,
+    color: bool,
+) -> ExitCode {
+    let mut live = suite::CompareLive::new(std::io::stdout(), color, terminal_size());
+    let cancel = ctrl_c_cancels().await;
+    let run = suite::compare_suite(g, space, opts, compare, jobs, &mut live, cancel).await;
+    let (mut report, mask) = match run {
+        Ok(done) => done,
+        Err(e) => return out::fail(&e, g.json),
+    };
+    let note = live_output(&mut report, &mask, output);
+    live.finish(&report, note);
+    live_status(&report)
+}
+
+/// The terminal's (columns, rows), read when the live view redraws; 80×24
+/// if the terminal can't say: the size of the view, not the run.
+fn terminal_size() -> Box<dyn Fn() -> (u16, u16)> {
+    Box::new(|| crossterm::terminal::size().unwrap_or((80, 24)))
+}
+
+/// What cancels a live run: Ctrl+C (spec 2026-11-13 §5.4). Polled once
+/// now, so its handler is set before the view hides the cursor: from here a
+/// Ctrl+C ends the run, not the process. Without a handler nothing cancels
+/// the run, rather than its being cancelled at once.
+async fn ctrl_c_cancels() -> impl std::future::Future<Output = ()> {
+    let mut ctrl_c = Box::pin(tokio::signal::ctrl_c());
     let first = futures::poll!(ctrl_c.as_mut());
-    let cancel = async move {
+    async move {
         let pressed = match first {
             std::task::Poll::Ready(pressed) => pressed,
             std::task::Poll::Pending => ctrl_c.await,
@@ -992,12 +1181,18 @@ async fn live_suite(
         if pressed.is_err() {
             std::future::pending::<()>().await;
         }
-    };
-    let (mut report, mask) = match suite::suite(g, space, opts, jobs, &mut live, cancel).await {
-        Ok(done) => done,
-        Err(e) => return out::fail(&e, g.json),
-    };
-    let note = match output {
+    }
+}
+
+/// A live run's `-o`: the plain report written to `output` once the run is
+/// over, and what the finish says of it. `mask` masks a failed write's
+/// message.
+fn live_output<R: suite::Reported>(
+    report: &mut R,
+    mask: &Mask,
+    output: Option<&std::path::Path>,
+) -> suite::FileNote {
+    match output {
         None => suite::FileNote::None,
         // A cancelled run writes nothing; a file there from an earlier run
         // stays as it was (spec §5.4).
@@ -1019,8 +1214,12 @@ async fn live_suite(
                 }
             }
         }
-    };
-    live.finish(&report, note);
+    }
+}
+
+/// The status a live run ends with: 130 when Ctrl+C cancelled it, as a
+/// shell gives a command it interrupted, else the report's.
+fn live_status<R: suite::Reported>(report: &R) -> ExitCode {
     if report.cancelled() { ExitCode::from(suite::INTERRUPTED) } else { report.status() }
 }
 
@@ -1313,6 +1512,129 @@ mod tests {
         assert_eq!(err(&["show", "-i"]), "unknown option '-i'");
         // `run`'s `-i` is still `--include`.
         assert_eq!(run_parts(&["run", "a", "-i"]).2, Shown::Include);
+    }
+
+    fn pairs(v: &[(&str, &str)]) -> Vec<(String, String)> {
+        v.iter().map(|(n, v)| (n.to_string(), v.to_string())).collect()
+    }
+
+    /// A `suite` line's side A and compare run.
+    fn compare_parts(args: &[&str]) -> (RunOpts, Option<Box<CompareOpts>>) {
+        match command(args) {
+            Command::Suite { opts, compare, .. } => (opts, compare),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Suite compare spec §4: `--select`/`--var` set both sides, the `-a`
+    /// and `-b` ones one side; side B's environment is `--against`.
+    #[test]
+    fn suite_compare_flags_build_both_sides() {
+        let (a, compare) = compare_parts(&[
+            "suite",
+            "--env",
+            "v1",
+            "--against",
+            "v2",
+            "--select",
+            "a=1",
+            "--select-b",
+            "r=w",
+            "--var",
+            "k=v",
+            "--var-a",
+            "m=x",
+        ]);
+        let compare = compare.expect("a compare run");
+        assert_eq!(a.env.as_deref(), Some("v1"));
+        assert_eq!(a.selects, pairs(&[("a", "1")]));
+        assert_eq!(a.vars, pairs(&[("k", "v"), ("m", "x")]));
+        assert_eq!(compare.b.env.as_deref(), Some("v2"));
+        assert_eq!(compare.b.selects, pairs(&[("a", "1"), ("r", "w")]));
+        assert_eq!(compare.b.vars, pairs(&[("k", "v")]));
+        assert_eq!(compare.strictness, Strictness::Exact);
+        assert_eq!(compare.one_side_vars, ["m"]);
+        // The facts the `-i` picker needs, as given.
+        assert_eq!(compare.against.as_deref(), Some("v2"));
+        assert_eq!(compare.selects_b, pairs(&[("r", "w")]));
+        // Side B sends as side A does.
+        assert_eq!((compare.b.show_secrets, compare.b.timeout), (a.show_secrets, a.timeout));
+        let (a, compare) =
+            compare_parts(&["suite", "--against", "v2", "--show-secrets", "--timeout", "5"]);
+        let b = compare.unwrap().b;
+        assert_eq!((b.show_secrets, b.timeout), (true, Some(Duration::from_secs(5))));
+        assert_eq!((a.show_secrets, a.timeout), (true, Some(Duration::from_secs(5))));
+    }
+
+    /// `--compare` alone compares side A's environment with itself.
+    #[test]
+    fn compare_alone_uses_side_as_environment() {
+        let (a, compare) = compare_parts(&["suite", "--env", "dev", "--compare", "shape"]);
+        let compare = compare.expect("a compare run");
+        assert_eq!(a.env.as_deref(), Some("dev"));
+        assert_eq!(compare.b.env.as_deref(), Some("dev"));
+        assert_eq!(compare.against, None);
+        assert_eq!(compare.strictness, Strictness::Shape);
+        // `--env x --against x` still gave `--against`.
+        let same = compare_parts(&["suite", "--env", "dev", "--against", "dev"]).1.unwrap();
+        assert_eq!(same.against.as_deref(), Some("dev"));
+        assert_eq!(
+            compare_parts(&["suite", "--compare=exact"]).1.unwrap().strictness,
+            Strictness::Exact
+        );
+    }
+
+    #[test]
+    fn no_compare_flag_is_no_compare() {
+        let (a, compare) = compare_parts(&["suite", "--env", "dev"]);
+        assert_eq!(compare, None);
+        assert_eq!(a.env.as_deref(), Some("dev"));
+    }
+
+    /// Suite compare spec §4's mistakes, each in words.
+    #[test]
+    fn suite_compare_mistakes_say_what_is_wrong() {
+        let err = |args: &[&str]| parsed(args).unwrap_err();
+        assert_eq!(
+            err(&["suite", "--compare", "loose"]),
+            "--compare takes exact or shape, not 'loose'"
+        );
+        assert_eq!(err(&["suite", "--compare"]), "--compare needs a value");
+        for flag in ["--select-a", "--select-b", "--var-a", "--var-b"] {
+            assert_eq!(
+                err(&["suite", flag, "x=1"]),
+                format!("{flag} needs a compare run: give --against or --compare")
+            );
+        }
+        assert_eq!(
+            err(&["suite", "--against", "v2", "--select", "r=e", "--select-a", "r=w"]),
+            "--select r is given twice for side A"
+        );
+        assert_eq!(
+            err(&["suite", "--against", "v2", "--select-a", "r=w", "--select", "r=e"]),
+            "--select r is given twice for side A"
+        );
+        assert_eq!(
+            err(&["suite", "--against", "v2", "--var-b", "m=1", "--var-b", "m=2"]),
+            "--var m is given twice for side B"
+        );
+        assert_eq!(
+            err(&["suite", "--against", "v2", "--select-b", "r"]),
+            "--select-b takes SELECTOR=OPTION, not 'r'"
+        );
+        assert_eq!(
+            err(&["suite", "--against", "v2", "--var-a", "a b=1"]),
+            "--var-a: 'a b' is not a variable name (letters, digits, _ and -)"
+        );
+        assert_eq!(err(&["suite", "--against", "a", "--against", "b"]), "--against is given twice");
+        // A compare run's jobs are read as an ordinary run's: never 0.
+        assert_eq!(
+            err(&["suite", "--against", "v2", "-j", "0"]),
+            "--jobs takes a whole number of 1 or more, not '0'"
+        );
+        for flag in ["--against", "--compare", "--select-a", "--select-b", "--var-a", "--var-b"] {
+            assert_eq!(err(&["run", "a", flag, "x"]), format!("unknown option '{flag}'"));
+        }
     }
 
     #[test]

@@ -42,6 +42,11 @@ pub struct ProjectMeta {
     /// spec B7).
     #[serde(default)]
     pub jq_limit_ms: Option<std::num::NonZeroU32>,
+    /// What a compare run leaves out for every request (suite compare spec
+    /// 2026-12-20 §9), added to each request's own `[compare]`. Nothing
+    /// writes it; every write keeps it as read.
+    #[serde(default)]
+    pub compare: crate::model::Compare,
 }
 
 /// A jq run's limit when `project.toml` sets none (#310 spec L2).
@@ -463,6 +468,17 @@ mod tests {
             let text = format!("jq_limit_ms = {bad}");
             assert!(meta(&text).is_err(), "{text}");
         }
+    }
+
+    /// Suite compare spec §9: `project.toml`'s `[compare]` is optional and
+    /// reads by the request file's rules.
+    #[test]
+    fn project_compare_reads_and_defaults_empty() {
+        assert!(meta("").unwrap().compare.is_empty());
+        let compare = meta("[compare]\nskip_headers = [\"x-request-id\"]\n").unwrap().compare;
+        assert_eq!(compare.skip_headers, ["x-request-id"]);
+        assert!(compare.skip.is_empty());
+        assert!(meta("[compare]\nnope = 1").is_err());
     }
 
     /// #308 spec B5: the name #310 merged with was never released, so it

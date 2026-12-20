@@ -8,6 +8,7 @@ use super::super::checks::{ShownCheck, failure_lines, status_check, total_failed
 use super::outline::Line;
 use super::{Plan, SuiteResult};
 use crate::ui::{cells, graphemes, take_cells};
+use postui_core::compare::{short_size, three_digits};
 use postui_core::model::Method;
 use std::time::{Duration, Instant};
 
@@ -66,12 +67,12 @@ pub(super) const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴"
 const NAME_CAP: usize = 32;
 /// Method column width: `OPTIONS` is the longest and is seven, but the
 /// sidebar's rows pad to six (spec §5.1).
-const METHOD_COL: usize = 6;
+pub(super) const METHOD_COL: usize = 6;
 /// Width of the time and size columns: every [`time`] under 1000 s and
 /// every [`size`] under 1000 MB fits it (spec §5.1's fixed-width forms).
-const NUM_COL: usize = 6;
+pub(super) const NUM_COL: usize = 6;
 /// Width of the status column.
-const STATUS_COL: usize = 3;
+pub(super) const STATUS_COL: usize = 3;
 
 /// The SGR parameter for `tone`.
 pub(super) fn sgr(tone: Tone) -> &'static str {
@@ -123,7 +124,7 @@ pub(super) fn width(segs: &[Seg]) -> usize {
 /// `text` cut to at most `cols` columns: whole graphemes, the last column an
 /// `…` when something was cut. Empty when nothing but spaces would come
 /// before the `…`.
-fn clip(text: &str, cols: usize) -> String {
+pub(super) fn clip(text: &str, cols: usize) -> String {
     if cells(text) <= cols {
         return text.to_string();
     }
@@ -171,15 +172,15 @@ pub(super) fn name_column(lines: &[Line]) -> usize {
         .min(NAME_CAP)
 }
 
-fn seg(text: impl Into<String>, tone: Option<Tone>, shrink: u8) -> Seg {
+pub(super) fn seg(text: impl Into<String>, tone: Option<Tone>, shrink: u8) -> Seg {
     Seg::new(text, tone, shrink)
 }
 
-fn plain(text: impl Into<String>) -> Seg {
+pub(super) fn plain(text: impl Into<String>) -> Seg {
     seg(text, None, 0)
 }
 
-fn toned(text: impl Into<String>, tone: Tone) -> Seg {
+pub(super) fn toned(text: impl Into<String>, tone: Tone) -> Seg {
     seg(text, Some(tone), 0)
 }
 
@@ -189,20 +190,8 @@ pub(super) fn pad_right(text: &str, cols: usize) -> String {
 }
 
 /// `text` padded with spaces on the left to `cols` display columns.
-fn pad_left(text: &str, cols: usize) -> String {
+pub(super) fn pad_left(text: &str, cols: usize) -> String {
     format!("{}{text}", " ".repeat(cols.saturating_sub(cells(text))))
-}
-
-/// `value` in `unit` in at most three digits: one decimal under 10 (`2.3`),
-/// whole from 10 (`12`, `123`). `None` from 1000 on, where the next unit
-/// takes over.
-fn short(value: f64, unit: &str) -> Option<String> {
-    let tenths = (value * 10.0).round() as u64;
-    if tenths < 100 {
-        return Some(format!("{}.{} {unit}", tenths / 10, tenths % 10));
-    }
-    let whole = value.round() as u64;
-    (whole < 1000).then(|| format!("{whole} {unit}"))
 }
 
 /// `ms` as the rows show a time, at most 6 columns under 1000 s: `120 ms`,
@@ -212,24 +201,13 @@ pub(super) fn time(ms: u64) -> String {
         return format!("{ms} ms");
     }
     let secs = ms as f64 / 1000.0;
-    short(secs, "s").unwrap_or_else(|| format!("{} s", secs.round() as u64))
+    three_digits(secs, "s").unwrap_or_else(|| format!("{} s", secs.round() as u64))
 }
 
-/// `bytes` as the rows show a size, at most 6 columns under 1000 MB:
-/// `512 B`, `1.2 KB`, `123 KB`, `14 MB`. Each unit gives way to the next at
-/// 1000 of it, so `1000 KB` is `1.0 MB` (R18).
+/// `bytes` as the rows show a size (R18), the rule core's comparison lines
+/// use too ([`short_size`]).
 pub(super) fn size(bytes: usize) -> String {
-    if bytes < 1000 {
-        return format!("{bytes} B");
-    }
-    let mut value = bytes as f64 / 1024.0;
-    for unit in ["KB", "MB"] {
-        match short(value, unit) {
-            Some(text) => return text,
-            None => value /= 1024.0,
-        }
-    }
-    short(value, "GB").unwrap_or_else(|| format!("{} GB", value.round() as u64))
+    short_size(bytes)
 }
 
 /// `text` with each control character (a newline, a tab, ESC) shown as `?`.
@@ -242,7 +220,7 @@ pub(super) fn printable(text: &str) -> String {
 
 /// The colour of a sent row's status: by its status check's verdict when
 /// it has one (a 404 it expects is good), else by the code.
-fn status_tone(status: u16, checks: &[ShownCheck]) -> Tone {
+pub(super) fn status_tone(status: u16, checks: &[ShownCheck]) -> Tone {
     match (status_check(checks), status) {
         (Some(true), _) | (None, ..300) => Tone::Ok,
         (Some(false), _) => Tone::Bad,

@@ -307,6 +307,13 @@ pub struct HttpRequest {
     /// request file (spec §2.1, R1).
     #[serde(default, skip_serializing_if = "Checks::is_empty")]
     pub checks: Checks,
+    /// What a compare run (`postui suite --compare`, suite compare spec
+    /// 2026-12-20 §9) leaves out of this request's comparison, added to
+    /// `project.toml`'s own `[compare]`. The app never shows it and carries
+    /// it unseen through every write. postui 0.5.1 and older refuse a file
+    /// with this table (an unknown key).
+    #[serde(default, skip_serializing_if = "Compare::is_empty")]
+    pub compare: Compare,
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     pub params: IndexMap<String, Entry>,
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
@@ -379,6 +386,27 @@ impl Checks {
                 crate::checks::brief(text)
             )
         })
+    }
+}
+
+/// A `[compare]` table (suite compare spec 2026-12-20 §9), in a request
+/// file or in `project.toml`: what a compare run leaves out when it
+/// compares the two sides' responses. Each entry reads trimmed, and one
+/// listed twice reads once, as `[checks]`'s `jq` does.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Compare {
+    /// Response header names left out, beside the built-in ones.
+    #[serde(default, deserialize_with = "filters", skip_serializing_if = "Vec::is_empty")]
+    pub skip_headers: Vec<String>,
+    /// jq paths left out of the body.
+    #[serde(default, deserialize_with = "filters", skip_serializing_if = "Vec::is_empty")]
+    pub skip: Vec<String>,
+}
+
+impl Compare {
+    pub fn is_empty(&self) -> bool {
+        self.skip_headers.is_empty() && self.skip.is_empty()
     }
 }
 
@@ -535,7 +563,8 @@ impl Serialize for StatusTerm {
 /// so they list the check once too. The app's save writes the whole file
 /// from the request it holds ([`HttpRequest::to_toml_string`]), so it
 /// writes the list this way, as it writes no comment back; neither a
-/// repeat nor the whitespace changed a verdict.
+/// repeat nor the whitespace changed a verdict. [`Compare`]'s two lists
+/// read the same way.
 fn filters<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
     let mut seen = std::collections::HashSet::new();
     let filters = Vec::<String>::deserialize(d)?.into_iter().map(|f| f.trim().to_string());
@@ -763,6 +792,17 @@ impl HttpRequest {
             }
             doc["checks"] = Item::Table(t);
         }
+        if !self.compare.is_empty() {
+            let mut t = Table::new();
+            let list = |entries: &[String]| value(entries.iter().collect::<Array>());
+            if !self.compare.skip_headers.is_empty() {
+                t["skip_headers"] = list(&self.compare.skip_headers);
+            }
+            if !self.compare.skip.is_empty() {
+                t["skip"] = list(&self.compare.skip);
+            }
+            doc["compare"] = Item::Table(t);
+        }
         let kv_table = |map: &IndexMap<String, Entry>| {
             let mut t = Table::new();
             for (k, e) in map {
@@ -813,6 +853,7 @@ mod tests {
             jq_views: Vec::new(),
             jq_current: None,
             checks: Checks::default(),
+            compare: Compare::default(),
             params,
             headers,
             variables: IndexMap::new(),
@@ -1173,6 +1214,65 @@ mod tests {
         let empty = HttpRequest::from_toml_str("url = \"u\"\n[checks]\n").unwrap();
         assert!(empty.checks.is_empty());
         assert!(!empty.to_toml_string().contains("checks"));
+    }
+
+    /// Suite compare spec §9: `[compare]` round-trips after `[checks]` and
+    /// before `[params]`, `skip_headers` then `skip`, each a plain list.
+    #[test]
+    fn compare_round_trips_after_checks_before_params() {
+        let mut req = sample();
+        req.checks.status = vec![Code(200)];
+        req.compare = Compare {
+            skip_headers: vec!["x-request-id".into(), "etag".into()],
+            skip: vec![".timestamp".into(), ".items[].id".into()],
+        };
+        let out = req.to_toml_string();
+        let at = |s: &str| out.find(s).unwrap_or_else(|| panic!("{s}:\n{out}"));
+        assert!(at("[checks]") < at("[compare]") && at("[compare]") < at("[params]"), "{out}");
+        assert!(
+            out.contains(
+                "[compare]\nskip_headers = [\"x-request-id\", \"etag\"]\n\
+                 skip = [\".timestamp\", \".items[].id\"]\n"
+            ),
+            "{out}"
+        );
+        assert_eq!(HttpRequest::from_toml_str(&out).unwrap(), req);
+    }
+
+    #[test]
+    fn no_compare_writes_nothing() {
+        let out = sample().to_toml_string();
+        assert!(!out.contains("compare"), "{out}");
+        let empty = HttpRequest::from_toml_str("url = \"u\"\n[compare]\n").unwrap();
+        assert!(empty.compare.is_empty());
+        assert!(!empty.to_toml_string().contains("compare"));
+    }
+
+    /// Spec §9: entries are trimmed, and one listed twice reads once.
+    #[test]
+    fn compare_entries_are_trimmed_and_read_once() {
+        let read = |compare: &str| {
+            HttpRequest::from_toml_str(&format!("url = \"u\"\n[compare]\n{compare}"))
+                .unwrap()
+                .compare
+        };
+        assert_eq!(read("skip = ['.a', ' .a ', '.b']\n").skip, [".a", ".b"]);
+        assert_eq!(
+            read("skip_headers = ['etag', ' etag ', 'age']\n").skip_headers,
+            ["etag", "age"]
+        );
+    }
+
+    /// Spec §9: any other key, or a value that isn't a list of strings,
+    /// refuses the read.
+    #[test]
+    fn a_bad_compare_refuses_the_read() {
+        let read = |compare: &str| {
+            HttpRequest::from_toml_str(&format!("url = \"u\"\n[compare]\n{compare}"))
+        };
+        for bad in ["nope = 1\n", "skip = \".a\"\n", "skip_headers = [1]\n"] {
+            assert!(read(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

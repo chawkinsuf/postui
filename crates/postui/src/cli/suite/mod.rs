@@ -7,30 +7,35 @@
 //! whatever order they finished in.
 
 mod board;
+pub(super) mod compare;
 mod live;
 mod outline;
 mod paint;
 mod picker;
+mod side;
 
-use super::checks::{self, ShownCheck, failure_lines, shown};
+use super::checks::{self, ShownCheck, failure_lines};
 use super::mask::Mask;
 use super::out::{count, table_under};
 use super::read::{displayed, spaces_of, warnings_text};
-use super::run::{FAILED, RunOpts, prepare_one, refused, session, shown_url};
+use super::run::{FAILED, RunOpts, session};
 use super::{CliError, Global};
-use crate::http::{ChecksRun, run_checks, send_raw};
+use crate::http::{ChecksRun, run_checks};
 use outline::{Listed, SpaceRequests, outline};
 use postui_core::checks::{Outcome, Timing, millis};
 use postui_core::jq::JqDocument;
 use postui_core::model::{Checks, Method};
 use postui_core::project::Project;
 use serde::{Serialize, Serializer};
+use side::{SideRun, Step};
 use std::future::Future;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::time::MissedTickBehavior;
 
+pub(super) use compare::{CompareLive, QuietCompare, compare_suite};
 pub(super) use live::{FileNote, Live};
 pub(super) use picker::{Picked, pick};
 
@@ -155,13 +160,14 @@ impl SuiteResult {
 /// Runs `checks` over a response, each jq filter stopped at `limit`. Its
 /// jq filters run off the async loop: over a large body they would
 /// otherwise stall the live view's ticks and the other sends. Without a
-/// filter the body is never read.
+/// filter the body is never read. The body is shared, so a side that keeps
+/// it for comparing keeps it without a copy.
 async fn evaluate(
     checks: Checks,
     status: u16,
     timing: Timing,
     limit: Duration,
-    body: Vec<u8>,
+    body: Arc<Vec<u8>>,
 ) -> Vec<Outcome> {
     let doc = move || JqDocument::parse(&String::from_utf8_lossy(&body));
     let run =
@@ -232,6 +238,39 @@ fn listed(project: &Project, slug: String) -> Listed {
     Listed { method: listing.and_then(|l| l.method), name, slug }
 }
 
+/// The requests of `space` (every space when `None`), space by space, in
+/// the order `postui requests` lists them.
+fn listing(project: &Project, space: Option<&str>) -> Result<Vec<SpaceRequests>, CliError> {
+    Ok(spaces_of(project, space)?
+        .into_iter()
+        .map(|space| SpaceRequests {
+            name: project.space_name(&space),
+            requests: displayed(project, &space)
+                .into_iter()
+                .map(|slug| listed(project, slug))
+                .collect(),
+            slug: space,
+        })
+        .collect())
+}
+
+/// Every request slug of `spaces`, in order.
+fn slugs_of(spaces: &[SpaceRequests]) -> Vec<String> {
+    spaces.iter().flat_map(|space| space.requests.iter().map(|r| r.slug.clone())).collect()
+}
+
+/// `spaces` as the sidebar nests them, each folder by its display name.
+fn nested(project: &Project, spaces: &[SpaceRequests]) -> Vec<outline::Line> {
+    let folder_name = |path: &str| match project.folders().iter().find(|f| f.path == path) {
+        Some(folder) => folder.display_name().to_string(),
+        None => path.rsplit('/').next().unwrap_or(path).to_string(),
+    };
+    outline(spaces, &folder_name)
+}
+
+/// What `check_vars` says of a `--var` no request of the run has.
+const NOT_LOCAL: &str = "no request's [variables] has it";
+
 /// Runs the requests of `space` (every space when `None`) of the project `g`
 /// names, in the order `postui requests` lists them, up to `jobs` at once,
 /// telling `watch` as each starts and finishes. When `cancel` completes, no
@@ -247,47 +286,24 @@ pub async fn suite(
     cancel: impl Future<Output = ()>,
 ) -> Result<(SuiteReport, Mask), CliError> {
     let mut s = session(g, opts)?;
-    let spaces: Vec<SpaceRequests> = spaces_of(&s.project, space)?
-        .into_iter()
-        .map(|space| SpaceRequests {
-            name: s.project.space_name(&space),
-            requests: displayed(&s.project, &space)
-                .into_iter()
-                .map(|slug| listed(&s.project, slug))
-                .collect(),
-            slug: space,
-        })
-        .collect();
-    let slugs: Vec<String> =
-        spaces.iter().flat_map(|space| space.requests.iter().map(|r| r.slug.clone())).collect();
+    let spaces = listing(&s.project, space)?;
+    let slugs = slugs_of(&spaces);
     // Before anything is sent: a misspelt `--var` would change no request.
-    s.check_vars(&slugs, "no request's [variables] has it")?;
-    let folder_name = |path: &str| match s.project.folders().iter().find(|f| f.path == path) {
-        Some(folder) => folder.display_name().to_string(),
-        None => path.rsplit('/').next().unwrap_or(path).to_string(),
-    };
+    s.check_vars(&slugs, NOT_LOCAL)?;
     let n = slugs.len();
     let plan = Plan {
         env: s.env.as_deref().map(|env| s.project.env_name(env)),
         space: space.map(|space| s.project.space_name(space)),
         changed: s.changed.clone(),
         jobs,
-        lines: outline(&spaces, &folder_name),
+        lines: nested(&s.project, &spaces),
         total: n,
     };
     watch.begin(&plan);
-    let limit = s.project.meta().jq_limit();
 
-    // What `run` would warn of for each request, in suite order: requests
-    // are prepared in that order, whatever order they finish in.
-    let mut request_warnings = Vec::new();
+    let mut side = SideRun::new(s, slugs.into(), opts.show_secrets, false);
     let began = Instant::now();
     let mut results: Vec<Option<SuiteResult>> = vec![None; n];
-    // Each send is its own task, so the time it takes is its own: work here
-    // (a prepare, a repaint) doesn't hold it up. Dropping the set aborts
-    // what is still in flight.
-    let mut flight = tokio::task::JoinSet::new();
-    let mut next = 0;
     let mut tick = tokio::time::interval(Duration::from_millis(100));
     // Prepares run inline between ticks: a late tick is one tick, not a
     // burst of them.
@@ -295,95 +311,29 @@ pub async fn suite(
     tokio::pin!(cancel);
     let mut cancelled = false;
     loop {
-        // Requests start in sidebar order. Preparing needs the session, so
-        // it stays here, one at a time; only the sends run at once.
-        while flight.len() < jobs && next < n && (flight.is_empty() || watch.may_start(next)) {
-            let index = next;
-            next += 1;
-            let slug = &slugs[index];
-            let mut result = SuiteResult {
-                request: slug.clone(),
-                method: None,
-                url: None,
-                status: None,
-                ttfb_ms: None,
-                elapsed_ms: None,
-                size: None,
-                error: None,
-                checks: Vec::new(),
-            };
-            match prepare_one(&mut s, slug) {
-                // A broken file is this request's result, naming the file
-                // first and absolute, as an error does (R22).
-                Err(e) => {
-                    let at = e.file.map(|f| format!("{}: ", f.display())).unwrap_or_default();
-                    result.error = Some(format!("{at}{}", e.message.trim_end()));
-                }
-                // The file read; only the variables failed: it keeps its
-                // method and URL as written.
-                Ok((read, Err(message))) => {
-                    let (method, url, error) = refused(&s.mask, &read, &message);
-                    (result.method, result.url, result.error) =
-                        (Some(method), Some(url), Some(error));
-                }
-                Ok((read, Ok((request, prepare_warnings)))) => {
-                    request_warnings.extend(
-                        prepare_warnings.iter().map(|w| s.mask.apply(&format!("{slug}: {w}"))),
-                    );
-                    result.method = Some(request.method);
-                    result.url = Some(shown_url(&request, opts.show_secrets));
-                    watch.started(index, result.url.as_deref());
-                    // The send owns its client (a cheap handle) and its
-                    // request, so the next can be prepared while it runs.
-                    let client = s.clients.for_request(&request).clone();
-                    let checks = read.checks;
-                    flight.spawn(async move {
-                        let sent = match send_raw(&client, &request).await {
-                            Ok(raw) => {
-                                let (status, size) = (raw.status, raw.bytes.len());
-                                let timing = Timing::of(raw.ttfb, raw.elapsed);
-                                let outcomes =
-                                    evaluate(checks, status, timing, limit, raw.bytes).await;
-                                Ok((status, timing, size, outcomes))
-                            }
-                            Err(message) => Err(message),
-                        };
-                        (index, result, sent)
-                    });
-                    continue;
+        while side.in_flight() < jobs
+            && side.next().is_some_and(|i| side.in_flight() == 0 || watch.may_start(i))
+        {
+            match side.start_next() {
+                Step::Started { index, url } => watch.started(index, url.as_deref()),
+                Step::Landed(landed) => {
+                    watch.finished(landed.index, &landed.result);
+                    results[landed.index] = Some(landed.result);
                 }
             }
-            watch.finished(index, &result);
-            results[index] = Some(result);
         }
-        if flight.is_empty() && next >= n {
+        if side.done() {
             break;
         }
         tokio::select! {
-            Some(joined) = flight.join_next() => {
-                let (index, mut result, sent) = match joined {
-                    Ok(joined) => joined,
-                    // A panic in a send is a bug: it surfaces as it would
-                    // inline.
-                    Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
-                    // A send that was aborted ends the run as a cancel does.
-                    Err(_) => {
-                        cancelled = true;
-                        break;
-                    }
+            Some(joined) = side.join_next() => {
+                // A send that was aborted ends the run as a cancel does.
+                let Ok(landed) = joined else {
+                    cancelled = true;
+                    break;
                 };
-                match sent {
-                    Ok((status, timing, size, outcomes)) => {
-                        result.status = Some(status);
-                        result.ttfb_ms = Some(timing.ttfb_ms);
-                        result.elapsed_ms = Some(timing.elapsed_ms);
-                        result.size = Some(size);
-                        result.checks = shown(&outcomes, &s.mask);
-                    }
-                    Err(message) => result.error = Some(s.mask.apply(&message)),
-                }
-                watch.finished(index, &result);
-                results[index] = Some(result);
+                watch.finished(landed.index, &landed.result);
+                results[landed.index] = Some(landed.result);
             }
             _ = tick.tick(), if watch.ticks() => watch.tick(),
             () = &mut cancel => {
@@ -401,18 +351,20 @@ pub async fn suite(
         failed: results.len() - passed,
         elapsed_ms: wall,
     };
+    let s = &side.s;
+    let opened = s.warnings.iter().map(|w| s.mask.apply(w));
     let report = SuiteReport {
         environment: s.env.clone(),
         space: space.map(str::to_string),
         jobs,
         results,
         totals,
-        warnings: s.warnings.iter().map(|w| s.mask.apply(w)).chain(request_warnings).collect(),
+        warnings: opened.chain(side.request_warnings().iter().cloned()).collect(),
         output_file: None,
         write_failed: false,
         cancelled,
     };
-    Ok((report, s.mask))
+    Ok((report, side.s.mask))
 }
 
 impl SuiteReport {
@@ -488,6 +440,40 @@ impl SuiteReport {
         }
         out.push_str(&warnings_text(&self.warnings));
         out
+    }
+}
+
+/// What the `-o` and print flow needs of a report: an ordinary run's
+/// ([`SuiteReport`]) or a compare run's ([`CompareReport`]).
+pub trait Reported: Serialize {
+    /// The status the run ends with when it wasn't cancelled.
+    fn status(&self) -> ExitCode;
+    /// Whether the run was cancelled before every request finished.
+    fn cancelled(&self) -> bool;
+    /// Names the file `-o` will write the report to, before it is rendered.
+    fn set_output_file(&mut self, file: PathBuf);
+    /// Records that `-o` could not be written, with `message` (already
+    /// masked) as a warning.
+    fn note_write_failure(&mut self, message: String);
+    /// The plain text.
+    fn text(&self) -> String;
+}
+
+impl Reported for SuiteReport {
+    fn status(&self) -> ExitCode {
+        SuiteReport::status(self)
+    }
+    fn cancelled(&self) -> bool {
+        SuiteReport::cancelled(self)
+    }
+    fn set_output_file(&mut self, file: PathBuf) {
+        SuiteReport::set_output_file(self, file);
+    }
+    fn note_write_failure(&mut self, message: String) {
+        SuiteReport::note_write_failure(self, message);
+    }
+    fn text(&self) -> String {
+        SuiteReport::text(self)
     }
 }
 

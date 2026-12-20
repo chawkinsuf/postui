@@ -1560,3 +1560,230 @@ fn suite_masks_and_writes_nothing() {
     assert_eq!(server.seen().len(), 6);
     assert_eq!(tree(&root), before);
 }
+
+/// Suite compare spec: one space, `main`, and environments `v1` and `v2`
+/// pointing `base` at `a` and `b`. `main/same` gets `/ok` on both sides;
+/// `main/diff` gets `/{{which}}`: `/ok` (JSON) on v1, `/other` (200,
+/// empty) on v2.
+fn compare_project(home: &Home, a: &str, b: &str) -> PathBuf {
+    let root = home.path().join("compare");
+    let put = |rel: &str, text: &str| {
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    put(
+        "project.toml",
+        "name = \"Compare\"\nspaces = [\"main\"]\n\n[environment.v1]\nname = \"v1\"\n\n\
+         [environment.v2]\nname = \"v2\"\n",
+    );
+    put("variables.toml", "[base]\n\n[which]\n");
+    put("environments/v1.toml", &format!("base = \"{a}\"\nwhich = \"ok\"\n"));
+    put("environments/v2.toml", &format!("base = \"{b}\"\nwhich = \"other\"\n"));
+    put("requests/main/diff.toml", "method = \"GET\"\nurl = \"{{base}}/{{which}}\"\n");
+    put("requests/main/same.toml", &get("/ok"));
+    root
+}
+
+/// The line of `text` whose last word is `slug`: its row.
+fn row_of<'a>(text: &'a str, slug: &str) -> &'a str {
+    text.lines()
+        .find(|l| l.split_whitespace().last() == Some(slug))
+        .unwrap_or_else(|| panic!("no row for {slug}: {text}"))
+}
+
+/// Suite compare spec §12: a row a request with each side's status and
+/// time, whether the two match, the method and slug, what differs under
+/// it, then the totals and each side's time. Exit 1 when a request
+/// differs, 0 when every one matches.
+#[test]
+fn suite_compare_plain_text() {
+    let home = Home::new();
+    let (a, b) = (Server::start(), Server::start());
+    let root = compare_project(&home, &a.base(), &b.base());
+
+    let out = home.run(&["suite", "-p", s(&root), "--env", "v1", "--against", "v2", "--plain"]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(text.starts_with("suite  environment v1 / v2  space (all)  compare exact\n"), "{text}");
+    assert_eq!(
+        untimed(row_of(&text, "main/same")),
+        [["200", "#", "ms", "200", "#", "ms", "match", "GET", "main/same"]],
+        "{text}"
+    );
+    let diff = row_of(&text, "main/diff");
+    assert_eq!(
+        untimed(diff),
+        [["200", "#", "ms", "200", "#", "ms", "differs", "GET", "main/diff"]],
+        "{text}"
+    );
+    // What differs is under its row, indented.
+    assert!(
+        text.contains(&format!(
+            "{diff}\n    header content-type only on v1\n    body differs: JSON on v1, not on v2\n"
+        )),
+        "{text}"
+    );
+    assert!(text.contains("\n2 requests, 1 passed, 1 failed, "), "{text}");
+    let last = text.lines().last().unwrap();
+    assert!(
+        last.starts_with("v1 ")
+            && last.contains(" ms, v2 ")
+            && last.ends_with(" ms over the 2 requests that passed their checks on both sides"),
+        "{text}"
+    );
+    let sorted = |mut seen: Vec<String>| {
+        seen.sort();
+        seen
+    };
+    assert_eq!(sorted(a.seen()), ["GET /ok", "GET /ok"]);
+    assert_eq!(sorted(b.seen()), ["GET /ok", "GET /other"]);
+
+    // Side B given v1's path: every request matches.
+    let out = home.run(&[
+        "suite",
+        "-p",
+        s(&root),
+        "--env",
+        "v1",
+        "--against",
+        "v2",
+        "--var-b",
+        "which=ok",
+        "--plain",
+    ]);
+    assert_ok(&out, "suite --against, all matching");
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(!text.contains("differs"), "{text}");
+    assert!(row_of(&text, "main/diff").contains(" match "), "{text}");
+    assert!(text.contains("\n2 requests, 2 passed, 0 failed, "), "{text}");
+}
+
+/// Suite compare spec §12: the JSON names the strictness and the sides,
+/// and gives each request's two sides and whether they match.
+#[test]
+fn suite_compare_json() {
+    let home = Home::new();
+    let (a, b) = (Server::start(), Server::start());
+    let root = compare_project(&home, &a.base(), &b.base());
+
+    let out = home.run_json(&["suite", "-p", s(&root), "--env", "v1", "--against", "v2"]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let v = json(&out);
+    assert_eq!(v["compare"], "exact");
+    assert_eq!(v["sides"][0], serde_json::json!({"label": "v1", "environment": "v1"}));
+    assert_eq!(v["sides"][1], serde_json::json!({"label": "v2", "environment": "v2"}));
+    assert!(v["space"].is_null() && v["output_file"].is_null(), "{v}");
+    assert_eq!(v["jobs"], 1);
+    let results = v["results"].as_array().unwrap();
+    assert_eq!(results.len(), 2, "{v}");
+    let by = |slug: &str| results.iter().find(|r| r["request"] == slug).unwrap();
+    assert_eq!(by("main/same")["match"], true);
+    assert_eq!(by("main/same")["passed"], true);
+    assert_eq!(by("main/diff")["match"], false);
+    assert_eq!(by("main/diff")["passed"], false);
+    assert!(!by("main/diff")["differences"].as_array().unwrap().is_empty(), "{v}");
+    assert_eq!(by("main/diff")["sides"][0]["status"], 200);
+    assert_eq!(by("main/diff")["sides"][1]["size"], 0);
+    assert_eq!(v["totals"]["requests"], 2);
+    assert_eq!(v["totals"]["passed"], 1);
+    assert_eq!(v["totals"]["failed"], 1);
+    assert_eq!(v["totals"]["compared_requests"], 2);
+
+    let out = home.run_json(&["suite", "-p", s(&root), "--env", "v1", "--compare", "shape"]);
+    let v = json(&out);
+    assert_eq!(v["compare"], "shape");
+    // One environment on both sides: the sides are A and B.
+    assert_eq!(v["sides"][0], serde_json::json!({"label": "A", "environment": "v1"}));
+    assert_eq!(v["sides"][1], serde_json::json!({"label": "B", "environment": "v1"}));
+    assert_ok(&out, "suite --compare shape, one environment");
+}
+
+/// R19: `-o` holds what stdout printed, the text or the JSON, and says
+/// where it went.
+#[test]
+fn suite_compare_writes_the_report_with_o() {
+    let home = Home::new();
+    let (a, b) = (Server::start(), Server::start());
+    let root = compare_project(&home, &a.base(), &b.base());
+    let file = home.path().join("r.out");
+
+    let args = ["suite", "-p", s(&root), "--env", "v1", "--against", "v2", "-o", s(&file)];
+    let out = home.run(&args);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert_eq!(std::fs::read(&file).unwrap(), out.stdout);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.starts_with("suite  environment v1 / v2"), "{text}");
+    assert!(text.contains(&format!("\nwritten to {}\n", s(&file))), "{text}");
+
+    let out = home.run_json(&args);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert_eq!(std::fs::read(&file).unwrap(), out.stdout);
+    let v = json(&out);
+    assert_eq!(v["output_file"], s(&file));
+    assert_eq!(v["compare"], "exact");
+
+    // A file where a directory must be: the report, with a warning.
+    let bad = file.join("r.out");
+    let out = home.run_json(&[
+        "suite",
+        "-p",
+        s(&root),
+        "--env",
+        "v1",
+        "--compare",
+        "exact",
+        "-o",
+        s(&bad),
+    ]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let v = json(&out);
+    assert!(v["output_file"].is_null(), "{v}");
+    let warnings = v["warnings"].as_array().unwrap();
+    assert!(warnings.iter().any(|w| w.as_str().unwrap().starts_with("could not write")), "{v}");
+}
+
+/// `text` with every time (a number before `ms`) as `#` and the columns'
+/// spacing gone: two runs' reports as alike as their times allow.
+fn untimed(text: &str) -> Vec<Vec<String>> {
+    text.lines()
+        .map(|line| {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            (0..words.len())
+                .map(|i| match words.get(i + 1) {
+                    Some(&"ms") | Some(&"ms,") => "#".to_string(),
+                    _ => words[i].to_string(),
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// C24: an ordinary run reads no `[compare]` table: its report is the one
+/// the same project gives without them.
+#[test]
+fn an_ordinary_suite_ignores_compare_tables() {
+    let home = Home::new();
+    let server = Server::start();
+    let root = write_suite_project(
+        &home,
+        &server.base(),
+        &[("main/a-ok", &get("/ok")), ("main/b-missing", &get("/missing"))],
+    );
+    let without = home.run(&["suite", "-p", s(&root), "--plain"]);
+    assert_eq!(without.status.code(), Some(1), "{without:?}");
+
+    let project = root.join("project.toml");
+    let text = std::fs::read_to_string(&project).unwrap();
+    std::fs::write(&project, format!("{text}\n[compare]\nskip_headers = [\"x-request-id\"]\n"))
+        .unwrap();
+    let request = root.join("requests/main/a-ok.toml");
+    std::fs::write(&request, format!("{}\n[compare]\nskip = [\".id\"]\n", get("/ok"))).unwrap();
+    let with = home.run(&["suite", "-p", s(&root), "--plain"]);
+    assert_eq!(with.status.code(), Some(1), "{with:?}");
+    assert!(with.stderr.is_empty(), "{}", String::from_utf8_lossy(&with.stderr));
+    assert_eq!(
+        untimed(&String::from_utf8_lossy(&with.stdout)),
+        untimed(&String::from_utf8_lossy(&without.stdout))
+    );
+}
