@@ -51,6 +51,7 @@ fn xdg_app_dir(var: &str, default: &[&str]) -> Option<std::path::PathBuf> {
 }
 
 pub mod checks;
+pub mod compare;
 pub mod curl;
 pub mod disk;
 pub mod fixtures;

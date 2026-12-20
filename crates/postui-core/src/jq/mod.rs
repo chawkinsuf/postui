@@ -12,6 +12,7 @@ use jaq_std::input::{HasInputs, Inputs, RcIter};
 
 pub mod ai;
 pub mod complete;
+pub mod diff;
 pub mod path;
 pub mod shape;
 pub use path::{PathSeg, collect_into_array, compose, render_path};
@@ -404,6 +405,51 @@ fn with_compiled<T>(
 
 pub fn check(code: &str) -> Result<(), JqError> {
     with_compiled(code, |_| Ok(()))
+}
+
+/// The filter that removes `entry` from a value, or gives the value back
+/// unchanged when jq can't apply it there. jaq's `del` fails on a path
+/// that finds nothing (`del(.a.b)` on `{}`, `del(.items[].id)` where
+/// `items` is a string), where jq's gives the value back; the `try` gives
+/// back the value in every such case (#346, probed on jaq-core 3.1.1).
+fn removal(entry: &str) -> String {
+    format!(". as $v | try del({entry}) catch $v")
+}
+
+/// `doc` with every path of `paths` removed from each value, as jq's `del`
+/// removes it. A path that finds nothing, or that jq can't apply to a value,
+/// removes nothing from that value. `Err` only when the run is stopped at `limit`.
+/// Callers check that each path compiles first (`skip_compiles`).
+///
+/// One run removes every path, in order, so `limit` covers the whole
+/// document, as one jq program over all its inputs.
+pub fn without(
+    doc: &JqDocument,
+    paths: &[String],
+    limit: std::time::Duration,
+) -> Result<JqDocument, JqError> {
+    if paths.is_empty() {
+        return Ok(doc.clone());
+    }
+    let code = paths.iter().map(|entry| removal(entry)).collect::<Vec<_>>().join(" | ");
+    with_compiled(&code, |filter| {
+        with_limit(limit, None, |stop| {
+            let mut values = Vec::with_capacity(doc.0.len());
+            // The `try` catches every error a value's removal can raise.
+            for_each_output(filter, doc, stop, |item| {
+                values.extend(item.ok());
+                Ok(ControlFlow::Continue(()))
+            })?;
+            Ok(JqDocument(values.into()))
+        })
+    })
+}
+
+/// Whether `entry` is usable as a skip path: it compiles alone and inside `del(…)`.
+/// Alone, so an entry can't close the `del(` it is put in (`.a) | (.b`).
+pub fn skip_compiles(entry: &str) -> Result<(), JqError> {
+    check(entry)?;
+    check(&removal(entry))
 }
 
 /// What a filter made of a document: every output, as compact JSON in
@@ -1060,6 +1106,63 @@ mod tests {
         // A switch nobody sets changes nothing.
         let run = super::run(".data.total", &doc(), LIMIT, Some(&Cancel::default()));
         assert_eq!(run.unwrap().outputs, ["2"]);
+    }
+
+    /// Whether `exact` finds nothing between the two.
+    fn same(a: &JqDocument, b: &JqDocument) -> bool {
+        let mut found = crate::compare::Found::default();
+        diff::exact(a, b, &mut found);
+        found.kept.is_empty() && found.more == 0
+    }
+
+    fn without_all(doc: &JqDocument, paths: &[&str]) -> JqDocument {
+        let paths: Vec<String> = paths.iter().map(|p| p.to_string()).collect();
+        without(doc, &paths, LIMIT).unwrap()
+    }
+
+    #[test]
+    fn without_removes_each_path_from_every_value() {
+        let body = r#"{"t":1,"items":[{"id":1,"n":"a"},{"id":2,"n":"b"}]}"#;
+        let want = JqDocument::parse(r#"{"items":[{"n":"a"},{"n":"b"}]}"#).unwrap();
+        let got = without_all(&JqDocument::parse(body).unwrap(), &[".t", ".items[].id"]);
+        assert!(same(&got, &want), "{:?}", outputs(".", &got));
+        let stream = JqDocument::parse(&format!("{body}\n{body}\n")).unwrap();
+        let got = without_all(&stream, &[".t", ".items[].id"]);
+        let want =
+            JqDocument::parse(r#"{"items":[{"n":"a"},{"n":"b"}]} {"items":[{"n":"a"},{"n":"b"}]}"#)
+                .unwrap();
+        assert!(same(&got, &want), "{:?}", outputs(".", &got));
+    }
+
+    #[test]
+    fn a_path_that_does_not_apply_removes_nothing() {
+        for body in ["{}", r#"{"items":"x"}"#, "[1,2]"] {
+            let doc = JqDocument::parse(body).unwrap();
+            let got = without_all(&doc, &[".items[].id", ".a.b.c"]);
+            assert!(same(&got, &doc), "{body}: {:?}", outputs(".", &got));
+        }
+        let got = without_all(&JqDocument::parse(r#"{"t":1}"#).unwrap(), &[".items[].id", ".t"]);
+        assert!(same(&got, &JqDocument::parse("{}").unwrap()), "{:?}", outputs(".", &got));
+    }
+
+    /// The index is computed before the path is taken, so the run loops.
+    /// (`last(range(1e12))` alone is no path expression to jaq: its `del`
+    /// fails at once, and the entry removes nothing.)
+    #[test]
+    fn without_stops_at_the_limit() {
+        let limit = std::time::Duration::from_millis(50);
+        let err = without(&doc(), &[".[last(range(1e12))]".to_string()], limit).unwrap_err();
+        assert_eq!(err.stopped_at(), Some(limit), "{err:?}");
+    }
+
+    #[test]
+    fn skip_compiles_refuses_what_is_not_a_path_expression() {
+        for entry in [".a", ".items[].id", r#".["odd key"]"#] {
+            assert_eq!(skip_compiles(entry), Ok(()), "{entry}");
+        }
+        for entry in [".x[", ".a) | (.b", "nosuchfn"] {
+            assert!(skip_compiles(entry).is_err(), "{entry}");
+        }
     }
 
     #[test]
