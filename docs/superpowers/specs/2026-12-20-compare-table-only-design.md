@@ -161,7 +161,7 @@ stay mine (§8).
 | T9 | Compare runs only. On an ordinary run `--brief` is a usage error naming `--against` and `--compare`, as `--select-a` is | mine |
 | T10 | `suite -i` gets a `Details` row, `shown` or `hidden`, listed last and only while Compare is on | mine (approved), 2026-12-20, 4: A. Not picked: no row, the flag only |
 | T10a | Like the form's other rows, the Details row starts at a typed `--brief`, else at the last `-i` run's value, else `shown`, and Enter keeps it in `.postui/suite.toml` (`brief = true`, written only when `hidden`) | mine (amended, review round 2), applying #350's L1 (you: "it should prefill the last settings that were used") and L3 |
-| T11 | The description is the last thing on its row, so no column moves. Without `--brief` nothing else changes: a row still being redrawn that is too wide loses the description first, ending in `…`, then its name, then is cut at the edge, and a row printed for good wraps. With `--brief` every row is one line and its columns line up at every width, under the column header. On a terminal too narrow: the description gets the room left after `differs`, ending in `…`, or is left out; then the rows' lead narrows for every row alike, a longer name ending in `…`, but never below the widest indent and method a row has (the deepest row's, or an `OPTIONS` row's), where that row has no name; then whole columns are left out, side B's cells and then side A's, and the lead takes back the room they leave; a line under the column header says what is hidden (`hidden for width: v2`). A terminal too narrow even for that cuts every row at its edge, at the one lead (amended, review round 3) | you, 2026-12-20, comment 1580: "I think it would be best of we made them line up. i think of how the duckdb client always makes the table fit and just leaves out info if it has to. we can put a warning or something like, note some columns are hidden for width." The floor at the widest indent and method: mine (approved), option A of comment 1579. Which columns go and in what order, the note's place and words, and the cut past that: mine |
+| T11 | The description is the last thing on its row, so no column moves. ~~Without `--brief` nothing else changes: a row still being redrawn that is too wide loses the description first, ending in `…`, then its name, then is cut at the edge, and a row printed for good wraps.~~ (Since #356, the rest of this rule holds without `--brief` too, the lines under a row printed whole; §5, "Amended … #356".) With `--brief` every row is one line and its columns line up at every width, under the column header. On a terminal too narrow: the description gets the room left after `differs`, ending in `…`, or is left out; then the rows' lead narrows for every row alike, a longer name ending in `…`, but never below the widest indent and method a row has (the deepest row's, or an `OPTIONS` row's), where that row has no name; then whole columns are left out, side B's cells and then side A's, and the lead takes back the room they leave; a line under the column header says what is hidden (`hidden for width: v2`). A terminal too narrow even for that cuts every row at its edge, at the one lead (amended, review round 3) | you, 2026-12-20, comment 1580: "I think it would be best of we made them line up. i think of how the duckdb client always makes the table fit and just leaves out info if it has to. we can put a warning or something like, note some columns are hidden for width." The floor at the widest indent and method: mine (approved), option A of comment 1579. Which columns go and in what order, the note's place and words, and the cut past that: mine |
 | T12 | The finish (totals, per-side times, `written to`, warnings) is unchanged | mine |
 
 ### The description (T4, T6, T7)
@@ -309,6 +309,21 @@ row's indent, the rows show one side's cells, then neither, and a row
 can no longer be read across the two sides; the plain text, `-o`'s file
 and the JSON still hold the whole row. A terminal resized during a run
 leaves the rows already printed as they were.
+
+*Amended 2026-12-20, task #356.* Asked in chat whether a compare run
+without `--brief` should fit a narrow terminal the same way, the user
+picked my recommended "Same as --brief" (mine (approved)), after writing
+on this task (comment 1580, you): "honestly, i might want that even
+without —brief." So without `--brief` the band and the rows printed for
+good take this same `paint::Layout::fit`: the same order of what goes,
+the same lead and floor, the same note, a final row one line fitted to
+the width. The lines under a row still print, whole, and wrap: they are
+text, not columns (mine). What `--brief` changes is now only whether they
+print. "Without `--brief` the lines under a row are printed, the output
+is not a table, and a wide row wraps as before" (above) no longer holds
+for the row itself. Removed with it: `Layout::whole` outside tests,
+#355's `paint::band_speed` and `row_width`, and `Layout`'s `fixed` (a
+name is never shortened by `fit` on any compare row now).
 
 The plain text is never fitted. A pipe and a file have no width, and
 `--plain` at a terminal prints the bytes a pipe would get, so a long

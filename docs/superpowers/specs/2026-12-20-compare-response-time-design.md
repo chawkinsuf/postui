@@ -198,6 +198,11 @@ of sending each request several times stays.
   good is not fitted, so it keeps its column. Cost: a terminal a few
   columns short loses the whole column in the band where the name could
   have given those columns; the rows printed for good still have it.
+  *Amended 2026-12-20, task #356 (mine (approved)):* every compare row,
+  in the band and printed for good, with `--brief` or without, now takes
+  #353's `paint::Layout::fit`, whose first column to go is this one, the
+  same rule as `band_speed`'s. `band_speed` is gone, and a row printed for
+  good on a terminal too narrow for the column leaves it out too.
 
 ## 5. Beside the other compare branches
 

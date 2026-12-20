@@ -519,7 +519,9 @@ main
     ending in `…`. Side B's value comes last, so it can run on; it is
     clipped to the terminal's width. A column header line never wraps. On
     a terminal narrower than the rows, a band row's name is clipped as
-    before, so there the rows no longer stand under the header.
+    before, so there the rows no longer stand under the header. (Replaced
+    by #356, the last bullet of this section: the rows line up under the
+    header at every width.)
   - *What review rounds 1 to 3 found, and what was taken out* (#354,
     2026-12-20). The first form printed the column header once above the
     list, drew a second copy at the head of the band only when the list
@@ -593,6 +595,8 @@ main
   `2026-12-20-compare-response-time-design.md`.
 - Ctrl+C, `NO_COLOR`, the hidden cursor, clipping a band row to the
   width and wrapping a final row's lines: as the ordinary live view.
+  (Since #356 a final row is fitted as a band row is, and only the lines
+  under it wrap; the last bullet of this section.)
 - *2026-12-20, task #353* (`2026-12-20-compare-table-only-design.md`):
   a row that differs reads `differs  1 header, 5 fields`, the
   description last on the row and the first thing a row too wide gives
@@ -601,6 +605,39 @@ main
   narrows for every row alike so the columns still line up: "it should
   keep the table format. anything that would break that format should be
   excluded." (you).
+- *2026-12-20, task #356* (the pick: mine (approved), asked in chat, the
+  user's option "Same as --brief"; the user's own words, on #353,
+  comment 1580: "i think of how the duckdb client always makes the table
+  fit and just leaves out info if it has to. we can put a warning or
+  something like, note some columns are hidden for width. honestly, i
+  might want that even without —brief." (you)). **A narrow terminal,
+  with `--brief` or without:** every compare run's rows are laid out as
+  #353's T11 lays out `--brief`'s (`paint::Layout::fit`), in the band and
+  printed for good alike. On a terminal too narrow for the rows, the
+  description gives way first, ending in `…`; then the time column is
+  left out; then the names narrow, every row's alike, to the widest
+  indent and method; then side B's cells and then side A's are left out,
+  the names taking back the room; and the column header ends in
+  `hidden for width: …`. Each row is one line, its cells under the
+  column header's at every width. Before, a band row's name was cut by
+  itself, so the `│` drifted from row to row, and a final row wrapped.
+  - **What it costs:** a row printed for good is cut, not wrapped, so the
+    time column, the description, a long name or side B's cells left out
+    on a narrow terminal stay out of the scrollback, as with `--brief`. A
+    broken file's first line on its row ends in `…`, and only the lines
+    after it go under the row. The plain text, `-o`'s file and the JSON
+    have the whole row.
+  - **The lines under a row** (mine): they are printed whole and wrap, as
+    before. They are text, not columns, and are where what a narrow row
+    left out of its description is said in full.
+  - **The order** (mine): the same as `--brief`'s, one rule for both.
+  - **The header line and the totals** still wrap on a narrow terminal
+    (mine): the header line has in full what the column header clips
+    (#354, "leave the full header at the top"), and fitting either is not
+    what the user picked.
+  - Removed: #355's separate band rule for the time column
+    (`paint::band_speed`), and the name a row too wide shortened by
+    itself.
 
 ## 12. Plain text and JSON
 
@@ -939,6 +976,7 @@ the live view; the picker; the docs.
 | C25 | A column header over the two sides' cells says which side has which settings (#354) | you: "add a header to the columns when the suite compare is running so it's more clear which side is which settings"; at most a few lines ("set a limit for how many rows we show as a table header. Maybe 3 or 5?"), long names clipped ("just use an ellipsis if it's too long"), the header line unchanged ("leave the full header at the top even if it might repeat something in the table headers"): you; its lines, five as the limit, its place at the head of the band and the plain text's label line: mine |
 | C26 | A time column on each row and a line under the totals compare side B's time with side A's: a factor, a difference, both or none by `--speed`, default the factor; `equal` only when exactly equal (#355) | where: mine (approved), 1: A; both forms and the option: you, "A and B, an option for either or both or none i guess"; no band: you, "why not just always show x times slower / fast. if its exactly equal, it could say so."; the default: mine (approved), 1: A; the rest: mine (`2026-12-20-compare-response-time-design.md`) |
 | C27 | A row that differs says how much (`status, 1 header, 5 fields`); `--brief` prints the table only (task #353, `2026-12-20-compare-table-only-design.md`, T1 to T12) | you: "an option to just keep the simple table as the output instead of including the details of why they differ"; the rest as that spec's table says |
+| C28 | On a narrow terminal every compare run's rows line up, one line each, with `--brief` or without: what doesn't fit is left out whole, with a `hidden for width` note, as #353's T11 (task #356, §11) | the rule for both: mine (approved), "Same as --brief"; you, on #353: "honestly, i might want that even without —brief."; the lines under a row left whole, the order and leaving the header line and totals as they are: mine |
 
 ## 18. `mine` choices, for veto
 
