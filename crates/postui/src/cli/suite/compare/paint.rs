@@ -109,7 +109,10 @@ pub(super) fn lead(lines: &[Line]) -> usize {
 ///
 /// Side A's value keeps to its cell and the name to the room left of the
 /// cells, so the divider stands over the rows'. Side B's value comes last
-/// and is what [`fit`](super::super::paint::fit) shortens.
+/// and is what [`fit`](super::super::paint::fit) shortens. On a terminal
+/// narrower than the rows, `fit` cuts each band row's name on its own, as
+/// before #354, so there the rows' dividers leave the header's (spec §11,
+/// "Widths"; #356).
 pub(super) fn columns(plan: &ComparePlan, lead: usize) -> Vec<Vec<Seg>> {
     if plan.total == 0 {
         return Vec::new();
