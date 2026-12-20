@@ -323,6 +323,20 @@ postui suite  my-api
 - The `N requests` line under the rows updates with the Space row.
 - **Nothing is written**: picks live for this run only; the project is
   opened read-only as today.
+- *2026-12-20, task #350:* the line above, and the non-goal "Saving
+  anything the picker chose", no longer hold for `-i`: "If i run `postui
+  suite -i` and run something, if i run that command again, it should
+  prefill the last settings that were used. If settings are passed in the
+  cli explicitly, those should override the saved value from the last
+  run." (you). The picks are kept in `.postui/suite.toml` and start the
+  next `-i`; the starting values are then the typed flags, else the last
+  run's, else the ones above. The picks still never become the environment
+  or selections the app has open, and a run without `-i` writes nothing.
+  Where the picks are kept, that Enter saves them, that only `-i` reads
+  or writes them and that the app's state is untouched are mine
+  (approved), 2026-12-20: each was put to the user with the other option
+  and answered with a bare `A`. The rules are in
+  `2026-12-20-suite-last-settings-design.md` (L5 to L8).
 - `--var` values aren't in the picker; they pass through as given.
 - After the picker, the run is exactly as if the picks had been given as
   `--env/--space/--select/--jobs`: same session, same checks

@@ -93,6 +93,10 @@ pub enum Command {
         /// `-i/--interactive`: pick the environment, space, selector options
         /// and jobs first.
         interactive: bool,
+        /// Whether `--jobs` and `--compare` were typed, which `jobs` and
+        /// `compare` above no longer say: `-i` starts what wasn't typed
+        /// from its last run.
+        typed: suite::Typed,
     },
     EditBegin {
         g: Global,
@@ -318,9 +322,9 @@ at a time unless --jobs asks for more, and prints each one's status and
 time, then the totals. A request that can't be read or prepared is reported
 and the suite goes on. A request fails on a status of 400 or more, or on its
 [checks] (status, time limits, jq filters; a status check replaces the 400
-rule). Nothing is written to the project. Each secret's exact value is
-masked in everything printed; a value the server transforms is not. Exits
-1 when any request failed.
+rule). Nothing is written to the project, except that -i keeps its picks
+for the next -i. Each secret's exact value is masked in everything printed;
+a value the server transforms is not. Exits 1 when any request failed.
 
 With --against or --compare it is a compare run: every request is sent on
 two sides, A (--env) and B (--against, else A's environment), and fails
@@ -351,7 +355,9 @@ on each side.
   -i, --interactive         pick the environment, space, selector options
                             and jobs first (needs a terminal); its Compare
                             row makes it a compare run, with an environment
-                            and options for each side
+                            and options for each side. It starts from what
+                            the last -i run used, kept in .postui/suite.toml;
+                            an option given here wins over that
   --plain                   plain text even at a terminal
   -o, --output <file>       also write the report to <file>: the plain text,
                             or the JSON with --json
@@ -636,6 +642,10 @@ pub fn parse(args: &[OsString]) -> Result<Parsed, String> {
             jobs: jobs(options.jobs.as_deref())?,
             plain: options.plain,
             interactive: options.interactive,
+            typed: suite::Typed {
+                jobs: options.jobs.is_some(),
+                compare: options.compare.is_some(),
+            },
         },
         "edit begin" => Command::EditBegin { g, note: options.note },
         "edit end" => Command::EditEnd { g, force: options.force },
@@ -1004,7 +1014,7 @@ pub async fn run(cmd: Command) -> ExitCode {
                 Err(e) => out::fail(&e, g.json),
             }
         }
-        Command::Suite { g, space, opts, compare, output, jobs, plain, interactive } => {
+        Command::Suite { g, space, opts, compare, output, jobs, plain, interactive, typed } => {
             use std::io::IsTerminal;
             // Lossy: a value that isn't UTF-8 is still set, and isn't `dumb`.
             let env = |name: &str| std::env::var_os(name).map(|v| v.to_string_lossy().into_owned());
@@ -1022,7 +1032,7 @@ pub async fn run(cmd: Command) -> ExitCode {
             let (space, opts, jobs, compare) = if interactive {
                 let color = no_color.as_deref().is_none_or(str::is_empty);
                 let given = compare.as_deref();
-                match suite::pick(&g, space.as_deref(), &opts, given, jobs, color).await {
+                match suite::pick(&g, space.as_deref(), &opts, given, jobs, typed, color).await {
                     Ok(suite::Picked::Run { space, opts, jobs, compare }) => {
                         (space, opts, jobs, compare)
                     }
@@ -1527,6 +1537,22 @@ mod tests {
         assert_eq!(err(&["show", "-i"]), "unknown option '-i'");
         // `run`'s `-i` is still `--include`.
         assert_eq!(run_parts(&["run", "a", "-i"]).2, Shown::Include);
+    }
+
+    /// Suite last settings spec L3: `--jobs` and `--compare` come already
+    /// defaulted, so the parse says whether each was typed; `-i` starts the
+    /// ones that weren't from the last run.
+    #[test]
+    fn suite_says_whether_jobs_and_compare_were_typed() {
+        let typed = |args: &[&str]| match command(args) {
+            Command::Suite { typed, .. } => (typed.jobs, typed.compare),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(typed(&["suite", "-i"]), (false, false));
+        assert_eq!(typed(&["suite", "-i", "-j", "1"]), (true, false));
+        assert_eq!(typed(&["suite", "-i", "--compare", "exact"]), (false, true));
+        // `--against` makes a compare run and types no strictness.
+        assert_eq!(typed(&["suite", "-i", "--against", "v2", "--jobs=3"]), (true, false));
     }
 
     fn pairs(v: &[(&str, &str)]) -> Vec<(String, String)> {

@@ -187,9 +187,9 @@ lists every command and `postui help <command>` gives its usage.
 
 `postui suite` sends every request in the project, or in one space, and at a
 terminal shows each one as it runs: a ✓ or ✗, its status, time and size, and
-any check that failed. `-j 4` sends four at a time, and `-i` picks the
-environment, space, selector options and jobs for one run without saving
-them.
+any check that failed. `-j 4` sends four at a time, and `-i` opens a picker
+for the environment, space, selector options and jobs, starting from what
+you picked last time.
 
 <a href="docs/guide.md#command-line"><img src="docs/images/suite.gif" alt="postui suite -i --env default: four requests at a time, each shown with its status, time and size as it finishes" width="900"></a>
 

@@ -574,6 +574,17 @@ postui suite  my-api
   them so. Two calls with it (mine): the order is the same with Compare
   `off`, so no row moves when Compare is switched; and the cursor still
   starts on the row below Compare, which is now Space.
+- *2026-12-20, task #350:* "Nothing is saved" no longer holds. On Enter
+  the form's settings, Compare and each side's among them, are kept in
+  `.postui/suite.toml` and start the next `-i`, under whatever the
+  command line gives: "it should prefill the last settings that were
+  used. If settings are passed in the cli explicitly, those should
+  override the saved value from the last run." (you). So a Compare row
+  that starts on a remembered compare run is no longer `off` without
+  `--against` or `--compare`. The file and the save on Enter are mine
+  (approved), 2026-12-20: the user answered a bare `A` to each question.
+  `--var`, `--var-a` and `--var-b` are not kept (mine). The rules are in
+  `2026-12-20-suite-last-settings-design.md`.
 - *2026-12-20, task #351:* from *both*, Tab now goes to *B*, the right
   column, where it went to *A*: "It defaults to editing both sides at
   the same time and now the first tab takes you to the left column.
@@ -604,8 +615,9 @@ postui suite  my-api
   row whose two sides have no option in common does not move on *both*.
 
   The calls the ruling leaves open (mine):
-  1. The side is *both* when the form opens, also when the flags give
-     the two sides different values (`--against`, `--select-b`), and
+  1. The side is *both* when the form opens, also when the flags or the
+     last run's settings (task #350) give the two sides different
+     values (`--against`, `--select-b`), and
      each time Compare is turned on from `off`. The ticket: "It defaults
      to editing both sides at the same time". Stepping Compare between
      `exact` and `shape` keeps the side.
@@ -628,7 +640,8 @@ postui suite  my-api
      Space and At once ignore the side, and moving through them keeps
      it.
   6. No Shift+Tab is added to step back, and the side is not kept from
-     one run to the next.
+     one run to the next: `.postui/suite.toml` (task #350) holds the
+     values, not the side.
 
 ## 14. Layers that change
 

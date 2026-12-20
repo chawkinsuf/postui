@@ -2,9 +2,11 @@
 //! options and how many requests go at once, drawn in place and run before
 //! the suite (spec 2026-11-13 §7). [`Form`] is the model, apart from the
 //! terminal, so its keys are tested as text; [`pick`] is the raw-mode loop
-//! around it. Nothing the form chooses is written: the project is opened
-//! read-only, and the picks only become the run's `--env`, `--select`s,
-//! `--space` and `--jobs`.
+//! around it. The project is opened read-only, and the picks become the
+//! run's `--env`, `--select`s, `--space` and `--jobs`. On Enter they are
+//! also kept in the user's local folder, where the next `-i` starts from
+//! them under whatever its command line types (suite last settings spec
+//! 2026-12-20; [`form_of`], [`keep`]); nothing the app has open changes.
 //!
 //! A Compare row on top makes it a compare run's form (suite compare spec
 //! 2026-12-20 §13): the Environment and selector rows then hold a value per
@@ -13,6 +15,7 @@
 //! give them. At `off` the form is the one above.
 
 use super::compare::{CompareOpts, on_side};
+use super::last::{self, Start, Typed};
 use super::live::{put, wipe};
 use super::paint::{Seg, Tone, fit, pad_right, paint, printable, width};
 use crate::cli::read::{displayed, match_env, no_such_space};
@@ -25,9 +28,10 @@ use crossterm::queue;
 use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
 use futures::StreamExt;
 use postui_core::compare::Strictness;
-use postui_core::project::Project;
+use postui_core::project::{Project, SUITE_TOML};
 use postui_core::varmodel::{self, EnvData};
 use std::io::Write;
+use std::path::{Path, PathBuf};
 
 /// What a selector with no selection shows as its first value.
 const NONE: &str = "(none)";
@@ -172,13 +176,16 @@ impl Cell {
         Cell { values, at, none: false }
     }
 
-    /// A selector's value: its option from the last of `selects` to name it
-    /// (the one the run applies) if the environment has that option, else
-    /// the selected one; with neither, `(none)` comes first.
+    /// A selector's value: the last of `selects` that names it with an
+    /// option the environment has, else the selected one; with neither,
+    /// `(none)` comes first. `last::start` puts the last run's picks before
+    /// the typed ones, so a typed one that doesn't fit here leaves the last
+    /// run's (suite last settings spec L3).
     fn selector(choice: &SelectorChoices, selects: &[(String, String)]) -> Cell {
         let has = |option: &&String| choice.options.contains(option);
-        let given = selects.iter().rfind(|(name, _)| *name == choice.name).map(|(_, o)| o);
-        let pick = given.filter(has).or(choice.saved.as_ref().filter(has));
+        let fits = |(name, option): &&(String, String)| *name == choice.name && has(&option);
+        let given = selects.iter().rfind(fits).map(|(_, o)| o);
+        let pick = given.or(choice.saved.as_ref().filter(has));
         let mut values = choice.options.clone();
         let (at, none) = match pick.and_then(|p| values.iter().position(|v| v == p)) {
             Some(at) => (at, false),
@@ -789,31 +796,97 @@ impl Drop for RawGuard {
     }
 }
 
-/// The form [`pick`] shows. Each side's `--env` and `--select`s are first
-/// checked by the run's own code, so `-i` refuses what the run without it
-/// would, in its words (spec §7; suite compare spec §4). The catalog is then
-/// read from the project as saved, so that one side's `--select`s are only
-/// that side's starting picks ([`Form::new`] applies them), never the other
-/// side's saved ones.
+/// The form [`pick`] shows, started from the command line with the last
+/// `-i` run's settings under it ([`last::start`]; suite last settings spec
+/// 2026-12-20). What the command line typed is checked by the run's own
+/// code, in its words (spec §7; suite compare spec §4): `--env` first, then
+/// each side's `--select`s in the environment that side starts in, and
+/// `--against` with side B's. Where that environment is the last run's and
+/// not the command line's, the error names it ([`in_last`]). Side B is
+/// checked only when the command line typed a compare run; on a side B
+/// that comes from the last run, a `--select` applies where it fits. A
+/// side with no `--select` typed (and, for side B, no `--against`) gets no
+/// such check, so an environment from the last run that doesn't load opens
+/// the form as any the form offers does ([`Catalog::of`]): running in it
+/// gets the run's error (L13).
+///
+/// The catalog is read from the project as saved, so that one side's
+/// `--select`s are only that side's starting picks ([`Form::new`] applies
+/// them), never the other side's saved ones.
 fn form_of(
     g: &Global,
     space: Option<&str>,
     opts: &RunOpts,
     compare: Option<&CompareOpts>,
     jobs: usize,
-) -> Result<Form, CliError> {
-    match compare {
-        None => {
-            session(g, opts)?;
-        }
-        Some(c) => {
-            session(g, opts).map_err(|e| on_side("A", e))?;
-            session(g, &c.b).map_err(|e| on_side("B", e))?;
-        }
-    }
+    typed: Typed,
+) -> Result<Opened, CliError> {
+    // An error names its side when the command line typed a compare run.
+    let side_a = |e| if compare.is_some() { on_side("A", e) } else { e };
     let saved = RunOpts { selects: Vec::new(), ..opts.clone() };
-    let catalog = Catalog::of(&mut session(g, &saved)?.project);
-    Form::new(catalog, space, opts, compare, jobs)
+    let mut s = session(g, &saved).map_err(side_a)?;
+    let root = s.root;
+    let last = Project::read_suite_picks(&root).map_err(|e| match e {
+        // A file that doesn't parse is not started over from nothing, nor
+        // written over (L11): the error names it.
+        postui_core::project::Error::Parse { file, error } => CliError::at(error, root.join(file)),
+        other => CliError::at(other.to_string(), root.join(SUITE_TOML)),
+    })?;
+    let catalog = Catalog::of(&mut s.project);
+    let start = last::start(last.as_ref(), typed, &catalog, space, opts, compare, jobs);
+    // The run's check of `side`, as typed, in `env`, the environment it
+    // starts in. The run's words call it "here", so one the command line
+    // didn't give is named first.
+    let check = |env: &Option<String>, side: &RunOpts| {
+        let run = RunOpts { env: env.clone(), ..side.clone() };
+        session(g, &run).map(|_| ()).map_err(|e| match env {
+            Some(slug) if *env != side.env => in_last(slug, e),
+            _ => e,
+        })
+    };
+    if !opts.selects.is_empty() {
+        check(&start.opts.env, opts).map_err(side_a)?;
+    }
+    if let (Some(given), Some(starts)) = (compare, &start.compare)
+        && (given.against.is_some() || !given.b.selects.is_empty())
+    {
+        check(&starts.b.env, &given.b).map_err(|e| on_side("B", e))?;
+    }
+    let (space, compare) = (start.space.as_deref(), start.compare.as_ref());
+    let form = Form::new(catalog, space, &start.opts, compare, start.jobs)?;
+    Ok(Opened { form, start, root })
+}
+
+/// `e`, from checking a typed `--select` in environment `slug`, which the
+/// last `-i` run chose and the command line did not, saying so (L13).
+fn in_last(slug: &str, e: CliError) -> CliError {
+    let message = format!("in \"{slug}\", the last -i run's environment: {}", e.message);
+    CliError { message, ..e }
+}
+
+/// What [`form_of`] opens: the form, the command line it starts from, and
+/// the project's root.
+struct Opened {
+    form: Form,
+    start: Start,
+    root: PathBuf,
+}
+
+/// Keeps what the form chose as the last `-i` run of the project at `root`
+/// (suite last settings spec L5), for [`form_of`] to start the next from.
+/// It is the suite's one write, to the user's local folder and through
+/// `Project`'s own disk; the run's project stays read-only. `Some` is why
+/// it couldn't, as a warning for the run to go on under (L12).
+fn keep(
+    root: &Path,
+    space: Option<&str>,
+    opts: &RunOpts,
+    jobs: usize,
+    compare: Option<&CompareOpts>,
+) -> Option<String> {
+    let picks = last::remembered(space, opts, jobs, compare);
+    let written = Project::write_suite_picks(root, &picks);
+    written.err().map(|e| format!("the settings were not kept for the next -i: {e}"))
 }
 
 /// Shows the form where the cursor is and reads keys until it is over, then
@@ -825,10 +898,11 @@ pub(in crate::cli) async fn pick(
     opts: &RunOpts,
     compare: Option<&CompareOpts>,
     jobs: usize,
+    typed: Typed,
     color: bool,
 ) -> Result<Picked, CliError> {
-    let mut form = form_of(g, space, opts, compare, jobs)?;
-    let _raw = RawGuard::new()?;
+    let Opened { mut form, start, root } = form_of(g, space, opts, compare, jobs, typed)?;
+    let raw = RawGuard::new()?;
     let mut events = EventStream::new();
     let mut out = std::io::stdout();
     let mut drawn = 0;
@@ -869,9 +943,14 @@ pub(in crate::cli) async fn pick(
     wipe(&mut buf, drawn);
     let _ = out.write_all(&buf);
     let _ = out.flush();
+    // Out of raw mode before anything else prints: a warning is a line.
+    drop(raw);
     Ok(match done {
         Done::Run => {
-            let (space, opts, jobs, compare) = form.picks(opts, compare);
+            let (space, opts, jobs, compare) = form.picks(&start.opts, start.compare.as_ref());
+            if let Some(warning) = keep(&root, space.as_deref(), &opts, jobs, compare.as_ref()) {
+                crate::cli_out::print_err(&format!("postui: warning: {warning}\n"));
+            }
             Picked::Run { space, opts, jobs, compare: compare.map(Box::new) }
         }
         Done::Cancel => Picked::Cancelled(1),
@@ -882,6 +961,7 @@ pub(in crate::cli) async fn pick(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use postui_core::project::{SuitePicks, SuiteSide};
     use std::time::Duration;
 
     fn sel(name: &str, options: &[&str], saved: Option<&str>) -> SelectorChoices {
@@ -1504,7 +1584,9 @@ mod tests {
         let refused = |selects: &[(&str, &str)]| {
             let opts = opts(None, selects);
             let g = &g;
-            async move { pick(g, None, &opts, None, 1, false).await.err().unwrap().message }
+            async move {
+                pick(g, None, &opts, None, 1, Typed::default(), false).await.err().unwrap().message
+            }
         };
         assert_eq!(
             refused(&[("regoin", "eu")]).await,
@@ -2176,12 +2258,12 @@ mod tests {
         // --select-a locale=en`.
         let a = opts(Some("dev"), &[("customer", "acme"), ("locale", "en")]);
         let c = CompareOpts { b: opts(Some("dev"), &[]), ..compare_of(&a, None, &[]) };
-        let form = form_of(&g, None, &a, Some(&c), 1).unwrap();
+        let form = form_of(&g, None, &a, Some(&c), 1, Typed::default()).unwrap().form;
         assert_eq!(values(&form, "customer"), pair_of("acme", "globex"));
         assert_eq!(values(&form, "locale"), pair_of("en", "(none)"));
         let refused = |a: &RunOpts, b: RunOpts| {
             let c = CompareOpts { b, ..c.clone() };
-            form_of(&g, None, a, Some(&c), 1).err().unwrap().message
+            form_of(&g, None, a, Some(&c), 1, Typed::default()).err().unwrap().message
         };
         assert_eq!(
             refused(&a, opts(Some("prod"), &[("region", "nosuch")])),
@@ -2190,6 +2272,286 @@ mod tests {
         assert_eq!(
             refused(&opts(Some("qa"), &[]), opts(None, &[])),
             "side A: no such environment \"qa\"; the environments are dev, prod"
+        );
+    }
+
+    fn side_of(env: &str, picks: &[(&str, &str)]) -> SuiteSide {
+        SuiteSide {
+            environment: Some(env.to_string()),
+            selections: picks.iter().map(|(s, o)| (s.to_string(), o.to_string())).collect(),
+        }
+    }
+
+    /// Shop, after a `-i` run that compared dev with prod exactly, in
+    /// space admin, 3 at once.
+    fn shop_after_a_compare_run(root: &std::path::Path) -> Global {
+        shop(root);
+        let last = SuitePicks {
+            compare: Some("exact".into()),
+            space: Some("admin".into()),
+            jobs: Some(3),
+            a: side_of("dev", &[("customer", "acme"), ("locale", "fr")]),
+            b: Some(side_of("prod", &[("region", "eu"), ("locale", "en")])),
+        };
+        Project::write_suite_picks(root, &last).unwrap();
+        Global { project: Some(root.to_str().unwrap().into()), json: false }
+    }
+
+    /// Suite last settings spec L1: with no flags, the form starts where
+    /// the last `-i` run was: every row, both sides. The app has prod open
+    /// and globex saved for dev's customer; neither shows.
+    #[test]
+    fn the_form_starts_from_the_last_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let g = shop_after_a_compare_run(dir.path());
+        let form = form_of(&g, None, &opts(None, &[]), None, 1, Typed::default()).unwrap().form;
+        assert_eq!(value(&form, "Compare"), "exact");
+        assert_eq!(value(&form, "Space"), "Admin");
+        assert_eq!(values(&form, "Environment"), pair_of("dev", "Production"));
+        assert_eq!(values(&form, "customer"), pair_of("acme", "–"));
+        assert_eq!(values(&form, "region"), pair_of("–", "eu"));
+        assert_eq!(values(&form, "locale"), pair_of("fr", "en"));
+        assert_eq!(value(&form, "At once"), "3");
+        // The side is not kept: a compare run the last run left opens on
+        // both, as every form does (compare spec §13, task #351).
+        assert_eq!(form.focus, Focus::Both);
+    }
+
+    /// L2: a flag typed on the command line wins over the last run's
+    /// value for its row, and the other rows are still the last run's.
+    #[test]
+    fn typed_flags_win_over_the_last_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let g = shop_after_a_compare_run(dir.path());
+        let a = opts(None, &[("customer", "globex")]);
+        let typed = Typed { jobs: true, compare: false };
+        let form = form_of(&g, Some("main"), &a, None, 1, typed).unwrap().form;
+        assert_eq!(value(&form, "Space"), "main");
+        assert_eq!(value(&form, "At once"), "1");
+        assert_eq!(values(&form, "customer"), pair_of("globex", "–"));
+        assert_eq!(value(&form, "Compare"), "exact");
+        assert_eq!(values(&form, "Environment"), pair_of("dev", "Production"));
+        // `--env prod`: side A's row; its region was never picked there.
+        let form =
+            form_of(&g, None, &opts(Some("prod"), &[]), None, 1, Typed::default()).unwrap().form;
+        assert_eq!(values(&form, "Environment"), pair_of("Production", "Production"));
+        assert_eq!(values(&form, "region"), pair_of("(none)", "eu"));
+    }
+
+    /// L9: what the last run had and the project no longer has falls back
+    /// for its row alone, with no error: here side A's environment (to the
+    /// one the app has open), the space (to all) and side B's option (to
+    /// none picked).
+    #[test]
+    fn a_last_value_the_project_lacks_falls_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let g = shop_after_a_compare_run(dir.path());
+        let mut last = Project::read_suite_picks(dir.path()).unwrap().unwrap();
+        last.a.environment = Some("staging".into());
+        last.space = Some("billing".into());
+        last.b = Some(side_of("prod", &[("region", "ap")]));
+        Project::write_suite_picks(dir.path(), &last).unwrap();
+        let form = form_of(&g, None, &opts(None, &[]), None, 1, Typed::default()).unwrap().form;
+        assert_eq!(value(&form, "Space"), "all");
+        assert_eq!(values(&form, "Environment"), pair_of("Production", "Production"));
+        assert_eq!(values(&form, "region"), pair_of("(none)", "(none)"));
+        assert_eq!(value(&form, "At once"), "3");
+    }
+
+    /// L13: a typed `--select` is checked where its side starts, which is
+    /// the last run's environment: dev has `customer`, the open prod does
+    /// not. One the run would refuse there is refused in the run's words,
+    /// after which environment that was: the command line named none. No
+    /// side is named: the command line typed no compare run. With none
+    /// typed it is checked on side A only: `customer` is not side B's,
+    /// and the form opens.
+    #[test]
+    fn a_typed_select_is_checked_in_the_environment_its_side_starts_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let g = shop_after_a_compare_run(dir.path());
+        let typed = opts(None, &[("customer", "globex")]);
+        let form = form_of(&g, None, &typed, None, 1, Typed::default()).unwrap().form;
+        assert_eq!(values(&form, "customer"), pair_of("globex", "–"));
+        let refused = |env: Option<&str>, selects: &[(&str, &str)]| {
+            let a = opts(env, selects);
+            form_of(&g, None, &a, None, 1, Typed::default()).err().unwrap().message
+        };
+        assert_eq!(
+            refused(None, &[("customer", "nosuch")]),
+            "in \"dev\", the last -i run's environment: no such option \"nosuch\" for selector \
+             \"customer\"; the options are acme, globex"
+        );
+        // prod, which the app has open, has this one; the form starts in
+        // dev.
+        assert_eq!(
+            refused(None, &[("region", "eu")]),
+            "in \"dev\", the last -i run's environment: no such option \"eu\"; selector \
+             \"region\" has no options here"
+        );
+        // `--env` typed: the run's words alone, and the form opens where
+        // the option is.
+        assert_eq!(
+            refused(Some("dev"), &[("region", "eu")]),
+            "no such option \"eu\"; selector \"region\" has no options here"
+        );
+        let typed = opts(Some("prod"), &[("region", "eu")]);
+        let form = form_of(&g, None, &typed, None, 1, Typed::default()).unwrap().form;
+        assert_eq!(values(&form, "region"), pair_of("eu", "eu"));
+    }
+
+    /// L13, side B: `--compare shape --select-b customer=acme` is checked
+    /// in prod, the last run's side B, and the error says so after the
+    /// side. With `--against dev` the environment is typed.
+    #[test]
+    fn a_typed_select_b_is_checked_in_the_last_runs_side_b() {
+        let dir = tempfile::tempdir().unwrap();
+        let g = shop_after_a_compare_run(dir.path());
+        let none = opts(None, &[]);
+        let typed = Typed { jobs: false, compare: true };
+        let select_b = compare_of(&none, None, &[("customer", "acme")]);
+        let err = form_of(&g, None, &none, Some(&select_b), 1, typed).err().unwrap();
+        assert_eq!(
+            err.message,
+            "side B: in \"prod\", the last -i run's environment: no such option \"acme\"; \
+             selector \"customer\" has no options here"
+        );
+        let against = compare_of(&none, Some("dev"), &[("customer", "acme")]);
+        let form = form_of(&g, None, &none, Some(&against), 1, typed).unwrap().form;
+        assert_eq!(values(&form, "customer"), pair_of("acme", "acme"));
+    }
+
+    /// L13: a remembered environment whose file no longer loads does not
+    /// stop the form, on either side: it shows as the last run's pick,
+    /// with no selectors of its own. A typed `--select` is still checked
+    /// there, and that is refused naming the file.
+    #[test]
+    fn a_remembered_environment_that_does_not_load_still_opens_the_form() {
+        let dir = tempfile::tempdir().unwrap();
+        let g = shop_after_a_compare_run(dir.path());
+        let file = dir.path().join("environments/dev.toml");
+        std::fs::write(&file, "base = [").unwrap();
+        let none = opts(None, &[]);
+        let form = form_of(&g, None, &none, None, 1, Typed::default()).unwrap().form;
+        assert_eq!(values(&form, "Environment"), pair_of("dev", "Production"));
+        assert_eq!(values(&form, "region"), pair_of("–", "eu"));
+        // The last run the other way round, and `--compare shape` typed.
+        let mut last = Project::read_suite_picks(dir.path()).unwrap().unwrap();
+        last.a = side_of("prod", &[]);
+        last.b = Some(side_of("dev", &[]));
+        Project::write_suite_picks(dir.path(), &last).unwrap();
+        let shape = CompareOpts { strictness: Strictness::Shape, ..compare_of(&none, None, &[]) };
+        let typed = Typed { jobs: false, compare: true };
+        let form = form_of(&g, None, &none, Some(&shape), 1, typed).unwrap().form;
+        assert_eq!(value(&form, "Compare"), "shape");
+        assert_eq!(values(&form, "Environment"), pair_of("Production", "dev"));
+        // `--select-b locale=en`, to check on side B, in dev.
+        let select_b = compare_of(&none, None, &[("locale", "en")]);
+        let err = form_of(&g, None, &none, Some(&select_b), 1, typed).err().unwrap();
+        assert_eq!(err.file, Some(file.canonicalize().unwrap()));
+        let said = "side B: in \"dev\", the last -i run's environment: environment \"dev\": ";
+        assert!(err.message.starts_with(said), "{}", err.message);
+        // `--against dev` types side B's environment, so it is checked too.
+        let against = compare_of(&none, Some("dev"), &[]);
+        let err = form_of(&g, None, &none, Some(&against), 1, Typed::default()).err().unwrap();
+        assert!(err.message.starts_with("side B: environment \"dev\": "), "{}", err.message);
+    }
+
+    /// L3, each selector row: the typed `--select` if the side's
+    /// environment has its option, else the last run's pick if it has
+    /// that, else what is saved there. Here `--select region=east` is
+    /// typed; v2 has no east.
+    #[test]
+    fn a_typed_select_that_does_not_fit_leaves_the_last_runs_pick() {
+        let last = SuitePicks {
+            compare: Some("exact".into()),
+            space: None,
+            jobs: Some(1),
+            a: side_of("v1", &[("region", "west")]),
+            b: Some(side_of("v2", &[("region", "south")])),
+        };
+        let typed = opts(None, &[("region", "east")]);
+        let start = last::start(Some(&last), Typed::default(), &pair(), None, &typed, None, 1);
+        let mut form =
+            Form::new(pair(), None, &start.opts, start.compare.as_ref(), start.jobs).unwrap();
+        assert_eq!(values(&form, "Environment"), pair_of("v1", "v2"));
+        assert_eq!(values(&form, "region"), pair_of("east", "south"));
+        // Side A stepped to v2: its last pick, west, not v2's saved north.
+        to(&mut form, "Environment");
+        form.focus = Focus::A;
+        form.press(Key::Right);
+        assert_eq!(values(&form, "Environment"), pair_of("v2", "v2"));
+        assert_eq!(values(&form, "region"), pair_of("west", "south"));
+        // And back: the typed one fits again.
+        form.press(Key::Left);
+        assert_eq!(values(&form, "region"), pair_of("east", "south"));
+    }
+
+    /// L11: a `suite.toml` that doesn't parse refuses the form, naming the
+    /// file, and is left as it is.
+    #[test]
+    fn a_broken_suite_toml_refuses_the_form() {
+        let dir = tempfile::tempdir().unwrap();
+        shop(dir.path());
+        let file = dir.path().join(".postui/suite.toml");
+        std::fs::write(&file, "jobs = \"many\"\n").unwrap();
+        let g = Global { project: Some(dir.path().to_str().unwrap().into()), json: false };
+        let err = form_of(&g, None, &opts(None, &[]), None, 1, Typed::default()).err().unwrap();
+        let named = dir.path().canonicalize().unwrap().join(".postui/suite.toml");
+        assert_eq!(err.file, Some(named));
+        assert!(err.message.contains("invalid type"), "{}", err.message);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "jobs = \"many\"\n");
+    }
+
+    /// L5, L8: what the form chose is kept for the next `-i`, which then
+    /// starts from it; the app's own state is not touched.
+    #[test]
+    fn what_the_form_chose_is_kept_and_starts_the_next_form() {
+        let dir = tempfile::tempdir().unwrap();
+        shop(dir.path());
+        let g = Global { project: Some(dir.path().to_str().unwrap().into()), json: false };
+        let state = std::fs::read_to_string(dir.path().join(".postui/state.toml")).unwrap();
+        let given = opts(None, &[]);
+        let Opened { mut form, start, root } =
+            form_of(&g, None, &given, None, 1, Typed::default()).unwrap();
+        // Compare to shape; space to Admin; side B to dev, its customer to
+        // acme; 2 at once.
+        to(&mut form, "Compare");
+        presses(&mut form, &[Key::Left, Key::Down, Key::Left]);
+        to(&mut form, "Environment");
+        form.focus = Focus::B;
+        form.press(Key::Left);
+        to(&mut form, "customer");
+        form.press(Key::Left);
+        to(&mut form, "At once");
+        form.press(Key::Right);
+        let (space, a, jobs, compare) = form.picks(&start.opts, start.compare.as_ref());
+        assert_eq!(keep(&root, space.as_deref(), &a, jobs, compare.as_ref()), None);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(".postui/suite.toml")).unwrap(),
+            "compare = \"shape\"\nspace = \"admin\"\njobs = 2\n\n[a]\nenvironment = \"prod\"\n\n\
+             [a.selections]\n\n[b]\nenvironment = \"dev\"\n\n[b.selections]\ncustomer = \"acme\"\n"
+        );
+        assert_eq!(std::fs::read_to_string(dir.path().join(".postui/state.toml")).unwrap(), state);
+        let next = form_of(&g, None, &given, None, 1, Typed::default()).unwrap().form;
+        assert_eq!(value(&next, "Compare"), "shape");
+        assert_eq!(value(&next, "Space"), "Admin");
+        assert_eq!(values(&next, "Environment"), pair_of("Production", "dev"));
+        assert_eq!(values(&next, "customer"), pair_of("–", "acme"));
+        assert_eq!(value(&next, "At once"), "2");
+    }
+
+    /// L12: a save that can't be written is a warning naming the file, for
+    /// the run to go on under.
+    #[test]
+    fn a_save_that_fails_is_a_warning() {
+        let dir = tempfile::tempdir().unwrap();
+        // The local folder's name is taken by a file.
+        std::fs::write(dir.path().join(".postui"), "").unwrap();
+        let warning = keep(dir.path(), None, &opts(None, &[]), 1, None).unwrap();
+        assert!(
+            warning.starts_with("the settings were not kept for the next -i: ")
+                && warning.contains(".postui/suite.toml"),
+            "{warning}"
         );
     }
 
