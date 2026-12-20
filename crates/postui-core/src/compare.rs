@@ -37,8 +37,9 @@ impl Strictness {
 /// One side's response, as far as a comparison reads it.
 pub struct Response<'a> {
     pub status: u16,
-    /// In the order received; a name may come more than once.
-    pub headers: &'a [(String, String)],
+    /// In the order received; a name may come more than once. A value is
+    /// the bytes that arrived, compared as bytes and shown lossily.
+    pub headers: &'a [(String, Vec<u8>)],
     pub body: &'a [u8],
 }
 
@@ -116,8 +117,8 @@ pub fn compare(
 
 /// One side's headers by lower-case name, each with its values in order,
 /// the names in the order first seen.
-fn by_name(headers: &[(String, String)]) -> Vec<(String, Vec<&str>)> {
-    let mut named: Vec<(String, Vec<&str>)> = Vec::new();
+fn by_name(headers: &[(String, Vec<u8>)]) -> Vec<(String, Vec<&[u8]>)> {
+    let mut named: Vec<(String, Vec<&[u8]>)> = Vec::new();
     for (name, value) in headers {
         let name = name.to_ascii_lowercase();
         match named.iter_mut().find(|(n, _)| *n == name) {
@@ -139,15 +140,20 @@ fn exact_headers(a: &Response, b: &Response, skips: &Skips, found: &mut Found) {
     for name in names.filter(|n| !skips.skips_header(n)) {
         let (va, vb) = (values_of(&a, name), values_of(&b, name));
         if va != vb {
-            let joined = |v: Option<&[&str]>| v.map(|v| v.join(", "));
+            let joined = |v: Option<&[&[u8]]>| v.map(|v| shown(&v.join(&b", "[..])));
             found.push(Difference::Header { name: name.clone(), a: joined(va), b: joined(vb) });
         }
     }
 }
 
 /// The values of header `name` in [`by_name`]'s list.
-fn values_of<'n>(named: &'n [(String, Vec<&str>)], name: &str) -> Option<&'n [&'n str]> {
+fn values_of<'n>(named: &'n [(String, Vec<&[u8]>)], name: &str) -> Option<&'n [&'n [u8]]> {
     named.iter().find(|(n, _)| n == name).map(|(_, values)| values.as_slice())
+}
+
+/// A header value as text, for a difference line only: lossy UTF-8.
+fn shown(value: &[u8]) -> String {
+    String::from_utf8_lossy(value).into_owned()
 }
 
 /// `shape` (spec §8.2): only `content-type`'s media type, without its
@@ -158,17 +164,21 @@ fn media_type(a: &Response, b: &Response, skips: &Skips, found: &mut Found) {
         return;
     }
     let media = |r: &Response| {
-        let types: Vec<String> = r
+        let types: Vec<Vec<u8>> = r
             .headers
             .iter()
             .filter(|(n, _)| n.eq_ignore_ascii_case(NAME))
-            .map(|(_, v)| v.split(';').next().unwrap_or("").trim().to_ascii_lowercase())
+            .map(|(_, v)| {
+                let media = v.split(|&b| b == b';').next().unwrap_or_default();
+                media.trim_ascii().to_ascii_lowercase()
+            })
             .collect();
-        (!types.is_empty()).then(|| types.join(", "))
+        (!types.is_empty()).then(|| types.join(&b", "[..]))
     };
     let (ma, mb) = (media(a), media(b));
     if ma != mb {
-        found.push(Difference::Header { name: NAME.into(), a: ma, b: mb });
+        let (a, b) = (ma.as_deref().map(shown), mb.as_deref().map(shown));
+        found.push(Difference::Header { name: NAME.into(), a, b });
     }
 }
 
@@ -476,12 +486,12 @@ mod tests {
 
     const LIMIT: Duration = Duration::from_secs(1);
 
-    fn resp<'a>(status: u16, headers: &'a [(String, String)], body: &'a str) -> Response<'a> {
+    fn resp<'a>(status: u16, headers: &'a [(String, Vec<u8>)], body: &'a str) -> Response<'a> {
         Response { status, headers, body: body.as_bytes() }
     }
 
-    fn headers(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
-        pairs.iter().map(|(n, v)| (n.to_string(), v.to_string())).collect()
+    fn headers(pairs: &[(&str, &str)]) -> Vec<(String, Vec<u8>)> {
+        pairs.iter().map(|(n, v)| (n.to_string(), v.as_bytes().to_vec())).collect()
     }
 
     fn diffs(strictness: Strictness, a: &Response, b: &Response, skips: &Skips) -> Vec<Difference> {
@@ -662,6 +672,27 @@ mod tests {
         assert_eq!(shape(&resp(200, &no, "<p>one</p>"), &resp(200, &no, "<p>two</p>")), []);
     }
 
+    /// A header value is compared as the bytes that arrived: Latin-1 `\xe9`
+    /// and `\xe8` differ, though both show as U+FFFD.
+    #[test]
+    fn header_values_that_are_not_utf8_compare_as_bytes() {
+        let raw = |name: &str, value: &[u8]| vec![(name.to_string(), value.to_vec())];
+        let (a, b) = (raw("x-name", b"Jos\xe9"), raw("x-name", b"Jos\xe8"));
+        assert_eq!(
+            diffs(Strictness::Exact, &resp(200, &a, ""), &resp(200, &b, ""), &none()),
+            [header("x-name", Some("Jos\u{FFFD}"), Some("Jos\u{FFFD}"))]
+        );
+        assert_eq!(diffs(Strictness::Exact, &resp(200, &a, ""), &resp(200, &a, ""), &none()), []);
+        let (a, b) =
+            (raw("content-type", b"text/caf\xe9"), raw("Content-Type", b"text/caf\xe8; q=1"));
+        assert_eq!(
+            diffs(Strictness::Shape, &resp(200, &a, ""), &resp(200, &b, ""), &none()),
+            [header("content-type", Some("text/caf\u{FFFD}"), Some("text/caf\u{FFFD}"))]
+        );
+        let b = raw("Content-Type", b"TEXT/CAF\xe9 ; q=1");
+        assert_eq!(diffs(Strictness::Shape, &resp(200, &a, ""), &resp(200, &b, ""), &none()), []);
+    }
+
     #[test]
     fn a_skip_that_does_not_compile_fails_the_comparison() {
         let no = headers(&[]);
@@ -818,7 +849,7 @@ mod tests {
         // Past the cap, the count goes on the last line given, here the
         // headers': 1 status and 99 headers kept, 21 more counted.
         let (a, b): (Vec<_>, Vec<_>) = (0..120)
-            .map(|n| ((format!("x-{n}"), "1".to_string()), (format!("x-{n}"), "2".to_string())))
+            .map(|n| ((format!("x-{n}"), b"1".to_vec()), (format!("x-{n}"), b"2".to_vec())))
             .unzip();
         let c = compare(Strictness::Exact, &resp(200, &a, ""), &resp(500, &b, ""), &none(), LIMIT);
         assert_eq!((c.differences.len(), c.more), (100, 21));

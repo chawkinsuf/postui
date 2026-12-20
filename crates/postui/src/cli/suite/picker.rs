@@ -693,7 +693,8 @@ impl Form {
     /// strictness, side B as side A is (from `compare`'s side B, else
     /// `opts`), `compare`'s one-side names, and the `--against` (by slug)
     /// and `--select-b`s the form holds. Each side keeps the `vars` it was
-    /// given.
+    /// given; with Compare off, side A keeps only the `--var`s, since a
+    /// `--var-a` needs a compare run.
     pub(super) fn picks(
         &self,
         opts: &RunOpts,
@@ -713,14 +714,21 @@ impl Form {
         };
         let jobs = self.rows.last().and_then(|row| row.cells[0].as_ref());
         let jobs = jobs.and_then(|cell| cell.value().parse().ok()).unwrap_or(1);
+        let given = compare;
         let compare = self.strictness().map(|strictness| CompareOpts {
             strictness,
-            b: side(1, compare.map_or(opts, |c| &c.b)),
-            one_side_vars: compare.map(|c| c.one_side_vars.clone()).unwrap_or_default(),
+            b: side(1, given.map_or(opts, |c| &c.b)),
+            one_side_vars: given.map(|c| c.one_side_vars.clone()).unwrap_or_default(),
             against: self.against.map(|at| self.catalog.envs[at].slug.clone()),
             selects_b: self.selects_b.clone(),
         });
-        (space, side(0, opts), jobs, compare)
+        let mut a = side(0, opts);
+        if let (None, Some(given)) = (&compare, given) {
+            // `cli::sides` refuses a name given by both `--var` and a
+            // one-side flag, so what is left is the `--var`s.
+            a.vars.retain(|(name, _)| !given.one_side_vars.contains(name));
+        }
+        (space, a, jobs, compare)
     }
 }
 
@@ -1765,6 +1773,26 @@ mod tests {
         let compare = form.picks(&a, None).3.unwrap();
         assert_eq!((compare.b.env.as_deref(), &compare.b.vars), (Some("dev"), &a.vars));
         assert!(compare.one_side_vars.is_empty());
+    }
+
+    /// A `--var-a` is side A's in a compare run only: with Compare turned
+    /// `off`, the run gets the `--var`s alone, as the flags without
+    /// `--against` and `--var-a` would give.
+    #[test]
+    fn compare_turned_off_drops_side_as_own_vars() {
+        let mut a = opts(None, &[]);
+        a.vars.push(pair_of("w", "2"));
+        let mut c = compare_of(&opts(None, &[]), Some("v2"), &[]);
+        c.b.vars.push(pair_of("w", "3"));
+        c.one_side_vars = vec!["w".into()];
+        let mut form = form_with(pair(), &a, Some(&c));
+        let (_, run, _, _) = form.picks(&a, Some(&c));
+        assert_eq!(run.vars, [pair_of("v", "1"), pair_of("w", "2")]);
+        to(&mut form, "Compare");
+        form.press(Key::Left);
+        let (_, run, _, compare) = form.picks(&a, Some(&c));
+        assert!(compare.is_none());
+        assert_eq!(run.vars, [pair_of("v", "1")]);
     }
 
     /// Task 7's carried point: with no `--against`, side B runs in side A's

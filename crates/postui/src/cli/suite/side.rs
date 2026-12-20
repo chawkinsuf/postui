@@ -16,7 +16,8 @@ use tokio::task::JoinSet;
 /// A response kept for comparing.
 pub(super) struct Kept {
     pub status: u16,
-    pub headers: Vec<(String, String)>,
+    /// Each value as the bytes that arrived, as [`RawResponse`] has it.
+    pub headers: Vec<(String, Vec<u8>)>,
     pub body: Arc<Vec<u8>>,
 }
 
@@ -261,7 +262,7 @@ mod tests {
             if keep {
                 let kept = landed.kept.expect("a kept response");
                 assert_eq!(kept.status, 200);
-                assert!(kept.headers.iter().any(|(name, value)| name == "x-k" && value == "v"));
+                assert!(kept.headers.iter().any(|(name, value)| name == "x-k" && value == b"v"));
                 assert_eq!(kept.body.as_slice(), br#"{"n":1}"#);
             } else {
                 assert!(landed.kept.is_none());
