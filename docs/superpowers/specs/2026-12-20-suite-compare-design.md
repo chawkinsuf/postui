@@ -600,8 +600,8 @@ postui suite  my-api
   and stay: after one Tab to *B*, a row whose two values are the same
   changes on side B only, and setting both needs Tab, Tab; on *both*,
   ←/→ on a row whose two values differ sets both sides to one value,
-  writing over side B's; and a row whose two sides have no option in
-  common does not move on *both*.
+  writing over side B's, also on a form opened with `--against`; and a
+  row whose two sides have no option in common does not move on *both*.
 
   The calls the ruling leaves open (mine):
   1. The side is *both* when the form opens, also when the flags give
@@ -615,10 +615,14 @@ postui suite  my-api
      it ("I am basically setting the left side when I am setting both").
   3. A selector one side lacks (`–`) has one value. It steps on *both*
      and on its own side; on the other side ←/→ does nothing there.
-  4. The side shows as the tone of the cursor row's values: the selected
-     side's, or both on *both*, before any key is pressed. A `–` on the
-     selected side is toned too, so the row shows where the side is even
-     where ←/→ has nothing to step. No other indicator is added.
+  4. The side shows on the cursor's row, before any key is pressed: the
+     selected side's values, or both on *both*, are toned, and only they
+     keep their `‹ ›`; the other side's have blanks in their place, so
+     nothing moves. A `–` on the selected side is toned and keeps its
+     `‹ ›` too, so the row shows where the side is even where ←/→ has
+     nothing to step. The arrows were added in review round 1 of the
+     rework, so the side shows under `NO_COLOR` too, where tones are
+     dropped.
   5. Tab changes the side only on a two-value row, where it shows, and
      always goes through all three, whatever the row holds. Compare,
      Space and At once ignore the side, and moving through them keeps

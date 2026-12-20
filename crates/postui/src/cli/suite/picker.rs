@@ -355,7 +355,10 @@ impl Form {
         let selects_b = compare.map(|c| c.selects_b.clone()).unwrap_or_default();
         let selects = [opts.selects.clone(), b.selects.clone()];
         // The cursor starts on the row below Compare, Space, and the side
-        // on both, whatever the two sides' values are.
+        // on both, whatever the two sides' values are (spec §13, call 1).
+        // So with `--against` or `--select-b`, a first ←/→ on a row whose
+        // values differ sets side B to side A's next value: one of the
+        // costs of the one side that spec §13 lists.
         let (cursor, focus) = (SPACE_ROW, Focus::Both);
         let mut form =
             Form { catalog, selects: selects.clone(), selects_b, against, rows, cursor, focus };
@@ -559,7 +562,8 @@ impl Form {
     /// padded to the widest of all so side B's line up (suite compare spec
     /// §13). The cursor row's value on the side the form is on is toned,
     /// or both on both, a `–` too: the tone shows the side, also where
-    /// ←/→ has nothing to step.
+    /// ←/→ has nothing to step. The other side's value there has blanks
+    /// for its `‹ ›`.
     pub(super) fn lines(&self, cols: usize, rows: usize) -> Vec<Vec<Seg>> {
         let seg = |text: &str, tone, shrink| Seg::new(text, tone, shrink);
         let title = vec![
@@ -596,12 +600,18 @@ impl Form {
                     let wide = all.unwrap_or_else(|| {
                         cell.as_ref().map_or(0, |c| widest(&mut c.values.iter()))
                     });
-                    let toned = here && (!two || self.focus.has(side));
+                    let selected = !two || self.focus.has(side);
+                    // On the cursor's row the side's values are toned, and
+                    // only they keep their arrows, so the side also shows
+                    // without colour (`NO_COLOR`). Blanks take the arrows'
+                    // place, so nothing moves.
+                    let (open, close) =
+                        if here && !selected { ("    ", "  ") } else { ("  ‹ ", " ›") };
                     line.extend([
-                        seg("  ‹ ", None, 0),
-                        seg(&value, toned.then_some(Tone::Space), 2),
+                        seg(open, None, 0),
+                        seg(&value, (here && selected).then_some(Tone::Space), 2),
                         seg(&pad_right("", wide.saturating_sub(cells(&value))), None, 1),
-                        seg(" ›", None, 0),
+                        seg(close, None, 0),
                     ]);
                 }
                 line
@@ -974,12 +984,14 @@ mod tests {
     /// The row labelled `label`'s two values; the second is empty on a
     /// one-value row.
     fn values(form: &Form, label: &str) -> (String, String) {
-        let line = line_of(form, label);
-        let mut parts = line
-            .split("‹ ")
-            .skip(1)
-            .map(|p| p.trim_end().trim_end_matches('›').trim_end().to_string());
+        let mut parts = value_segs(form, label).into_iter().map(|s| paint(&[s], false));
         (parts.next().unwrap(), parts.next().unwrap_or_default())
+    }
+
+    /// The row labelled `label`'s value segments, side A's then side B's:
+    /// the ones `lines` gives shrink order 2.
+    fn value_segs(form: &Form, label: &str) -> Vec<Seg> {
+        segs_of(form, label).into_iter().filter(|s| s.shrink == 2).collect()
     }
 
     fn pair_of(a: &str, b: &str) -> (String, String) {
@@ -1007,14 +1019,9 @@ mod tests {
 
     /// Which of the cursor row `label`'s two values are in `Space` tone,
     /// side A's then side B's: the side the form is on, told apart when
-    /// the two values read the same. A value is the segment after a `‹`.
+    /// the two values read the same.
     fn toned(form: &Form, label: &str) -> [bool; 2] {
-        let line = segs_of(form, label);
-        let plain = |s: &Seg| paint(std::slice::from_ref(s), false);
-        let mut values = line
-            .windows(2)
-            .filter(|w| plain(&w[0]) == "  ‹ ")
-            .map(|w| w[1].tone == Some(Tone::Space));
+        let mut values = value_segs(form, label).into_iter().map(|s| s.tone == Some(Tone::Space));
         [values.next().unwrap_or(false), values.next().unwrap_or(false)]
     }
 
@@ -1037,12 +1044,9 @@ mod tests {
         text_in(form, 200, 100)
     }
 
-    /// The row labelled `label`'s value: what is between `‹ ` and ` ›`.
+    /// The row labelled `label`'s value, side A's on a two-value row.
     fn value(form: &Form, label: &str) -> String {
-        let after_marker = |l: &str| l.chars().skip(2).collect::<String>();
-        let line = text(form).into_iter().find(|l| after_marker(l).starts_with(label)).unwrap();
-        let rest = &line[line.find("‹ ").unwrap() + "‹ ".len()..];
-        rest.trim_end_matches('›').trim_end().to_string()
+        values(form, label).0
     }
 
     fn presses(form: &mut Form, keys: &[Key]) {
@@ -1624,6 +1628,26 @@ mod tests {
         form.press(Key::Tab);
         assert_eq!(focused(&form, "Environment"), ["Prod"]);
         assert!(text(&form).last().unwrap().contains("  tab side  "));
+    }
+
+    /// Without colour (`NO_COLOR`) the side still shows: on the cursor's
+    /// row only its values keep their `‹ ›`, the other side's are blanks,
+    /// and nothing moves. The row the cursor left keeps both.
+    #[test]
+    fn the_side_shows_without_colour() {
+        let a = opts(None, &[]);
+        let c = compare_of(&a, Some("v2"), &[]);
+        let mut form = form_with(pair(), &a, Some(&c));
+        to(&mut form, "Environment");
+        let row = |form: &Form, label: &str| line_of(form, label).trim_end().to_string();
+        assert_eq!(row(&form, "Environment"), "▸ Environment  ‹ v1     ›  ‹ v2     ›");
+        form.press(Key::Tab);
+        assert_eq!(row(&form, "Environment"), "▸ Environment    v1        ‹ v2     ›");
+        form.press(Key::Down);
+        assert_eq!(row(&form, "Environment"), "  Environment  ‹ v1     ›  ‹ v2     ›");
+        assert_eq!(row(&form, "customer"), "▸ customer       acme      ‹ acme   ›");
+        form.press(Key::Tab);
+        assert_eq!(row(&form, "customer"), "▸ customer     ‹ acme   ›    acme");
     }
 
     /// The form opens on both, also when the flags give the two sides
