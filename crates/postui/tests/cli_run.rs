@@ -1585,17 +1585,18 @@ fn compare_project(home: &Home, a: &str, b: &str) -> PathBuf {
     root
 }
 
-/// The line of `text` whose last word is `slug`: its row.
+/// The line of `text` that has `slug` as a word: its row.
 fn row_of<'a>(text: &'a str, slug: &str) -> &'a str {
     text.lines()
-        .find(|l| l.split_whitespace().last() == Some(slug))
+        .find(|l| l.split_whitespace().any(|word| word == slug))
         .unwrap_or_else(|| panic!("no row for {slug}: {text}"))
 }
 
 /// Suite compare spec §12: a row a request with each side's status and
-/// time, whether the two match, the method and slug, what differs under
-/// it, then the totals and each side's time. Exit 1 when a request
-/// differs, 0 when every one matches.
+/// time, whether the two match, the method and slug, and on one that
+/// differs how much (task #353); what differs under it, then the totals and
+/// each side's time. Exit 1 when a request differs, 0 when every one
+/// matches.
 #[test]
 fn suite_compare_plain_text() {
     let home = Home::new();
@@ -1612,11 +1613,10 @@ fn suite_compare_plain_text() {
         "{text}"
     );
     let diff = row_of(&text, "main/diff");
-    assert_eq!(
-        untimed(diff),
-        [["200", "#", "ms", "200", "#", "ms", "differs", "GET", "main/diff"]],
-        "{text}"
-    );
+    let diff_row =
+        ["200", "#", "ms", "200", "#", "ms", "differs", "GET", "main/diff", "1", "header,", "body"];
+    assert_eq!(untimed(diff), [diff_row], "{text}");
+    assert!(diff.ends_with("  main/diff  1 header, body"), "{text}");
     // What differs is under its row, indented.
     assert!(
         text.contains(&format!(
@@ -1638,6 +1638,26 @@ fn suite_compare_plain_text() {
     };
     assert_eq!(sorted(a.seen()), ["GET /ok", "GET /ok"]);
     assert_eq!(sorted(b.seen()), ["GET /ok", "GET /other"]);
+
+    // Task #353: `--brief` prints the rows alone, on stdout and in `-o`'s
+    // file; the totals are as they were.
+    let file = home.path().join("brief.out");
+    let brief = ["suite", "-p", s(&root), "--env", "v1", "--against", "v2", "--brief"];
+    let out = home.run(&[&brief[..], &["--plain", "-o", s(&file)]].concat());
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert_eq!(std::fs::read(&file).unwrap(), out.stdout);
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert_eq!(untimed(row_of(&text, "main/diff")), [diff_row], "{text}");
+    assert!(!text.lines().any(|line| line.starts_with("    ")), "{text}");
+    assert!(!text.contains("only on") && !text.contains("body differs"), "{text}");
+    assert!(text.contains("\n2 requests, 1 passed, 1 failed, "), "{text}");
+    // An ordinary run has no such rows: a mistake, and nothing is sent.
+    let sent = a.seen().len();
+    let out = home.run(&["suite", "-p", s(&root), "--env", "v1", "--brief"]);
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(said.contains("--brief needs a compare run: give --against or --compare"), "{said}");
+    assert_eq!(a.seen().len(), sent);
 
     // Side B given v1's path: every request matches.
     let out = home.run(&[
@@ -1689,6 +1709,21 @@ fn suite_compare_json() {
     assert_eq!(v["totals"]["passed"], 1);
     assert_eq!(v["totals"]["failed"], 1);
     assert_eq!(v["totals"]["compared_requests"], 2);
+
+    // Task #353: `--brief` is for the rows; the JSON keeps every difference
+    // and gains nothing.
+    let out =
+        home.run_json(&["suite", "-p", s(&root), "--env", "v1", "--against", "v2", "--brief"]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let brief = json(&out);
+    let diff_of = |v: &serde_json::Value| {
+        let results = v["results"].as_array().unwrap();
+        results.iter().find(|r| r["request"] == "main/diff").unwrap().clone()
+    };
+    assert_eq!(diff_of(&brief)["differences"], diff_of(&v)["differences"]);
+    let keys = |v: &serde_json::Value| v.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+    assert_eq!(keys(&brief), keys(&v));
+    assert_eq!(keys(&diff_of(&brief)), keys(&diff_of(&v)));
 
     let out = home.run_json(&["suite", "-p", s(&root), "--env", "v1", "--compare", "shape"]);
     let v = json(&out);

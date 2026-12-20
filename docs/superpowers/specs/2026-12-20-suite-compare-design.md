@@ -459,8 +459,9 @@ main
 - *2026-12-20, task #353* (`2026-12-20-compare-table-only-design.md`):
   a row that differs reads `differs  1 header, 5 fields`, the
   description last on the row and the first thing a row too wide gives
-  up. With `--brief` nothing is printed under a final row, and a final
-  row is clipped to the width as a band row is, not wrapped: "it should
+  up. With `--brief` nothing is printed under a final row, a final row
+  is one line, not wrapped, and on a terminal too narrow the name column
+  narrows for every row alike so the columns still line up: "it should
   keep the table format. anything that would break that format should be
   excluded." (you).
 

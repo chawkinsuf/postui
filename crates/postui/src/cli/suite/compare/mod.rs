@@ -22,7 +22,7 @@ use crate::cli::run::{FAILED, RunOpts, Session, session};
 use crate::cli::{CliError, Global};
 use postui_core::checks::{brief, millis};
 use postui_core::compare::{
-    Comparison, Difference, Response, Side, Skips, Strictness, under_lines,
+    Comparison, Difference, Response, Side, Skips, Strictness, summary, under_lines,
 };
 use postui_core::model::{Compare, Method};
 use serde::{Serialize, Serializer};
@@ -49,6 +49,8 @@ pub struct CompareOpts {
     /// The `--select-b`s as given; `b.selects` holds them after the
     /// `--select`s. The `-i` picker applies them when Compare is turned on.
     pub selects_b: Vec<(String, String)>,
+    /// `--brief`: the rows only, nothing under them (task #353).
+    pub brief: bool,
 }
 
 /// What a compare run is about to do, for a [`CompareWatch`]. Every string
@@ -70,6 +72,8 @@ pub(in crate::cli) struct ComparePlan {
     pub changed: Vec<(String, String)>,
     pub lines: Vec<Line>,
     pub total: usize,
+    /// `--brief`: nothing goes under a row.
+    pub brief: bool,
 }
 
 /// One request of a compare run: each side's result, as an ordinary run
@@ -92,6 +96,8 @@ pub(in crate::cli) struct Shown {
     pub more: usize,
     /// What goes under the row (`under_lines`).
     pub lines: Vec<String>,
+    /// How much differs, for the row (`summary`); empty for a match.
+    pub summary: String,
 }
 
 /// One difference as the JSON gives it (§12): its kind, where it is and the
@@ -355,6 +361,7 @@ impl Pairs {
             differences: c.differences.iter().map(|d| shown_difference(d, labels, &mask)).collect(),
             more: c.more,
             lines: under_lines(c, labels, &mask),
+            summary: summary(c),
         }
     }
 }
@@ -423,6 +430,7 @@ pub async fn compare_suite(
         changed,
         lines: nested(&sa.project, &spaces).into_iter().map(|line| masked(line, &mask)).collect(),
         total: n,
+        brief: compare.brief,
     };
     watch.begin(&plan);
 
@@ -541,6 +549,7 @@ pub async fn compare_suite(
         warnings,
         output_file: None,
         labels,
+        brief: compare.brief,
         write_failed: false,
         cancelled,
     };
@@ -600,6 +609,10 @@ pub struct CompareReport {
     output_file: Option<PathBuf>,
     #[serde(skip)]
     labels: [String; 2],
+    /// `--brief`: the text has nothing under its rows. The JSON is the same
+    /// with it or without.
+    #[serde(skip)]
+    brief: bool,
     /// `-o` could not be written (a warning says so): the run failed.
     #[serde(skip)]
     write_failed: bool,
@@ -701,8 +714,9 @@ impl Reported for CompareReport {
     }
 
     /// A heading, a row a request (each side's status and time, whether the
-    /// two match, method, slug) with what failed or differs under it, the
-    /// totals and the per-side times, and where `-o` wrote it (§12).
+    /// two match, method, slug, and how much differs) with what failed or
+    /// differs under it unless `--brief`, the totals and the per-side
+    /// times, and where `-o` wrote it (§12).
     fn text(&self) -> String {
         let environment =
             |side: &SideOf| side.environment.as_deref().unwrap_or("(none)").to_string();
@@ -722,8 +736,11 @@ impl Reported for CompareReport {
             out.push_str(&format!("  jobs {}", self.jobs));
         }
         out.push('\n');
-        let unders: Vec<String> =
-            self.results.iter().map(|r| r.under(&self.labels).join("\n")).collect();
+        // `--brief`: the rows alone (task #353).
+        let under = |r: &CompareResult| {
+            if self.brief { String::new() } else { r.under(&self.labels).join("\n") }
+        };
+        let unders: Vec<String> = self.results.iter().map(under).collect();
         let cells = |side: &SuiteResult| {
             [
                 side.status.map_or_else(|| "error".to_string(), |s| s.to_string()),
@@ -740,10 +757,14 @@ impl Reported for CompareReport {
                     Some(false) => "differs",
                     None => "-",
                 };
+                // How much differs comes last, after the slug, so no column
+                // moves; empty on every other row.
+                let summary = r.comparison.as_ref().map_or("", |c| c.summary.as_str());
                 let row = cells(&r.sides[0]).into_iter().chain(cells(&r.sides[1])).chain([
                     compared.to_string(),
                     r.method.map_or("", Method::as_str).to_string(),
                     r.request.clone(),
+                    summary.to_string(),
                 ]);
                 (row.collect(), under.as_str())
             })
@@ -827,6 +848,7 @@ mod tests {
             one_side_vars: vec![],
             against: Some(env.to_string()),
             selects_b: vec![],
+            brief: false,
         }
     }
 
@@ -1366,28 +1388,37 @@ mod tests {
         assert!(watch.differing.is_empty(), "{:?}", watch.differing);
     }
 
+    /// `report` with every time set, so its text and JSON are fixed.
+    fn timed(mut report: CompareReport) -> CompareReport {
+        for r in &mut report.results {
+            for (side, ms) in r.sides.iter_mut().zip([10, 20]) {
+                side.elapsed_ms = side.elapsed_ms.map(|_| ms);
+                side.ttfb_ms = side.ttfb_ms.map(|_| ms / 2);
+            }
+        }
+        report.totals = totals_of(&report.results, 100);
+        report
+    }
+
     /// §12: the plain text and the JSON of the pass table's run, its times
-    /// set so the text is fixed.
+    /// set so the text is fixed. Task #353 (T5, T8): a row that differs has
+    /// a last column saying how much.
     #[tokio::test]
     async fn text_and_json_read_as_the_spec_says() {
         let dir = tempfile::tempdir().unwrap();
         let _servers = pass_table(dir.path()).await;
-        let mut report = run(dir.path(), &opts("v1"), &against("v2"), 2, &mut QuietCompare).await;
-        for r in &mut report.results {
-            r.sides[0].elapsed_ms = Some(10);
-            r.sides[1].elapsed_ms = Some(20);
-        }
-        report.totals = totals_of(&report.results, 100);
+        let report = run(dir.path(), &opts("v1"), &against("v2"), 2, &mut QuietCompare).await;
+        let report = timed(report);
         assert_eq!(
             report.text(),
             "suite  environment v1 / v2  space (all)  compare exact  jobs 2\n\
              \x20 200  10 ms  200  20 ms  match    GET  main/a_equal\n\
-             \x20 200  10 ms  200  20 ms  differs  GET  main/b_differ\n\
+             \x20 200  10 ms  200  20 ms  differs  GET  main/b_differ   1 field\n\
              \x20   body differs at .v\n\
              \x20 404  10 ms  404  20 ms  match    GET  main/c_missing\n\
              \x20   v1: check failed: status 404, expected 200\n\
              \x20   v2: check failed: status 404, expected 200\n\
-             \x20 200  10 ms  500  20 ms  differs  GET  main/d_error\n\
+             \x20 200  10 ms  500  20 ms  differs  GET  main/d_error    status\n\
              \x20   status differs: 200 vs 500\n\
              \n\
              4 requests, 1 passed, 3 failed, 100 ms\n\
@@ -1424,6 +1455,48 @@ mod tests {
         );
         assert_eq!(json["warnings"], serde_json::json!([]));
         assert_eq!(json["output_file"], serde_json::Value::Null);
+    }
+
+    /// Task #353 (T1, T3, T8): with `--brief` the plain text is the rows
+    /// alone, a line a request: no difference, failed check, send error or
+    /// broken file's message under them. The JSON is the one without it.
+    #[tokio::test]
+    async fn brief_text_is_the_rows_alone_and_the_json_is_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let _servers = pass_table(dir.path()).await;
+        let brief = CompareOpts { brief: true, ..against("v2") };
+        let report = timed(run(dir.path(), &opts("v1"), &brief, 2, &mut QuietCompare).await);
+        assert_eq!(
+            report.text(),
+            "suite  environment v1 / v2  space (all)  compare exact  jobs 2\n\
+             \x20 200  10 ms  200  20 ms  match    GET  main/a_equal\n\
+             \x20 200  10 ms  200  20 ms  differs  GET  main/b_differ   1 field\n\
+             \x20 404  10 ms  404  20 ms  match    GET  main/c_missing\n\
+             \x20 200  10 ms  500  20 ms  differs  GET  main/d_error    status\n\
+             \n\
+             4 requests, 1 passed, 3 failed, 100 ms\n\
+             v1 20 ms, v2 40 ms over the 2 requests that passed their checks on both sides\n"
+        );
+        let full = timed(run(dir.path(), &opts("v1"), &against("v2"), 2, &mut QuietCompare).await);
+        assert_eq!(serde_json::to_value(&report).unwrap(), serde_json::to_value(&full).unwrap());
+
+        // A file that can't be read and a request one side can't send.
+        put(dir.path(), "requests/main/e_broken.toml", "nope = [");
+        put(dir.path(), "requests/main/f_unsent.toml", "method = \"GET\"\nurl = \"{{nope}}/x\"\n");
+        let report = run(dir.path(), &opts("v1"), &brief, 1, &mut QuietCompare).await;
+        let text = report.text();
+        let rows: Vec<&str> = text.lines().skip(1).take_while(|line| !line.is_empty()).collect();
+        assert_eq!(rows.len(), 6, "{text}");
+        for (row, slug) in rows.iter().zip(["a_equal", "b_differ", "c_missing", "d_error"]) {
+            assert!(row.contains(&format!("main/{slug}")), "{text}");
+        }
+        for (row, slug) in rows[4..].iter().zip(["main/e_broken", "main/f_unsent"]) {
+            assert!(row.starts_with("  error  ") && row.ends_with(slug), "{text}");
+        }
+        // Without it, both say why under their rows.
+        let text = run(dir.path(), &opts("v1"), &against("v2"), 1, &mut QuietCompare).await.text();
+        assert!(text.contains("e_broken.toml: TOML parse error"), "{text}");
+        assert!(text.contains("main/f_unsent\n    v1: "), "{text}");
     }
 
     /// The JSON's difference for each kind of line (§10, §12).

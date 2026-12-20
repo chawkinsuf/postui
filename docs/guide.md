@@ -247,12 +247,27 @@ Side A uses `--env` (or the environment postui has open), side B uses
 both sides; `--select-a`, `--select-b`, `--var-a` and `--var-b` set one. Each
 side works down the list on its own, `--jobs N` at a time, and never waits
 for the other. At a terminal, each row shows both sides' mark, status and
-time, then `match` or `differs`, with what differs under it, and a bar for
+time, then `match` or `differs`. A row that differs says how much
+(`status, 1 header, 5 fields`) and has what differs under it. A bar for
 each side shows how far it has got; the screen stays with the slower side.
 The totals end with each side's time over the requests that passed their
 checks on both sides. Times are shown, never compared. In `-i`, the Compare
 row turns a compare run on, and Tab on a row with two values moves between
 changing both sides at once, side A alone and side B alone.
+
+`--brief` prints the rows alone, one line a request:
+
+```sh
+postui suite --env v1 --against v2 --brief
+```
+
+Nothing goes under a row then: not what differs, not a failed check, not
+why a side was not sent. Run it again without `--brief`, or with `--json`,
+to see those. On a terminal too narrow for the rows they don't wrap: how
+much differs is left out first, then the names are shortened, all alike so
+the columns still line up, and past that the end of each row is cut.
+`--plain` and `-o` always have the whole row. `--json` is the same with
+`--brief` or without. In `-i`, the Details row (`shown` or `hidden`) sets it.
 
 A request passes only when both sides pass their checks and the two
 responses match, so two sides that fail alike still fail. A request that is

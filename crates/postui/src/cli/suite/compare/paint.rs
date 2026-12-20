@@ -1,8 +1,9 @@
 //! The compare live view's header, rows, the lines under a final row, the
 //! two progress bars and the finish's per-side line, as styled segments
 //! (suite compare spec 2026-12-20 §11). A row is the ordinary view's icon,
-//! method and name, then each side's cell and whether the two match. No
-//! row shows a URL: there are two. Nothing here touches a terminal.
+//! method and name, then each side's cell and whether the two match, and
+//! after `differs` how much does (task #353). No row shows a URL: there are
+//! two. Nothing here touches a terminal.
 
 use super::super::super::checks::total_failed;
 use super::super::outline::Line;
@@ -97,11 +98,25 @@ fn cell(cell: &Cell, now: Instant, frame: usize) -> Vec<Seg> {
     }
 }
 
+/// The name column a row `depth` levels in can have and still fit a
+/// terminal `cols` wide through `differs`, the last thing every row of the
+/// table may need; 0 when the rest alone doesn't fit. With `--brief` every
+/// row gets it, so the columns line up on a terminal too narrow for the
+/// names (task #353, T11). It counts what [`row`] draws.
+pub(super) fn name_room(depth: usize, cols: usize) -> usize {
+    // The indent, the icon and method with a space after each, the gap
+    // after the name, the two cells and the `│` between them, `differs`.
+    let lead = depth * 2 + 1 + 1 + METHOD_COL + 1;
+    let rest = 2 + CELL_COL + " │ ".chars().count() + CELL_COL + "  differs".len();
+    cols.saturating_sub(lead + rest)
+}
+
 /// One line of the list. `cells` and `done` are `None` for a space or
 /// folder line; `done` is the request once it is finished, and `skipped`
 /// says the run ended before it was. `now` and `frame` drive the running
-/// times and spinners. The name is the segment [`fit`](super::super::paint::fit)
-/// shortens.
+/// times and spinners. On a row too wide [`fit`](super::super::paint::fit)
+/// shortens what follows `differs`, or a broken file's message, and then
+/// the name.
 pub(super) fn row(
     line: &Line,
     cells: Option<&[Cell; 2]>,
@@ -143,12 +158,12 @@ pub(super) fn row(
         seg(" ", dimmed, 0),
         seg(pad_right(method.map_or("", Method::as_str), METHOD_COL), method_tone, 0),
         seg(" ", dimmed, 0),
-        seg(pad_right(&clip(&printable(name), name_col), name_col), dimmed, 1),
+        seg(pad_right(&clip(&printable(name), name_col), name_col), dimmed, 2),
         plain("  "),
     ];
     if let Some(broken) = broken {
         let first = broken.error.as_deref().and_then(|e| e.lines().next()).unwrap_or("");
-        row.push(toned(first, Tone::NotSent));
+        row.push(seg(first, Some(Tone::NotSent), 1));
         return row;
     }
     row.extend(cell(&sides[0], now, frame));
@@ -160,7 +175,16 @@ pub(super) fn row(
     } else {
         match done.and_then(CompareResult::matched) {
             Some(true) => row.extend([plain("  "), toned("match", Tone::Ok)]),
-            Some(false) => row.extend([plain("  "), toned("differs", Tone::Bad)]),
+            Some(false) => {
+                row.extend([plain("  "), toned("differs", Tone::Bad)]);
+                // How much differs (task #353), last on the row so no
+                // column moves. Its gap is its own, so a description
+                // clipped away leaves no trailing spaces.
+                let summary = done.and_then(|d| d.comparison.as_ref()).map(|c| c.summary.as_str());
+                if let Some(summary) = summary.filter(|s| !s.is_empty()) {
+                    row.push(seg(format!("  {summary}"), Some(Tone::Dim), 1));
+                }
+            }
             None => {}
         }
     }
@@ -235,7 +259,7 @@ mod tests {
     use super::super::super::super::checks::{checked, over};
     use super::super::super::super::mask::Mask;
     use super::super::super::SuiteResult;
-    use super::super::super::paint::paint;
+    use super::super::super::paint::{fit, paint, width};
     use super::super::{Shown, ShownDifference};
     use super::*;
     use postui_core::checks::Timing;
@@ -273,7 +297,8 @@ mod tests {
     }
 
     /// `sides` and a comparison with `lines` under it (`None`: there was
-    /// none); it matched when `lines` is empty.
+    /// none); it matched when `lines` is empty, and else differs by a field
+    /// a line.
     fn result(sides: [SuiteResult; 2], lines: Option<&[&str]>) -> CompareResult {
         let comparison = lines.map(|lines| Shown {
             differences: lines
@@ -288,6 +313,7 @@ mod tests {
                 .collect(),
             more: 0,
             lines: lines.iter().map(|l| l.to_string()).collect(),
+            summary: if lines.is_empty() { String::new() } else { count(lines.len(), "field") },
         });
         CompareResult {
             request: "main/get-user".into(),
@@ -361,13 +387,76 @@ mod tests {
         );
     }
 
+    /// Task #353 (T4, T5): a row that differs says how much after
+    /// `differs`, on every compare run.
     #[test]
     fn a_row_that_differs() {
         let done = result([sent(200, 80), sent(200, 310)], Some(&["body differs at .v"]));
         assert_eq!(
             done_row(&done),
-            "    ✗ GET    Get user    ✓ 200   80 ms  │ ✓ 200  310 ms   differs"
+            "    ✗ GET    Get user    ✓ 200   80 ms  │ ✓ 200  310 ms   differs  1 field"
         );
+        let mut done = done;
+        done.comparison.as_mut().unwrap().summary = "status, 3 headers, 12 fields".into();
+        assert_eq!(
+            done_row(&done),
+            "    ✗ GET    Get user    ✓ 200   80 ms  │ ✓ 200  310 ms   differs  status, 3 headers, 12 fields"
+        );
+    }
+
+    /// Task #353 (T11): the description is the last thing on the row and
+    /// the first to give way on a row too wide, ending in `…`; then the
+    /// name; then the row is cut at the edge.
+    #[test]
+    fn a_row_too_wide_loses_its_description_before_its_name() {
+        let done = result([sent(200, 80), sent(200, 310)], Some(&["body differs at .v"]));
+        let cells = landed(&done);
+        let fitted = |cols: usize| {
+            let mut segs =
+                row(&request("Get user"), Some(&cells), Some(&done), false, 10, Instant::now(), 0);
+            fit(&mut segs, cols);
+            text(&segs)
+        };
+        let whole = "    ✗ GET    Get user    ✓ 200   80 ms  │ ✓ 200  310 ms   differs";
+        assert_eq!(fitted(74), format!("{whole}  1 field"));
+        assert_eq!(fitted(70), format!("{whole}  1…"));
+        // Nothing but its gap would be left: the description goes whole.
+        assert_eq!(fitted(67), whole);
+        assert_eq!(fitted(65), whole);
+        assert_eq!(fitted(60), "    ✗ GET    Get…  ✓ 200   80 ms  │ ✓ 200  310 ms   differs");
+        let cut = fitted(40);
+        assert_eq!(cut, "    ✗ GET      ✓ 200   80 ms  │ ✓ 200  3");
+    }
+
+    /// Task #353 (T11): `name_room` is the name column a row can have in a
+    /// terminal `cols` wide and still fit through `differs`, the widest a
+    /// row gets before its description; none when the other columns alone
+    /// don't fit. It counts what `row` draws, so a column added to a row
+    /// has to be added to it.
+    #[test]
+    fn name_room_is_what_the_rest_of_a_row_leaves() {
+        let mut done = result([sent(200, 80), sent(200, 310)], Some(&["body differs at .v"]));
+        done.comparison.as_mut().unwrap().summary = String::new();
+        let cells = landed(&done);
+        let now = Instant::now();
+        for depth in 0..4 {
+            let line = Line::Request {
+                depth,
+                index: 0,
+                method: Some(Method::Get),
+                name: "A name far longer than any column here".into(),
+            };
+            let wide =
+                |name_col| width(&row(&line, Some(&cells), Some(&done), false, name_col, now, 0));
+            let rest = wide(0);
+            assert_eq!(rest, 51 + depth * 2);
+            for cols in [rest + 1, rest + 7, 80, 120] {
+                assert_eq!(wide(name_room(depth, cols)), cols, "{depth} {cols}");
+            }
+            for cols in [0, 10, rest - 1, rest] {
+                assert_eq!(name_room(depth, cols), 0, "{depth} {cols}");
+            }
+        }
     }
 
     /// §7: both sides failing their checks alike still match, and fail.
@@ -423,6 +512,11 @@ mod tests {
         let line = Line::Request { depth: 1, index: 0, method: None, name: "x".into() };
         let r = row(&line, Some(&cells), Some(&done), false, 1, Instant::now(), 0);
         assert_eq!(text(&r), "  !        x  main/x.toml: TOML parse error");
+        // Too wide, the message gives way before the name, as the
+        // ordinary view's does.
+        let mut narrow = r.clone();
+        fit(&mut narrow, 30);
+        assert_eq!(text(&narrow), "  !        x  main/x.toml: TO…");
         let lines: Vec<String> =
             under(&done, &labels(), 1).iter().map(|s| text(std::slice::from_ref(s))).collect();
         assert_eq!(lines, ["      at line 1"]);
@@ -472,6 +566,7 @@ mod tests {
             changed: Vec::new(),
             lines: Vec::new(),
             total: 40,
+            brief: false,
         }
     }
 
@@ -545,7 +640,8 @@ mod tests {
         let matched = draw(&result([sent(200, 1), sent(200, 1)], Some(&[])));
         assert!(matched.contains("\x1b[32mmatch\x1b[0m"), "{matched:?}");
         let differs = draw(&result([sent(200, 1), sent(200, 1)], Some(&["body differs"])));
-        assert!(differs.contains("\x1b[31mdiffers\x1b[0m"), "{differs:?}");
+        // How much is dim, as an ordinary row's URL is.
+        assert!(differs.ends_with("\x1b[31mdiffers\x1b[0m\x1b[90m  1 field\x1b[0m"), "{differs:?}");
     }
 
     /// A space or folder line reads as the ordinary view's.

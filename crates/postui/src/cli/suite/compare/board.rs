@@ -205,7 +205,12 @@ mod tests {
             request: "x".into(),
             method: Some(Method::Get),
             sides: [result(Some(200)), result(Some(200))],
-            comparison: Some(Shown { differences, more: 0, lines: Vec::new() }),
+            comparison: Some(Shown {
+                differences,
+                more: 0,
+                lines: Vec::new(),
+                summary: String::new(),
+            }),
         }
     }
 

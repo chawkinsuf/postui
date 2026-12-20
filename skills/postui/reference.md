@@ -300,7 +300,7 @@ shows the request filled in.
 ## A compare run
 
 ```
-postui suite [--env E] [--against E] [--compare exact|shape]
+postui suite [--env E] [--against E] [--compare exact|shape] [--brief]
              [--select SELECTOR=OPTION]... [--select-a …]... [--select-b …]...
              [--var NAME=VALUE]... [--var-a …]... [--var-b …]...
              [--space S] [-j N] [--plain] [--json] [-o FILE] [--timeout SECS]
@@ -359,9 +359,13 @@ postui suite [--env E] [--against E] [--compare exact|shape]
 - Sides are named by their environments' display names when those differ,
   else `A` and `B`. The text gives a row a request (each side's status and
   time, `match`, `differs` or `-` when there was no comparison, the method
-  and slug), each side's send error or failed checks (`<side>: …`) and what
-  differs under it, then the totals and each side's time over the requests
-  that passed their checks on both sides.
+  and slug, and after the slug of one that differs how much:
+  `status, 1 header, 5 fields`), each side's send error or failed checks
+  (`<side>: …`) and what differs under it, then the totals and each side's
+  time over the requests that passed their checks on both sides.
+- `--brief` prints the rows without the lines under them, a line a
+  request. It needs `--against` or `--compare`. The JSON is the same with
+  it or without, and is where to read every difference.
 - `--json`:
 
   ```json

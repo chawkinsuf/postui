@@ -76,11 +76,15 @@ main
         v1 0.30 s · v2 0.55 s  (3 requests that passed their checks on both sides)
 ```
 
-With `--brief` on a terminal too narrow for a row (here 60 columns), the
-row gives up its description, then its name, and stays one line (T11):
+With `--brief` on a terminal too narrow for the rows (here 60 columns),
+the name column narrows for every row alike, so the columns still line
+up, and a description that has no room is left out; each row stays one
+line (T11):
 
 ```
+    ✓ GET    Get…   ✓ 200  120 ms  │ ✓ 200  131 ms   match
     ✗ GET    List…  ✓ 200   80 ms  │ ✓ 200  310 ms   differs
+    ✗ POST   Crea…  ✓ 201  100 ms  │ ✓ 200  110 ms   differs
 ```
 
 The plain text with `--brief` (without it, the same rows with the lines
@@ -155,7 +159,7 @@ stay mine (§8).
 | T8 | The live view, the plain text and `-o`'s file all follow the flag, and all three carry the description; the JSON is unchanged, has no description and still carries every difference | mine |
 | T9 | Compare runs only. On an ordinary run `--brief` is a usage error naming `--against` and `--compare`, as `--select-a` is | mine |
 | T10 | `suite -i` gets a `Details` row, `shown` or `hidden`, listed last and only while Compare is on; it starts at what the command line gave | mine (approved), 2026-12-20, 4: A. Not picked: no row, the flag only |
-| T11 | The description is the last thing on its row, so no column moves. A row too wide for the terminal loses the description first, ending in `…`, then its name, then is cut at the edge. That holds for a row still being redrawn, as before, and with `--brief` for a row printed for good too, so it stays one line. Without `--brief` a row printed for good wraps, as before | T3a applied to a row too wide: mine. The rest: mine |
+| T11 | The description is the last thing on its row, so no column moves. Without `--brief` nothing else changes: a row still being redrawn that is too wide loses the description first, ending in `…`, then its name, then is cut at the edge, and a row printed for good wraps. With `--brief` every row is one line and the columns line up: the name column narrows for all the rows of a level alike, a longer name ending in `…`, until a row fits through `differs`; the description gets the room left after `differs`, ending in `…`, or is left out; a terminal narrower than the other columns has no name column and cuts each row at its edge | T3a applied to a row too wide: mine. The rest: mine |
 | T12 | The finish (totals, per-side times, `written to`, warnings) is unchanged | mine |
 
 ### The description (T4, T6, T7)
@@ -176,18 +180,38 @@ is nothing to mask.
 
 ### A row too wide (T3a, T11)
 
-The user's rule says what breaks the table is left out. A row that wraps
-onto a second line breaks it, so with `--brief` a row printed for good
-is fitted to the terminal's width as the rows still being redrawn
-already are (`paint::fit`): the description goes first, then the name,
-and a terminal narrower than the fixed columns (about 55 plus the
-indent) cuts the row at its edge.
+The user's rule says what breaks the table is left out. Two things break
+it on a terminal too narrow for a row: a row that wraps onto a second
+line, and rows whose columns no longer line up. So with `--brief`:
+
+- The name column is as wide as the widest name, as before, but no wider
+  than leaves room for the rest of a row through `differs` (51 columns
+  plus the row's indent). It is one width for every row of a level, so
+  each side's cell and the `match`/`differs` word keep their columns. A
+  name that doesn't fit ends in `…`.
+- The description comes after `differs` in what room is left, ending in
+  `…`, or is left out when there is none. It is last, so cutting it
+  moves nothing.
+- On a terminal narrower than those 51 columns and the indent there is
+  no name column, and each row is cut at the terminal's edge.
+- The rows still being redrawn are laid out the same way, so a row does
+  not shift when it is printed for good.
+
+*Amended 2026-12-20 while building.* The first version fitted each row
+by itself (`paint::fit`, as the rows still being redrawn are fitted
+without `--brief`): a row gave up only what it had to, so a `match` row
+kept more of its name than a `differs` row and the cells stopped lining
+up. The tmux check showed it at 60 columns. That is the second way of
+breaking the table, so the name column narrows for all rows alike
+instead. `fit` still cuts the description and the row's end.
 
 What that costs: a printed row can't be redrawn, so what was cut stays
-cut in the scrollback when the terminal is widened afterwards. On a
-terminal under about 55 columns that is side B's cell and the
-`match`/`differs` word, not only the description. The plain text, `-o`'s
-file and the JSON always hold the whole row.
+cut in the scrollback when the terminal is widened afterwards. The
+description is the first to go; names are then shortened, on every row
+of the level and not only the widest; on a terminal narrower than the
+other columns the names are gone, and then the end of each row: the
+`match`/`differs` word and side B's cell. The plain text, `-o`'s file
+and the JSON always hold the whole row.
 
 Without `--brief` the lines under a row are printed, the output is not a
 table, and a wide row wraps as before; T5's cost stands there.
@@ -210,9 +234,12 @@ slug or description there wraps if the terminal is narrow.
   serializer is untouched.
 - **`compare/paint.rs`, `compare/live.rs`:** `row` puts the description
   after `differs` as a segment that shrinks before the name; with the
-  flag the live view doesn't print `under`, and fits each line it prints
-  for good to the width. The description stays the last thing on the
-  row: #355's proposed time column goes before `match`/`differs`.
+  flag the live view doesn't print `under`, gives `row` a name column
+  no wider than the terminal leaves (`paint::name_room`, the row's other
+  columns counted in one place), and fits each line it prints for good
+  to the width. The description stays the last thing on the row: #355's
+  proposed time column goes before `match`/`differs`, and `name_room`
+  is where its width would be added.
 - **`cli/mod.rs`:** the flag, for `suite` only; the usage error of T9
   beside the one-side flags'; `SUITE_USAGE`.
 - **`picker.rs`:** a one-value `Details` row after At once while Compare
@@ -237,7 +264,8 @@ slug or description there wraps if the terminal is narrow.
   description and its lines under it. With the flag, rows print for good
   with nothing under them, for a difference, a failed check, a send
   error and a broken file; on a narrow terminal each is one line no
-  wider than the terminal; the finish is unchanged.
+  wider than the terminal and the `│` of every row of a level is in one
+  column; the finish is unchanged.
 - **Plain text** without the flag (the description as a last column, the
   lines under the rows) and with it (no lines); **JSON** with the flag
   equals the JSON without it.
@@ -272,8 +300,11 @@ slug or description there wraps if the terminal is narrow.
    what the command line gave, as side B starts again from `--against`
    and the `--select-b`s.
 8. With `--brief` a row printed for good is cut to the terminal's width
-   rather than wrapped (T11, from T3a). Its cost is in §5: what is cut
-   stays cut in the scrollback.
+   rather than wrapped, and the name column narrows for every row of a
+   level alike so the columns keep lining up (T11, from T3a). Its cost
+   is in §5: what is cut stays cut in the scrollback, and on a narrow
+   terminal every name of the level is shortened, not only the longest
+   row's.
 9. The plain text is never fitted to a width, with `--brief` or without
    (§5).
 10. With `--brief`, the plain text's row for a request whose file
@@ -295,12 +326,12 @@ One sequence, tests first at each step:
 
 - [x] Record the answers in §3 and §5; amend the compare spec (§10 to
       §13, a rules row) with a dated note.
-- [ ] Core: the description beside `under_lines`.
-- [ ] The flag: parse, the usage error, `CompareOpts`, `SUITE_USAGE`.
-- [ ] Plain text: the last column; no lines under rows with the flag.
-- [ ] Live view: the row's description; with the flag no `under`, and
-      final rows fitted.
-- [ ] Picker: the `Details` row.
-- [ ] Docs: `docs/guide.md`, `skills/postui/reference.md`, `CHANGELOG.md`
+- [x] Core: the description beside `under_lines`.
+- [x] The flag: parse, the usage error, `CompareOpts`, `SUITE_USAGE`.
+- [x] Plain text: the last column; no lines under rows with the flag.
+- [x] Live view: the row's description; with the flag no `under`, the
+      name column narrowed to the terminal, and final rows fitted.
+- [x] Picker: the `Details` row.
+- [x] Docs: `docs/guide.md`, `skills/postui/reference.md`, `CHANGELOG.md`
       (Added).
-- [ ] Suite, clippy, fmt; the tmux check.
+- [x] Suite, clippy, fmt; the tmux check.

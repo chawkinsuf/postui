@@ -17,7 +17,10 @@ change the project file format.
   when both sides pass their checks and the responses match. At a terminal
   both sides' columns fill in as their responses land, with a progress bar
   for each side; `--plain` and `--json` report the same, and `-i` has a
-  Compare row. `--select-a`, `--select-b`, `--var-a` and `--var-b` set one
+  Compare row. A row that differs says how much (`status, 1 header, 5
+  fields`) and lists what differs under it. `--brief` prints the rows
+  alone, a line a request, with nothing under them; in `-i` that is the
+  Details row. `--select-a`, `--select-b`, `--var-a` and `--var-b` set one
   side, and `--jobs` counts per side. A `[compare]` table in `project.toml`
   or a request file lists the headers (`skip_headers`) and body paths
   (`skip`) a comparison leaves out, and `postui check` reports a `skip`
