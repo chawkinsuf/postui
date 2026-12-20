@@ -1415,8 +1415,8 @@ mod tests {
     }
 
     /// #354: two environments that show one name are two sides, told apart
-    /// by their slugs: the header line names no environment and the column
-    /// header has one under each side. One environment on both sides is on
+    /// by their slugs: the header line has both and the column header has
+    /// one under each side. One environment on both sides is one name on
     /// the header line, the sides `A` and `B`.
     #[tokio::test]
     async fn two_environments_with_one_name_are_not_one() {
@@ -1433,7 +1433,8 @@ mod tests {
         assert_eq!(
             watch.head,
             [
-                "postui suite  space all  compare exact · 1 requests · one at a time each side",
+                "postui suite  env Prod ↔ Prod  space all  compare exact · 1 requests · one at a \
+                 time each side",
                 "          env  Prod           │ Prod",
             ]
         );

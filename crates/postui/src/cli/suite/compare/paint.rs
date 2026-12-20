@@ -25,18 +25,32 @@ const CELL_COL: usize = 14;
 /// The bar's cells.
 const BAR_COL: usize = 20;
 
-/// The line above the list: the run, what both sides share (their
-/// environment when it is one, the space, a pick both changed), and how
-/// many go at once on each. What differs between the sides is the column
-/// header's ([`columns`]).
+/// The most lines the column header has ([`columns`]).
+const HEAD_CAP: usize = 5;
+
+/// The line above the list: the run, both sides, and how many go at once
+/// on each. It has in full what the column header ([`columns`]) clips or
+/// leaves out.
 pub(super) fn header(plan: &ComparePlan) -> Vec<Seg> {
-    let mut row = vec![toned("postui suite", Tone::Bold)];
-    if plan.one_env {
-        row.push(toned("  env ", Tone::Dim));
-        row.push(plain(plan.envs[0].as_deref().unwrap_or("(none)")));
+    let name = |name: &Option<String>| name.clone().unwrap_or_else(|| "(none)".to_string());
+    let [a, b] = &plan.envs;
+    // One name when both sides use one environment.
+    let env = if plan.one_env { name(a) } else { format!("{} ↔ {}", name(a), name(b)) };
+    let mut row = vec![
+        toned("postui suite", Tone::Bold),
+        toned("  env ", Tone::Dim),
+        plain(env),
+        toned("  space ", Tone::Dim),
+        plain(plan.space.as_deref().unwrap_or("all")),
+    ];
+    for (selector, a, b) in &plan.differing {
+        row.push(toned(format!("  {selector} "), Tone::Dim));
+        row.push(plain(format!("{} ↔ {}", name(a), name(b))));
     }
-    row.push(toned("  space ", Tone::Dim));
-    row.push(plain(plan.space.as_deref().unwrap_or("all")));
+    for (var, _) in &plan.one_side_vars {
+        row.push(toned("  var ", Tone::Dim));
+        row.push(plain(var));
+    }
     for (selector, option) in &plan.changed {
         row.push(toned(format!("  {selector} "), Tone::Dim));
         row.push(plain(option));
@@ -77,10 +91,13 @@ pub(super) fn lead(lines: &[Line]) -> usize {
         .unwrap_or(0)
 }
 
-/// The column header, between the header line and the list (§11, #354):
-/// one line for each thing that differs between the sides, its name on the
-/// left, side A's value over side A's cells and side B's over side B's, for
-/// rows of `lead`.
+/// The column header, the head of the live view's band and under the rows
+/// at its finish (§11, #354): one line for each thing that differs between
+/// the sides, its name on the left, side A's value over side A's cells and
+/// side B's over side B's, for rows of `lead`. At most [`HEAD_CAP`] lines:
+/// with more to list, the last counts the ones left out, which the header
+/// line ([`header`]) has. None for a run with no request: there are no
+/// cells to head.
 ///
 /// The side labels come first: as an `env` line when they are the
 /// environments' names, else as a `side` line, with an `env` line after it
@@ -94,6 +111,9 @@ pub(super) fn lead(lines: &[Line]) -> usize {
 /// cells, so the divider stands over the rows'. Side B's value comes last
 /// and is what [`fit`](super::super::paint::fit) shortens.
 pub(super) fn columns(plan: &ComparePlan, lead: usize) -> Vec<Vec<Seg>> {
+    if plan.total == 0 {
+        return Vec::new();
+    }
     let name = |name: &Option<String>| name.clone().unwrap_or_else(|| "(none)".to_string());
     let [a, b] = &plan.envs;
     let envs = [name(a), name(b)];
@@ -127,7 +147,15 @@ pub(super) fn columns(plan: &ComparePlan, lead: usize) -> Vec<Vec<Seg>> {
             seg(b, tone, 1),
         ]
     };
-    lines.into_iter().enumerate().map(|(at, shown)| line(at, shown)).collect()
+    // Past the cap, the last line is the count of what the others leave out.
+    let shown = if lines.len() > HEAD_CAP { HEAD_CAP - 1 } else { lines.len() };
+    let more = lines.len() - shown;
+    let mut head: Vec<Vec<Seg>> =
+        lines.into_iter().take(shown).enumerate().map(|(at, listed)| line(at, listed)).collect();
+    if more > 0 {
+        head.push(vec![toned(pad_left(&format!("… {more} more"), room), Tone::Dim)]);
+    }
+    head
 }
 
 /// One side's cell, [`CELL_COL`] wide: `·` waiting, a spinner and the time
@@ -568,14 +596,19 @@ mod tests {
         }
     }
 
-    /// #354: the line keeps what both sides share. Two environments, the
-    /// picks that differ and the one-side variables are the column
-    /// header's.
+    /// §11: the line has both sides in full, the column header or not
+    /// (#354): the two environments, each pick that differs with both
+    /// options, each one-side variable by name.
     #[test]
-    fn the_header_keeps_what_both_sides_share() {
+    fn the_header() {
         assert_eq!(
             text(&header(&plan([Some("v1"), Some("v2")], 3))),
-            "postui suite  space all  compare exact · 40 requests · 3 at a time each side"
+            "postui suite  env v1 ↔ v2  space all  compare exact · 40 requests · 3 at a time each side"
+        );
+        assert_eq!(
+            text(&header(&plan([None, Some("v2")], 3))),
+            "postui suite  env (none) ↔ v2  space all  compare exact · 40 requests · 3 at a time \
+             each side"
         );
         assert_eq!(
             text(&header(&plan([Some("dev"), Some("dev")], 3))),
@@ -594,8 +627,8 @@ mod tests {
         p.changed = vec![("customer".into(), "globex".into())];
         assert_eq!(
             text(&header(&p)),
-            "postui suite  space all  customer globex  compare exact · 40 requests · 3 at a time \
-             each side"
+            "postui suite  env v1 ↔ v2  space all  region east ↔ west  var model  customer globex  \
+             compare exact · 40 requests · 3 at a time each side"
         );
     }
 
@@ -665,8 +698,8 @@ mod tests {
     }
 
     /// #354: two environments that show one name are two sides all the
-    /// same: the header line names no environment, and the column header
-    /// has one under each side.
+    /// same: the header line has both, and the column header has one
+    /// under each side.
     #[test]
     fn two_environments_with_one_name_are_not_one() {
         let mut p = plan([Some("Prod"), Some("Prod")], 3);
@@ -674,9 +707,58 @@ mod tests {
         p.labels = ["Prod".into(), "Prod".into()];
         assert_eq!(
             text(&header(&p)),
-            "postui suite  space all  compare exact · 40 requests · 3 at a time each side"
+            "postui suite  env Prod ↔ Prod  space all  compare exact · 40 requests · 3 at a time \
+             each side"
         );
         assert_eq!(column_lines(&p, 20), ["                    env  Prod           │ Prod"]);
+    }
+
+    /// #354: the column header has five lines at most. With more to list,
+    /// the fifth says how many it leaves out; the header line has them all.
+    #[test]
+    fn the_column_header_has_at_most_five_lines() {
+        let pick = |n: usize| (format!("sel-{n}"), Some("a".to_string()), Some("b".to_string()));
+        let mut p = plan([Some("v1"), Some("v2")], 3);
+        // The environments and four picks: five lines, all listed.
+        p.differing = (1..=4).map(pick).collect();
+        assert_eq!(
+            column_lines(&p, 20),
+            [
+                "                    env  v1             │ v2",
+                "                  sel-1  a              │ b",
+                "                  sel-2  a              │ b",
+                "                  sel-3  a              │ b",
+                "                  sel-4  a              │ b",
+            ]
+        );
+        // One more: the first four, and the two they leave out counted.
+        p.one_side_vars = vec![("model".into(), [true, false])];
+        let lines = column_lines(&p, 20);
+        assert_eq!(lines.len(), 5);
+        assert_eq!(lines[3], "                  sel-3  a              │ b");
+        // Its end is where the names end.
+        assert_eq!(lines[4], pad_left("… 2 more", cells("                  sel-3")));
+        let head = text(&header(&p));
+        for said in ["sel-4 a ↔ b", "var model"] {
+            assert!(head.contains(said), "{said}: {head}");
+        }
+        // Many more: still five.
+        p.differing = (1..=20).map(pick).collect();
+        let lines = column_lines(&p, 20);
+        assert_eq!(lines.len(), 5);
+        assert!(lines[4].ends_with("  … 18 more"), "{lines:#?}");
+        // The count line is dim, as the names are.
+        assert_eq!(columns(&p, 20)[4][0].tone, Some(Tone::Dim));
+    }
+
+    /// #354: a run with no request has no row for a header to stand over,
+    /// and no column header.
+    #[test]
+    fn a_run_with_no_request_has_no_column_header() {
+        let mut p = plan([Some("dev"), Some("dev")], 3);
+        p.total = 0;
+        p.differing = vec![("region".into(), Some("east".into()), Some("west".into()))];
+        assert_eq!(column_lines(&p, lead(&p.lines)), Vec::<String>::new());
     }
 
     /// The side labels are bold, the names and the divider dim, the other

@@ -6,8 +6,8 @@
 //! makes them text. It never holds a side back: the band is cut to the
 //! screen, the rows that don't fit standing as `… N more`, so the screen
 //! stays with the slower side while the faster one runs ahead. A column
-//! header over the two sides' cells prints once above the list, and heads
-//! the band too when the list is too tall for that one to stay on screen.
+//! header over the two sides' cells heads the band, and the finish prints
+//! it once where it was, under the last rows.
 
 use super::super::SuiteResult;
 use super::super::live::{FileNote, after_totals, put, wipe};
@@ -37,8 +37,7 @@ pub(in crate::cli) struct CompareLive<W: Write> {
     /// column header's values over them.
     lead: usize,
     /// The column header's lines ([`columns`]), not yet cut to a width:
-    /// printed once above the list, and drawn at the head of the band when
-    /// the list is too tall for those to stay on screen.
+    /// the head of the band, and printed under the rows at the finish.
     columns: Vec<Vec<Seg>>,
     total: usize,
     /// When the run began, for the bars' times.
@@ -82,10 +81,10 @@ impl<W: Write> CompareLive<W> {
     }
 
     /// Ends the view: a cancelled run's unfinished rows are skipped, every
-    /// line still in the band prints for good, then the totals line, each
-    /// side's time over the requests that passed their checks on both,
-    /// what became of `-o`'s file, the warnings, and the cursor comes back
-    /// (§11).
+    /// line still in the band prints for good, then the column header, the
+    /// totals line, each side's time over the requests that passed their
+    /// checks on both, what became of `-o`'s file, the warnings, and the
+    /// cursor comes back (§11).
     pub(in crate::cli) fn finish(&mut self, report: &CompareReport, file: FileNote) {
         let cancelled = report.cancelled();
         if cancelled {
@@ -128,8 +127,8 @@ impl<W: Write> CompareLive<W> {
     }
 
     /// Wipes the band, prints the lines that just became final, each with
-    /// what goes under it, then draws the band again, or `end` in its place
-    /// when the run is over.
+    /// what goes under it, then draws the band again, or the column header
+    /// and `end` in its place when the run is over.
     fn redraw(&mut self, end: Option<&[Vec<Seg>]>) {
         let mut buf = Vec::new();
         wipe(&mut buf, self.drawn);
@@ -149,6 +148,13 @@ impl<W: Write> CompareLive<W> {
         }
         self.drawn = match end {
             Some(end) => {
+                // The column header stays where the band had it, under the
+                // rows (#354), cut to the width as the band's is.
+                let cols = usize::from((self.size)().0);
+                for mut line in self.columns.clone() {
+                    fit(&mut line, cols);
+                    put(&mut buf, &paint(&line, self.color));
+                }
                 put(&mut buf, "");
                 for line in end {
                     put(&mut buf, &paint(line, self.color));
@@ -164,9 +170,9 @@ impl<W: Write> CompareLive<W> {
     /// and gives how many lines it took: never more than the terminal is
     /// high less one, or the next redraw couldn't reach its top. On a
     /// terminal too short for it all the column header at its head gives
-    /// way first, then the blank line, then `… N more`, then band lines
-    /// from the bottom; the bars stay, and one band line is always drawn
-    /// (§11).
+    /// way first, from its last line, then the blank line, then `… N
+    /// more`, then band lines from the bottom; the bars stay, and one band
+    /// line is always drawn (§11).
     fn band(&self, buf: &mut Vec<u8>, now: Instant) -> usize {
         let (cols, rows) = (self.size)();
         let (cols, rows) = (usize::from(cols), usize::from(rows));
@@ -175,13 +181,9 @@ impl<W: Write> CompareLive<W> {
             paint(&segs, self.color)
         };
         let room = rows.saturating_sub(1).max(1);
-        // The column header above the list stays on screen only while it,
-        // the list, the blank line, the bars and the cursor's line fit the
-        // terminal. Past that it heads the band too (#354), if that leaves
-        // room for a row, `… N more`, the blank line and the bars.
-        let head = self.columns.len();
-        let scrolls = head + self.board.lines().len() + 4 > rows;
-        let head = if scrolls && room >= head + 5 { head } else { 0 };
+        // The column header heads the band (#354), on the lines the
+        // terminal has past a row, `… N more`, the blank line and the bars.
+        let head = self.columns.len().min(room.saturating_sub(5));
         let under_head = room - head;
         let mut blank = true;
         // The band's budget: the room under its head, less the blank line
@@ -232,25 +234,17 @@ impl<W: Write> CompareLive<W> {
 }
 
 impl<W: Write> CompareWatch for CompareLive<W> {
-    /// The header, a blank line and the column header, and the cursor
-    /// hidden for the run.
+    /// The header and a blank line, and the cursor hidden for the run.
     fn begin(&mut self, plan: &ComparePlan) {
         self.board = CompareBoard::new(plan.lines.clone());
         self.lead = lead(&plan.lines);
+        self.columns = columns(plan, self.lead);
         self.labels = plan.labels.clone();
         self.total = plan.total;
         self.began = Instant::now();
         let mut buf = Vec::new();
         put(&mut buf, &paint(&header(plan), self.color));
         put(&mut buf, "");
-        // The column header prints once, each line cut to the terminal's
-        // width as it is now: wrapped, its values would stand over nothing.
-        self.columns = columns(plan, self.lead);
-        let cols = usize::from((self.size)().0);
-        for mut line in self.columns.clone() {
-            fit(&mut line, cols);
-            put(&mut buf, &paint(&line, self.color));
-        }
         let _ = queue!(buf, Hide);
         self.hidden = true;
         self.write(&buf);
@@ -294,7 +288,7 @@ impl<W: Write> Drop for CompareLive<W> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Shown, SideOf, totals_of};
+    use super::super::{Shown, ShownDifference, SideOf, totals_of};
     use super::*;
     use postui_core::compare::Strictness;
     use postui_core::model::Method;
@@ -458,17 +452,15 @@ mod tests {
         drop(live);
         assert_eq!(finals, ["main".to_string(), matched_row(0), matched_row(1), matched_row(2)]);
         let text = String::from_utf8(out).unwrap();
-        // The header line, a blank line, then the column header over the
-        // rows' cells (#354).
+        // The header line and a blank line. The column header is the
+        // band's (#354): nothing of it is printed here.
         assert!(
             text.starts_with(
-                "postui suite  space all  compare exact · 3 requests · 3 at a time each side\r\n\
-                 \r\n\
-                 \x20             env  v1             │ v2\r\n"
+                "postui suite  env v1 ↔ v2  space all  compare exact · 3 requests · 3 at a time \
+                 each side\r\n\r\n\x1b[?25l"
             ),
             "{text:?}"
         );
-        assert_eq!(divider("              env  v1             │ v2"), divider(&matched_row(0)));
         // Hidden once, shown once: dropping after the finish adds nothing.
         assert_eq!(text.matches("\x1b[?25l").count(), 1);
         assert_eq!(text.matches("\x1b[?25h").count(), 1);
@@ -492,73 +484,156 @@ mod tests {
         lines[lines.len() - live.drawn..].iter().map(|line| line.to_string()).collect()
     }
 
-    /// #354: the column header above a list too tall for the screen scrolls
-    /// away, so it also heads the band, redrawn with it and over its rows'
-    /// cells, the band still no taller than the screen. It is printed for
-    /// good once only.
-    #[test]
-    fn a_tall_list_keeps_the_column_header_at_the_head_of_the_band() {
-        let mut out = Vec::new();
-        let mut live = live(&mut out, false, 80, 10);
-        live.begin(&plan(40, 3));
-        let results = drive(&mut live, 40, 6, &mut |live| {
-            assert!(live.drawn <= 9, "drew {}", live.drawn);
-            let band = band_lines(live);
-            assert_eq!(band[0], HEADER, "{band:#?}");
-            assert_eq!(band.iter().filter(|line| *line == HEADER).count(), 1, "{band:#?}");
-            for row in band[1..].iter().filter(|line| line.contains('│')) {
-                assert_eq!(divider(row), divider(HEADER), "{row:?}");
-            }
-            // Both bars still end it.
-            let bars = &band[band.len() - 2..];
-            assert!(bars[0].starts_with(" v1  ") && bars[1].starts_with(" v2  "), "{band:#?}");
-        });
-        live.finish(&report(results, false, Vec::new()), FileNote::None);
-        each_line_once(&live.finals, 40);
-        // The finish draws no band: what ends the output is the last rows
-        // and the totals.
-        let end = last_band(live.out);
-        assert!(end.contains(" 40 requests · ") && !end.contains(HEADER), "{end:?}");
+    /// What every band of [`plan`]'s run on `rows` rows is: no taller than
+    /// the screen, the column header its first line and nowhere else in it,
+    /// over its rows' cells, and both bars its last.
+    fn headed(live: &CompareLive<&mut Vec<u8>>, rows: usize) {
+        assert!(live.drawn < rows, "drew {}", live.drawn);
+        let band = band_lines(live);
+        assert_eq!(band[0], HEADER, "{band:#?}");
+        assert_eq!(band.iter().filter(|line| *line == HEADER).count(), 1, "{band:#?}");
+        for row in band[1..].iter().filter(|line| line.contains('│')) {
+            assert_eq!(divider(row), divider(HEADER), "{row:?}");
+        }
+        let bars = &band[band.len() - 2..];
+        assert!(bars[0].starts_with(" v1  ") && bars[1].starts_with(" v2  "), "{band:#?}");
     }
 
-    /// #354: the band has the column header only when the one above the
-    /// list can't stay on screen: with the header's line, the list, the
-    /// blank line and the bars, one line over the terminal's rows.
+    /// #354: the column header heads the band in every run, a list that
+    /// fits the screen or one far taller, redrawn with it over the rows
+    /// still going. It is not printed before the list. The finish prints it
+    /// once, for good, where it was: under the last rows, over the totals.
     #[test]
-    fn a_list_that_fits_the_screen_has_one_column_header() {
-        // A space line and `n` requests, on 24 rows: 18 requests fit.
-        for (n, in_band) in [(3, false), (18, false), (19, true)] {
+    fn the_column_header_heads_every_band() {
+        for (n, rows) in [(3, 24), (18, 24), (19, 24), (40, 24), (40, 10)] {
             let mut out = Vec::new();
-            let mut live = live(&mut out, false, 80, 24);
+            let mut live = live(&mut out, false, 80, rows);
             live.begin(&plan(n, 3));
+            assert!(!String::from_utf8(live.out.clone()).unwrap().contains(HEADER), "{n}");
             let mut seen = 0;
-            drive(&mut live, n, 2, &mut |live| {
-                let band = band_lines(live);
-                assert_eq!(band.contains(&HEADER.to_string()), in_band, "{n}: {band:#?}");
+            let results = drive(&mut live, n, 2, &mut |live| {
+                headed(live, usize::from(rows));
                 seen += 1;
             });
             assert!(seen > 0);
-            drop(live);
-            let text = String::from_utf8(out).unwrap();
-            assert_eq!(text.split("\r\n").nth(2), Some(HEADER), "{n}: {text:?}");
+            live.finish(&report(results, false, Vec::new()), FileNote::None);
+            each_line_once(&live.finals, n);
+            // Every row was final before the finish: what follows its wipe
+            // is the column header, a blank line and the totals.
+            let end = last_band(live.out);
+            let totals = format!("{HEADER}\r\n\r\n  OK   {n} requests · ");
+            assert!(end.starts_with(&totals), "{n}: {end:?}");
+            assert_eq!(end.matches(HEADER).count(), 1, "{n}: {end:?}");
         }
     }
 
-    /// #354: on a terminal too short for the column header, a row, `… N
-    /// more`, the blank line and the bars, the header gives way first.
+    /// #354: the column header the finish prints is cut to the terminal's
+    /// width, as the band's is: it never wraps.
     #[test]
-    fn the_band_drops_the_column_header_on_a_short_terminal() {
-        for (rows, in_band) in [(6, false), (7, true)] {
+    fn the_finish_cuts_the_column_header_to_the_width() {
+        let mut out = Vec::new();
+        let mut live = live(&mut out, false, 16, 24);
+        live.begin(&plan(1, 1));
+        let results = drive(&mut live, 1, 0, &mut |_| {});
+        live.finish(&report(results, false, Vec::new()), FileNote::None);
+        let end = last_band(live.out);
+        assert!(end.starts_with("              en\r\n\r\n"), "{end:?}");
+    }
+
+    /// Request `index`, both sides `ok`, differing in three things: three
+    /// lines go under its row.
+    fn differing(index: usize) -> CompareResult {
+        let lines: Vec<String> =
+            ["status", "header x-a", "body"].map(|what| format!("{what} differs")).into();
+        let differences = lines
+            .iter()
+            .map(|line| ShownDifference {
+                kind: "body",
+                at: None,
+                a: None,
+                b: None,
+                line: line.clone(),
+            })
+            .collect();
+        CompareResult { comparison: Some(Shown { differences, more: 0, lines }), ..matched(index) }
+    }
+
+    /// #354, review round 3: sixteen requests on 24 rows, a list that fits,
+    /// the first six differing with three lines under each. What is printed
+    /// for good soon fills the screen, and the column header is over the
+    /// rows still going all the same: it is the band's, whatever was
+    /// printed above it.
+    #[test]
+    fn the_column_header_stays_when_rows_print_lines_under_them() {
+        let mut out = Vec::new();
+        let mut live = live(&mut out, false, 80, 24);
+        live.begin(&plan(16, 3));
+        for index in 0..16 {
+            for side in [Side::A, Side::B] {
+                live.started(side, index);
+                live.tick();
+                headed(&live, 24);
+                live.landed(side, index, &ok(index));
+            }
+            let done = if index < 6 { differing(index) } else { matched(index) };
+            live.finished(index, &done);
+            headed(&live, 24);
+        }
+        each_line_once(&live.finals, 16);
+        // The six rows' eighteen lines were printed: with the list, more
+        // than the screen's rows.
+        let text = String::from_utf8(live.out.clone()).unwrap();
+        assert_eq!(text.matches("      status differs\r\n").count(), 6, "{text:?}");
+        assert_eq!(text.matches("      body differs\r\n").count(), 6, "{text:?}");
+    }
+
+    /// A [`plan`] with two picks that differ: a column header of three
+    /// lines.
+    fn plan_with_picks(n: usize) -> ComparePlan {
+        let pick = |selector: &str| (selector.to_string(), Some("a".into()), Some("b".into()));
+        ComparePlan { differing: vec![pick("region"), pick("tier")], ..plan(n, 3) }
+    }
+
+    /// #354: a short terminal shows as much of the column header as it has
+    /// lines for past a row, `… N more`, the blank line and the bars, down
+    /// to none. Both bars and a row stay, and the band keeps to the screen.
+    #[test]
+    fn a_short_terminal_shows_the_column_header_it_has_lines_for() {
+        for (rows, head) in [(5, 0), (6, 0), (7, 1), (8, 2), (9, 3), (24, 3)] {
             let mut out = Vec::new();
             let mut live = live(&mut out, false, 80, rows);
-            live.begin(&plan(20, 3));
+            live.begin(&plan_with_picks(20));
             drive(&mut live, 20, 6, &mut |live| {
                 assert!(live.drawn < usize::from(rows), "drew {}", live.drawn);
                 let band = band_lines(live);
-                assert_eq!(band.contains(&HEADER.to_string()), in_band, "{rows}: {band:#?}");
+                let shown: Vec<&String> = band
+                    .iter()
+                    .filter(|line| ["env", "region", "tier"].iter().any(|name| line.contains(name)))
+                    .collect();
+                assert_eq!(shown.len(), head, "{rows}: {band:#?}");
+                // What shows is its first lines, the side labels first.
+                assert_eq!(shown.first().is_some_and(|line| *line == HEADER), head > 0);
+                assert!(band.iter().any(|line| line.starts_with(" v1  ")), "{band:#?}");
                 assert!(band.iter().any(|line| line.starts_with(" v2  ")), "{band:#?}");
             });
         }
+    }
+
+    /// #354: a run with no request draws the bars and no column header, and
+    /// its finish prints none.
+    #[test]
+    fn a_run_with_no_request_draws_no_column_header() {
+        let mut out = Vec::new();
+        let mut live = live(&mut out, false, 80, 24);
+        live.begin(&plan_with_picks(0));
+        live.tick();
+        let band = band_lines(&live);
+        assert_eq!(band.len(), 3, "{band:#?}");
+        assert_eq!(band[0], "");
+        assert!(band[1].starts_with(" v1  ") && band[2].starts_with(" v2  "), "{band:#?}");
+        live.finish(&report(Vec::new(), false, Vec::new()), FileNote::None);
+        let end = last_band(live.out);
+        assert!(end.starts_with("\r\n  OK   0 requests · "), "{end:?}");
     }
 
     /// #354: requests in folders at different depths have their cells in
@@ -585,10 +660,9 @@ mod tests {
         ];
         live.begin(&plan);
         let header = "                  env  v1             │ v2";
-        let text = String::from_utf8(live.out.clone()).unwrap();
-        assert_eq!(text.split("\r\n").nth(2), Some(header), "{text:?}");
         let mut band_rows = 0;
         let results = drive(&mut live, 3, 1, &mut |live| {
+            assert_eq!(band_lines(live)[0], header);
             for line in last_band(live.out).split("\r\n").filter(|line| line.contains('│')) {
                 assert_eq!(divider(line), divider(header), "{line:?}");
                 band_rows += 1;
@@ -614,19 +688,18 @@ mod tests {
         plan.labels = ["staging-eu-west-blue".into(), "staging-eu-west-green".into()];
         plan.differing = vec![("region".into(), Some("east".into()), Some("west".into()))];
         live.begin(&plan);
-        drop(live);
-        let text = String::from_utf8(out).unwrap();
-        let lines: Vec<&str> = text.split("\r\n").collect();
+        live.tick();
+        let band = band_lines(&live);
         assert_eq!(
-            lines[2..4],
+            band[..2],
             [
                 "              env  staging-eu-we… │ sta…",
-                "           region  east           │ west"
+                "           region  east           │ west",
             ],
-            "{text:?}"
+            "{band:#?}"
         );
-        // Then the list: nothing more of the column header follows.
-        assert!(lines[4].starts_with("\x1b[?25l"), "{text:?}");
+        // Then the rows: nothing more of the column header follows.
+        assert!(band[2].starts_with("  · GET "), "{band:#?}");
     }
 
     /// Review Focus 5: side A has landed all 40, side B none; the band is
@@ -646,9 +719,8 @@ mod tests {
         }
         assert_eq!(live.drawn, 9);
         let band = last_band(live.out);
-        // The space line is final; the column header (the list is too tall
-        // for the one above it to stay on screen), four rows, then the rest
-        // as one line.
+        // The space line is final; the column header, four rows, then the
+        // rest as one line.
         assert_eq!(band_lines(&live)[0], HEADER);
         assert!(band.contains("… 36 more"), "{band:?}");
         assert!(band.contains(" v1  ████████████████████  40 of 40 · "), "{band:?}");
@@ -744,7 +816,8 @@ mod tests {
         assert_eq!(finals[2], "  – GET    req-01  ✓ 200  120 ms  │ –               skipped");
         assert_eq!(finals[3], "  – GET    req-02  –              │ –               skipped");
         let text = String::from_utf8(out).unwrap();
-        assert!(text.contains(" CANCELLED "), "{text:?}");
+        // #354: the column header is under the skipped rows.
+        assert!(text.contains(&format!("skipped\r\n{HEADER}\r\n\r\n  CANCELLED ")), "{text:?}");
         assert!(text.contains("3 requests · 1 passed · 0 failed · 2 skipped"), "{text:?}");
         assert!(text.contains("not written to /tmp/r.txt: cancelled\n"), "{text:?}");
     }

@@ -249,11 +249,12 @@ side works down the list on its own, `--jobs N` at a time, and never waits
 for the other. At a terminal, each row shows both sides' mark, status and
 time, then `match` or `differs`, with what differs under it, and a bar for
 each side shows how far it has got; the screen stays with the slower side.
-A header over the two columns says which side is which: the two
+A header over the rows still to finish says which side is which: the two
 environments, or `A` and `B` when both sides use one, then each selector
 whose pick differs and each variable only one side was given (`set` under
-that side, never its value). It stays on screen when the list is taller
-than the terminal.
+that side, never its value). It has five lines at most and clips a long
+name with `…`; the first line of the run names each of them in full, side
+A left of each `↔`. When the run is over the header stays under the rows.
 The totals end with each side's time over the requests that passed their
 checks on both sides. Times are shown, never compared. In `-i`, the Compare
 row turns a compare run on, and Tab on a row with two values moves between
