@@ -349,7 +349,9 @@ on each side.
   -j, --jobs <n>            send up to <n> requests at once (default: 1);
                             requests that depend on each other may race
   -i, --interactive         pick the environment, space, selector options
-                            and jobs first (needs a terminal)
+                            and jobs first (needs a terminal); its Compare
+                            row makes it a compare run, with an environment
+                            and options for each side
   --plain                   plain text even at a terminal
   -o, --output <file>       also write the report to <file>: the plain text,
                             or the JSON with --json
