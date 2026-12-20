@@ -107,6 +107,15 @@ mod tests {
         assert_eq!(Project::read_suite_picks(dir.path()).unwrap(), Some(ordinary));
     }
 
+    /// The largest `jobs` the type holds is written and read back.
+    #[test]
+    fn the_largest_jobs_round_trips() {
+        let (dir, _p) = fixture();
+        let picks = SuitePicks { jobs: Some(usize::MAX), ..SuitePicks::default() };
+        Project::write_suite_picks(dir.path(), &picks).unwrap();
+        assert_eq!(Project::read_suite_picks(dir.path()).unwrap(), Some(picks));
+    }
+
     /// The write makes the local folder as any local write does, sealed
     /// from git, and touches no other file in it.
     #[test]

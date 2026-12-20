@@ -812,15 +812,16 @@ impl Drop for RawGuard {
 /// The form [`pick`] shows, started from the command line with the last
 /// `-i` run's settings under it ([`last::start`]; suite last settings spec
 /// 2026-12-20). What the command line typed is checked by the run's own
-/// code, so `-i` refuses what the run without it would, in its words (spec
-/// §7; suite compare spec §4): `--env` first, then each side's `--select`s
-/// in the environment that side starts in, which may be the last run's,
-/// and `--against` with side B's. Side B is checked only when the command
-/// line typed a compare run; on a side B that comes from the last run, a
-/// `--select` applies where it fits. A side with no `--select` typed (and,
-/// for side B, no `--against`) gets no such check, so an environment from
-/// the last run that doesn't load opens the form as any the form offers
-/// does ([`Catalog::of`]): running in it gets the run's error (L13).
+/// code, in its words (spec §7; suite compare spec §4): `--env` first, then
+/// each side's `--select`s in the environment that side starts in, and
+/// `--against` with side B's. Where that environment is the last run's and
+/// not the command line's, the error names it ([`in_last`]). Side B is
+/// checked only when the command line typed a compare run; on a side B
+/// that comes from the last run, a `--select` applies where it fits. A
+/// side with no `--select` typed (and, for side B, no `--against`) gets no
+/// such check, so an environment from the last run that doesn't load opens
+/// the form as any the form offers does ([`Catalog::of`]): running in it
+/// gets the run's error (L13).
 ///
 /// The catalog is read from the project as saved, so that one side's
 /// `--select`s are only that side's starting picks ([`Form::new`] applies
@@ -846,18 +847,34 @@ fn form_of(
     })?;
     let catalog = Catalog::of(&mut s.project);
     let start = last::start(last.as_ref(), typed, &catalog, space, opts, compare, jobs);
+    // The run's check of `side`, as typed, in `env`, the environment it
+    // starts in. The run's words call it "here", so one the command line
+    // didn't give is named first.
+    let check = |env: &Option<String>, side: &RunOpts| {
+        let run = RunOpts { env: env.clone(), ..side.clone() };
+        session(g, &run).map(|_| ()).map_err(|e| match env {
+            Some(slug) if *env != side.env => in_last(slug, e),
+            _ => e,
+        })
+    };
     if !opts.selects.is_empty() {
-        session(g, &RunOpts { env: start.opts.env.clone(), ..opts.clone() }).map_err(side_a)?;
+        check(&start.opts.env, opts).map_err(side_a)?;
     }
     if let (Some(given), Some(starts)) = (compare, &start.compare)
         && (given.against.is_some() || !given.b.selects.is_empty())
     {
-        let b = RunOpts { env: starts.b.env.clone(), ..given.b.clone() };
-        session(g, &b).map_err(|e| on_side("B", e))?;
+        check(&starts.b.env, &given.b).map_err(|e| on_side("B", e))?;
     }
     let (space, compare) = (start.space.as_deref(), start.compare.as_ref());
     let form = Form::new(catalog, space, &start.opts, compare, start.jobs)?;
     Ok(Opened { form, start, root })
+}
+
+/// `e`, from checking a typed `--select` in environment `slug`, which the
+/// last `-i` run chose and the command line did not, saying so (L13).
+fn in_last(slug: &str, e: CliError) -> CliError {
+    let message = format!("in \"{slug}\", the last -i run's environment: {}", e.message);
+    CliError { message, ..e }
 }
 
 /// What [`form_of`] opens: the form, the command line it starts from, and
@@ -2096,10 +2113,11 @@ mod tests {
 
     /// L13: a typed `--select` is checked where its side starts, which is
     /// the last run's environment: dev has `customer`, the open prod does
-    /// not. One the run would refuse is still refused in the run's words,
-    /// which name no side: the command line typed no compare run. With
-    /// none typed it is checked on side A only: `customer` is not side
-    /// B's, and the form opens.
+    /// not. One the run would refuse there is refused in the run's words,
+    /// after which environment that was: the command line named none. No
+    /// side is named: the command line typed no compare run. With none
+    /// typed it is checked on side A only: `customer` is not side B's,
+    /// and the form opens.
     #[test]
     fn a_typed_select_is_checked_in_the_environment_its_side_starts_in() {
         let dir = tempfile::tempdir().unwrap();
@@ -2107,18 +2125,52 @@ mod tests {
         let typed = opts(None, &[("customer", "globex")]);
         let form = form_of(&g, None, &typed, None, 1, Typed::default()).unwrap().form;
         assert_eq!(values(&form, "customer"), pair_of("globex", "–"));
-        let refused = |selects: &[(&str, &str)]| {
-            let a = opts(None, selects);
+        let refused = |env: Option<&str>, selects: &[(&str, &str)]| {
+            let a = opts(env, selects);
             form_of(&g, None, &a, None, 1, Typed::default()).err().unwrap().message
         };
         assert_eq!(
-            refused(&[("customer", "nosuch")]),
-            "no such option \"nosuch\" for selector \"customer\"; the options are acme, globex"
+            refused(None, &[("customer", "nosuch")]),
+            "in \"dev\", the last -i run's environment: no such option \"nosuch\" for selector \
+             \"customer\"; the options are acme, globex"
         );
+        // prod, which the app has open, has this one; the form starts in
+        // dev.
         assert_eq!(
-            refused(&[("region", "eu")]),
+            refused(None, &[("region", "eu")]),
+            "in \"dev\", the last -i run's environment: no such option \"eu\"; selector \
+             \"region\" has no options here"
+        );
+        // `--env` typed: the run's words alone, and the form opens where
+        // the option is.
+        assert_eq!(
+            refused(Some("dev"), &[("region", "eu")]),
             "no such option \"eu\"; selector \"region\" has no options here"
         );
+        let typed = opts(Some("prod"), &[("region", "eu")]);
+        let form = form_of(&g, None, &typed, None, 1, Typed::default()).unwrap().form;
+        assert_eq!(values(&form, "region"), pair_of("eu", "eu"));
+    }
+
+    /// L13, side B: `--compare shape --select-b customer=acme` is checked
+    /// in prod, the last run's side B, and the error says so after the
+    /// side. With `--against dev` the environment is typed.
+    #[test]
+    fn a_typed_select_b_is_checked_in_the_last_runs_side_b() {
+        let dir = tempfile::tempdir().unwrap();
+        let g = shop_after_a_compare_run(dir.path());
+        let none = opts(None, &[]);
+        let typed = Typed { jobs: false, compare: true };
+        let select_b = compare_of(&none, None, &[("customer", "acme")]);
+        let err = form_of(&g, None, &none, Some(&select_b), 1, typed).err().unwrap();
+        assert_eq!(
+            err.message,
+            "side B: in \"prod\", the last -i run's environment: no such option \"acme\"; \
+             selector \"customer\" has no options here"
+        );
+        let against = compare_of(&none, Some("dev"), &[("customer", "acme")]);
+        let form = form_of(&g, None, &none, Some(&against), 1, typed).unwrap().form;
+        assert_eq!(values(&form, "customer"), pair_of("acme", "acme"));
     }
 
     /// L13: a remembered environment whose file no longer loads does not
@@ -2149,7 +2201,8 @@ mod tests {
         let select_b = compare_of(&none, None, &[("locale", "en")]);
         let err = form_of(&g, None, &none, Some(&select_b), 1, typed).err().unwrap();
         assert_eq!(err.file, Some(file.canonicalize().unwrap()));
-        assert!(err.message.starts_with("side B: environment \"dev\": "), "{}", err.message);
+        let said = "side B: in \"dev\", the last -i run's environment: environment \"dev\": ";
+        assert!(err.message.starts_with(said), "{}", err.message);
         // `--against dev` types side B's environment, so it is checked too.
         let against = compare_of(&none, Some("dev"), &[]);
         let err = form_of(&g, None, &none, Some(&against), 1, Typed::default()).err().unwrap();
