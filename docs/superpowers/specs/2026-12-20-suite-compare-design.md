@@ -578,9 +578,9 @@ the live view; the picker; the docs.
   table, and two warnings: every request is sent twice, creating and
   deleting requests included; and two sides that hit the same server
   share its load, so each is timed while it serves the other.
-- The skill (`skills/postui/SKILL.md` and the `.claude/skills/postui`
-  copy): the flags, the JSON's shape, and that a compare run doubles
-  every request's side effects.
+- The skill (`skills/postui/SKILL.md` and `reference.md`, the one
+  source `postui skill install` copies): the flags, the JSON's shape,
+  and that a compare run doubles every request's side effects.
 - `CHANGELOG.md`: an Added entry, naming the file-format cost (§9).
 - `SUITE_USAGE` in `cli/mod.rs`.
 
