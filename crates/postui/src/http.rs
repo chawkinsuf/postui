@@ -199,7 +199,8 @@ pub struct RawResponse {
     pub status: u16,
     /// As [`ResponseData::url`]: masked.
     pub url: String,
-    pub headers: Vec<(String, String)>,
+    /// Each value as the bytes that arrived; [`header_text`] shows one.
+    pub headers: Vec<(String, Vec<u8>)>,
     pub sent_headers: Vec<SentHeader>,
     pub bytes: Vec<u8>,
     pub ttfb: Duration,
@@ -219,7 +220,7 @@ pub async fn send(client: &reqwest::Client, req: &PreparedRequest) -> Result<Res
     Ok(ResponseData {
         status: raw.status,
         url: raw.url,
-        headers: raw.headers,
+        headers: raw.headers.into_iter().map(|(n, v)| (n, header_text(&v))).collect(),
         sent_headers: raw.sent_headers,
         body: Arc::new(body),
         ttfb: raw.ttfb,
@@ -251,13 +252,10 @@ pub async fn send_raw(
     let response = result.map_err(|e| error_chain(&e, req))?;
 
     let status = response.status().as_u16();
-    // Lossy UTF-8, like the body: `to_str` refuses any byte past ASCII, and
-    // a value shown with a U+FFFD beats one silently shown as empty.
-    let text =
-        |v: &reqwest::header::HeaderValue| String::from_utf8_lossy(v.as_bytes()).into_owned();
-    let headers: Vec<(String, String)> =
-        response.headers().iter().map(|(k, v)| (k.to_string(), text(v))).collect();
-    let content_type = response.headers().get(reqwest::header::CONTENT_TYPE).map(text);
+    let headers: Vec<(String, Vec<u8>)> =
+        response.headers().iter().map(|(k, v)| (k.to_string(), v.as_bytes().to_vec())).collect();
+    let content_type =
+        response.headers().get(reqwest::header::CONTENT_TYPE).map(|v| header_text(v.as_bytes()));
     let bytes = response.bytes().await.map_err(|e| error_chain(&e, req))?;
     let elapsed = started.elapsed();
 
@@ -271,6 +269,13 @@ pub async fn send_raw(
         elapsed,
         content_type,
     })
+}
+
+/// A response header's value as shown: lossy UTF-8, like the body.
+/// `to_str` refuses any byte past ASCII, and a value shown with a U+FFFD
+/// beats one silently shown as empty.
+pub fn header_text(value: &[u8]) -> String {
+    String::from_utf8_lossy(value).into_owned()
 }
 
 /// Every prepared header, in order. `append`, not `insert`: two headers
@@ -436,15 +441,19 @@ mod tests {
                 let (mut sock, _) = listener.accept().await.unwrap();
                 let mut buf = vec![0u8; 4096];
                 let _ = sock.read(&mut buf).await.unwrap();
-                sock.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 4\r\n\r\nok\xff\xfe")
-                    .await
-                    .unwrap();
+                sock.write_all(
+                    b"HTTP/1.1 200 OK\r\nx-name: Jos\xe9\r\ncontent-length: 4\r\n\r\nok\xff\xfe",
+                )
+                .await
+                .unwrap();
             }
         });
         let req = get(&format!("http://127.0.0.1:{port}/"));
         let raw = send_raw(&client(), &req).await.unwrap();
         assert_eq!(raw.bytes, b"ok\xff\xfe");
         assert_eq!(raw.status, 200);
+        // Header values too: the bytes that arrived.
+        assert!(raw.headers.iter().any(|(n, v)| n == "x-name" && v == b"Jos\xe9"));
         let data = send(&client(), &req).await.unwrap();
         server.await.unwrap();
         assert_eq!(*data.body, "ok\u{fffd}\u{fffd}");

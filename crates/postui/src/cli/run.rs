@@ -11,7 +11,7 @@ use super::out::{count, fields, rel, table};
 use super::read::{open, pick_env, warnings_text};
 use super::{CliError, Global, target};
 use crate::hostfs;
-use crate::http::{Clients, RawResponse, send_raw};
+use crate::http::{Clients, RawResponse, header_text, send_raw};
 use postui_core::checks::Timing;
 use postui_core::model::{Checks, Entry, HttpRequest, JqView, Method, applied_jq_filter};
 use postui_core::prepare::{self, PrepareContext, PrepareWarning, PreparedRequest};
@@ -472,7 +472,7 @@ fn record(
         headers: raw
             .headers
             .iter()
-            .map(|(n, v)| ShownHeader { name: mask.apply(n), value: mask.apply(v) })
+            .map(|(n, v)| ShownHeader { name: mask.apply(n), value: mask.apply(&header_text(v)) })
             .collect(),
         body: None,
         body_json: None,

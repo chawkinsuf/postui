@@ -265,6 +265,11 @@ Times are never compared.
   `project.toml` and from the request file. (`content-length`: mine. The
   body comparison covers it, and a skipped body path would otherwise
   make it differ.)
+  *2026-12-20, post-merge review round 1 (mine):* values compare as the
+  bytes that arrived, as a body that isn't UTF-8 does (R14); the strings
+  shown are lossy, so two different non-UTF-8 values would both show
+  U+FFFD and match. `shape`'s media type is compared the same way. A
+  difference line still shows the lossy text.
 - **Body:**
   - Both bodies read as JSON (`JqDocument::parse`, so NDJSON and SSE
     streams count, as a sequence of values): the skip paths are removed
@@ -550,6 +555,11 @@ postui suite  my-api
 - The run that follows is exactly the one the matching flags would give.
   `--var`, `--var-a` and `--var-b` pass through as given. Nothing is
   saved.
+- *2026-12-20, post-merge review round 1 (mine):* with Compare turned
+  `off`, the run gets the `--var`s only. `--var-a` and `--var-b` need a
+  compare run, and the form doesn't show them, so neither reaches an
+  ordinary run, as `--against` and `--select-b` don't. A `--select-a`
+  pick does: it is side A's value on its row, which the form shows.
 
 ## 14. Layers that change
 
