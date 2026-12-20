@@ -569,6 +569,17 @@ postui suite  my-api
   them so. Two calls with it (mine): the order is the same with Compare
   `off`, so no row moves when Compare is switched; and the cursor still
   starts on the row below Compare, which is now Space.
+- *2026-12-20, task #350:* "Nothing is saved" no longer holds. On Enter
+  the form's settings, Compare and each side's among them, are kept in
+  `.postui/suite.toml` and start the next `-i`, under whatever the
+  command line gives: "it should prefill the last settings that were
+  used. If settings are passed in the cli explicitly, those should
+  override the saved value from the last run." (you). So a Compare row
+  that starts on a remembered compare run is no longer `off` without
+  `--against` or `--compare`. The file and the save on Enter are mine
+  (approved), 2026-12-20: the user answered a bare `A` to each question.
+  `--var`, `--var-a` and `--var-b` are not kept (mine). The rules are in
+  `2026-12-20-suite-last-settings-design.md`.
 
 ## 14. Layers that change
 
