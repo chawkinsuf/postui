@@ -676,11 +676,16 @@ postui suite  my-api
   they are the same or to test them individually if needed", you). The
   selector rows are those of either side's environment; a selector one
   side doesn't have shows `–` on that side.
-- **Both at once or one side** (mine): Tab on a two-value row moves
-  between *both*, *A* and *B*. On *both*, ←/→ steps the two values
-  together through the options both sides have. On *A* or *B* it steps
-  that side alone. A row starts on *both* when its two values are the
-  same, else on *A*. A row with no option in common has no *both*.
+- **Both at once or one side:** the form has one selected side: *both*,
+  *B* (the right column) or *A* (the left). Every two-value row follows
+  it as the cursor moves, and it stays until Tab is pressed again (you,
+  task #351, below). Tab on a two-value row moves it on: *both* → *B* →
+  *A* → *both* (the order: you, task #351). On *A* or *B*, ←/→ steps
+  that side's value on the cursor's row. On *both* it steps the two
+  values together through the options both sides have. The rest is mine
+  (listed in the task #351 paragraph below): where the side starts, what
+  *both* does on a row whose two values differ, a row one side lacks,
+  and how the side shows.
 - Changing a side's environment rebuilds that side's selector values, as
   changing the environment does today.
 - The run that follows is exactly the one the matching flags would give.
@@ -711,6 +716,63 @@ postui suite  my-api
   (approved), 2026-12-20: the user answered a bare `A` to each question.
   `--var`, `--var-a` and `--var-b` are not kept (mine). The rules are in
   `2026-12-20-suite-last-settings-design.md`.
+- *2026-12-20, task #351:* from *both*, Tab now goes to *B*, the right
+  column, where it went to *A*: "It defaults to editing both sides at
+  the same time and now the first tab takes you to the left column.
+  However, the first tab should take you to the right column as I am
+  basically setting the left side when I am setting both if I plan to
+  change one side." (you). So Tab goes *both* → *B* → *A* → *both*,
+  where it went *both* → *A* → *B*.
+
+  The same task replaced how the side is held. Until it, each two-value
+  row had a side of its own (mine), and a row started on *both* when its
+  two values were the same, else on a side. Three review rounds each
+  found another case of which side such a row should start on: after
+  the new Tab order, after one side's environment was changed alone, and
+  after an Environment step on *both* that moved one value. Each fix had
+  the form guess, from what was changed last, which side was being
+  worked on, so the per-row side and its start rules were taken out. The
+  rule now: "If I have the right side selected on one row and I move to
+  the next row, I expect the right side to still be selected. The same
+  goes for the left side and both sides." (you). The form holds one
+  side, Tab changes it, and no row has one of its own, so nothing starts
+  over when an environment changes.
+
+  Three costs of the one side were put to the user before the ruling
+  and stay: after one Tab to *B*, a row whose two values are the same
+  changes on side B only, and setting both needs Tab, Tab; on *both*,
+  ←/→ on a row whose two values differ sets both sides to one value,
+  writing over side B's, also on a form opened with `--against`; and a
+  row whose two sides have no option in common does not move on *both*.
+
+  The calls the ruling leaves open (mine):
+  1. The side is *both* when the form opens, also when the flags or the
+     last run's settings (task #350) give the two sides different
+     values (`--against`, `--select-b`), and
+     each time Compare is turned on from `off`. The ticket: "It defaults
+     to editing both sides at the same time". Stepping Compare between
+     `exact` and `shape` keeps the side.
+  2. On *both*, the two values step from side A's: side A goes to its
+     next option that side B has too, and side B to that option. So a
+     row whose two values differ takes side A's lead, as the ticket has
+     it ("I am basically setting the left side when I am setting both").
+  3. A selector one side lacks (`–`) has one value. It steps on *both*
+     and on its own side; on the other side ←/→ does nothing there.
+  4. The side shows on the cursor's row, before any key is pressed: the
+     selected side's values, or both on *both*, are toned, and only they
+     keep their `‹ ›`; the other side's have blanks in their place, so
+     nothing moves. A `–` on the selected side is toned and keeps its
+     `‹ ›` too, so the row shows where the side is even where ←/→ has
+     nothing to step. The arrows were added in review round 1 of the
+     rework, so the side shows under `NO_COLOR` too, where tones are
+     dropped.
+  5. Tab changes the side only on a two-value row, where it shows, and
+     always goes through all three, whatever the row holds. Compare,
+     Space and At once ignore the side, and moving through them keeps
+     it.
+  6. No Shift+Tab is added to step back, and the side is not kept from
+     one run to the next: `.postui/suite.toml` (task #350) holds the
+     values, not the side.
 
 ## 14. Layers that change
 
@@ -783,9 +845,10 @@ the live view; the picker; the docs.
   at a few widths; **what is final** as results land out of order on
   each side; a band taller than the screen with one side far ahead;
   the bars; the finish.
-- **Picker model:** the Compare row, two-value rows, Tab between both,
-  A and B, stepping both through common options, an environment change
-  on one side.
+- **Picker model:** the Compare row, two-value rows, Tab from both to
+  B to A, the selected side kept from row to row and through an
+  environment change, stepping both through common options, an
+  environment change on one side.
 - A tmux check of the real live view and picker before merge.
 
 ## 17. Rules table
@@ -815,7 +878,7 @@ the live view; the picker; the docs.
 | C20 | `--select`/`--var` set both sides; `--select-a/-b`, `--var-a/-b` set one; no requirement that picks be the same | mine |
 | C21 | A compare run is one given `--against` or `--compare`; side B defaults to side A's environment | mine |
 | C22 | Side labels are the environments' names when they differ, else `A` and `B` | mine |
-| C23 | The picker gets a Compare row and two-value rows stepped together or one side at a time | you: "set them for both at once if they are the same or to test them individually if needed"; the form: mine |
+| C23 | The picker gets a Compare row and two-value rows stepped together or one side at a time; one selected side for the whole form, moved by Tab: both, B, A | you: "set them for both at once if they are the same or to test them individually if needed"; the one side and Tab's order: you (task #351, §13); the rest of the form: mine |
 | C24 | An ordinary run is unchanged | mine |
 | C25 | A column header over the two sides' cells says which side has which settings (#354) | you: "add a header to the columns when the suite compare is running so it's more clear which side is which settings"; at most a few lines ("set a limit for how many rows we show as a table header. Maybe 3 or 5?"), long names clipped ("just use an ellipsis if it's too long"), the header line unchanged ("leave the full header at the top even if it might repeat something in the table headers"): you; its lines, five as the limit, its place at the head of the band and the plain text's label line: mine |
 
@@ -842,7 +905,9 @@ Calls made while writing this that the user has not seen:
 8. No URL in a compare row or in the plain text; the JSON has both
    (§11, §12).
 9. The picker's Compare row, so `suite -i` can turn a compare on, and
-   Tab to move between both, A and B (C23).
+   Tab to move between both, B and A (C23). Task #351 made the order
+   and the one side for the whole form the user's; the calls left to me
+   there are the six listed in §13.
 10. Side labels fall back to `A` and `B` when both sides use one
     environment (C22).
 11. An `exact` run compares an SSE body by its events' JSON data only;
