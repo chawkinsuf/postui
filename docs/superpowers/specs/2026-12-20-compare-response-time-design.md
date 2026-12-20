@@ -144,7 +144,7 @@ The JSON, whatever the option: each result gains `"faster": "a" | "b" |
 | R5 | The option is `--speed factor\|diff\|both\|none`, for compare runs only; on an ordinary run it is a usage error naming `--against` and `--compare`, as `--select-a` and `--brief` are | mine |
 | R6 | The default when `--speed` is not given is `factor` | mine (approved), 2026-12-20, comment 1578, question 1: A. Not picked: `both` (rows 23 columns wider), `diff` (no sense of proportion), `none` (asked for every time) |
 | R7 | Display only: the times take no part in `match` / `differs`, in whether a request passes, or in the exit status | mine (research call 1, unopposed) |
-| R8 | A row is compared only when both sides passed their checks, the requests the per-side totals already count (C9); every other row's column is blank, its width kept | mine (research call 2, unopposed) |
+| R8 | A row is compared only when both sides passed their checks, the requests the per-side totals already count (C9); every other row's column is blank, its width kept, before `match`, `differs` or `skipped`. A live row with nothing after its cells (still going, a side not sent) gets no column, so no blanks trail it | mine (research call 2, unopposed); the last sentence: mine, at build |
 | R9 | Side B is the side described, side A the one compared against: `slower` means side B took longer; the difference is B's time less A's | mine |
 | R10 | The factor is the slower time over the faster, from the measured milliseconds, each taken as at least 1 ms; two decimals under 10×, one under 100×, whole from there | mine |
 | R11 | The difference is signed, `+` when side B is slower, in the row's time form (`+231 ms`, `+1.2 s`); `0 ms` when equal | mine |
@@ -153,7 +153,8 @@ The JSON, whatever the option: each result gains `"faster": "a" | "b" |
 | R14 | The plain text carries the same columns, ASCII (`2.89x slower`), `-` where not compared, and the same totals line; `-o`'s file is the plain text and follows the option | mine (research call 5, unopposed) |
 | R15 | The JSON ignores the option: each result's `faster` (`a`, `b`, `same`, or `null`) and the totals' `faster` counts are always there | mine (research call 5, unopposed; the counts' spelling: mine) |
 | R16 | The last-byte time only (`elapsed_ms`); the first-byte time is not compared | mine (research call 6, unopposed) |
-| R17 | `suite -i` gets a `Speed` row while Compare is on, one value, stepping `factor`, `diff`, `both`, `none`; it starts at what the command line gave, else the default | mine, following #353's `Details` row (mine (approved) there) |
+| R17 | `suite -i` gets a `Speed` row while Compare is on, one value, stepping `factor`, `diff`, `both`, `none`; it starts at what the command line gave, else the last `-i` run's (`.postui/suite.toml`), else the default | mine, following #353's `Details` row (mine (approved) there); remembered: mine, applying #350's L1 ("it should prefill the last settings that were used", you) and L4, as #353 does for `Details` (amended 2026-12-20, at build) |
+| R19 | `.postui/suite.toml` keeps the Speed row as `speed = "diff"` (the flag's word), written only when it is not `factor`, so a run that left it writes the file as before; a word that is none of `--speed`'s is passed over (L9) | mine, following #353's `brief` |
 | R18 | The header line does not name the option | mine |
 
 C6 in the compare spec, "Times are shown, never compared", becomes:
@@ -213,10 +214,14 @@ each without changing it.
   lines up at every depth too. #354's plain text gets a line of side
   labels over each side's status and time; the time columns get no label.
 - **#350** (`suite -i` remembers its last settings in
-  `.postui/suite.toml`). The `Speed` row is not remembered, as #353's
-  `Details` row is not (#353's mine §8.13), and #350's L4 lists what is
-  remembered row by row rather than saying every row is. If the user wants how a run
-  prints remembered, both rows go together, as a task of its own.
+  `.postui/suite.toml`). The `Speed` row is remembered (R17, R19).
+  *Amended 2026-12-20, at build:* this read that it was not, as #353's
+  `Details` row was not and #350's L4 lists what is remembered row by
+  row. #353 then decided its `Details` row is remembered: #350's L1 is
+  the user's own "it should prefill the last settings that were used",
+  and L4 leaves out only flags that are not rows of the form, so every
+  row of the form is remembered. The `Speed` row follows the same rule.
+  The last-settings spec's L4 gains the row.
 - **#351** (one selected side for the whole `-i` form, moved by Tab).
   `Speed` is a one-value row like At once; Tab has nothing to move there.
 - **#356** (rows still going lose their columns on a narrow terminal).
@@ -234,10 +239,13 @@ the two merges second renumbers).
 
 - **`postui-core`:** nothing. The comparison of times is display
   arithmetic on two `u64`s and lives with the report.
-- **`cli/suite/compare/mod.rs`:** a `Speed` enum (`Factor`, `Diff`,
-  `Both`, `None`) on `CompareOpts`, the `ComparePlan` and the report. A
-  small pure piece gives a pair of times its verdict (`a`, `b`, `same`),
-  the factor and the difference, and their text in both forms;
+- **`cli/suite/compare/speed.rs`** (new; at build it took a file of its
+  own rather than a part of `mod.rs`): the `Speed` enum (`Factor`,
+  `Diff`, `Both`, `Off`, the last spelled `none`), and the pure piece
+  that gives a pair of times its verdict (`a`, `b`, `same`), the factor
+  and the difference, their text in both forms, and the totals line.
+- **`cli/suite/compare/mod.rs`:** `Speed` on `CompareOpts`, the
+  `ComparePlan` and the report;
   `CompareResult` gives a row's pair when both sides passed their checks.
   `totals_of` counts the verdicts. `CompareReport::text` adds the columns
   and the totals line; the JSON serializer adds `faster` to each result
@@ -308,8 +316,9 @@ the two merges second renumbers).
 9. The column goes before `match` / `differs` in the plain text too, not
    after the slug as #353's description does. The compare run is not
    released, so no script reads these columns yet.
-10. The `-i` row, its place above `Details`, and that #350 does not
-    remember it (R17, §5).
+10. The `-i` row and its place, and that `.postui/suite.toml` remembers
+    it, written only off the default (R17, R19, §5; changed at build from
+    "not remembered", applying #350's L1 and L4 as #353 does).
 11. The header line does not name the option (R18).
 12. `--speed` is accepted with `--json` and ignored, as `--brief` is.
 
@@ -318,12 +327,12 @@ the two merges second renumbers).
 One sequence, tests first at each step:
 
 - [x] Record the answer to question 1 in R6.
-- [ ] Amend the compare spec (C6, C26,
+- [x] Amend the compare spec (C6, C26,
       §1's non-goal, §8's opening line, §11, §12, §13) with a dated note.
-- [ ] The verdict and its text forms, pure, with their tests.
-- [ ] The flag: parse, the usage error, `CompareOpts`, `SUITE_USAGE`.
-- [ ] Plain text and JSON: the columns, the totals line, `faster`.
-- [ ] Live view: the row's column and the finish's line.
-- [ ] Picker: the `Speed` row.
-- [ ] Docs: `docs/guide.md`, `skills/postui/reference.md`, `CHANGELOG.md`.
-- [ ] Suite, clippy, fmt; the tmux check.
+- [x] The verdict and its text forms, pure, with their tests.
+- [x] The flag: parse, the usage error, `CompareOpts`, `SUITE_USAGE`.
+- [x] Plain text and JSON: the columns, the totals line, `faster`.
+- [x] Live view: the row's column and the finish's line.
+- [x] Picker: the `Speed` row.
+- [x] Docs: `docs/guide.md`, `skills/postui/reference.md`, `CHANGELOG.md`.
+- [x] Suite, clippy, fmt; the tmux check.

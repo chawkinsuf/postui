@@ -8,8 +8,11 @@
 mod board;
 mod live;
 mod paint;
+mod speed;
 
 pub(in crate::cli) use live::CompareLive;
+pub use speed::Speed;
+use speed::{Faster, FasterCounts, Times};
 
 use super::outline::Line;
 use super::paint::pad_right;
@@ -51,6 +54,9 @@ pub struct CompareOpts {
     /// The `--select-b`s as given; `b.selects` holds them after the
     /// `--select`s. The `-i` picker applies them when Compare is turned on.
     pub selects_b: Vec<(String, String)>,
+    /// `--speed`: what the rows and the finish show of the two times
+    /// (#355). The JSON has its own and ignores it.
+    pub speed: Speed,
 }
 
 /// What a compare run is about to do, for a [`CompareWatch`]. Every string
@@ -65,6 +71,8 @@ pub(in crate::cli) struct ComparePlan {
     pub one_env: bool,
     pub space: Option<String>,
     pub strictness: Strictness,
+    /// What the rows and the finish show of the two times (#355).
+    pub speed: Speed,
     pub jobs: usize,
     /// Selectors whose pick differs between the sides: (selector, A's
     /// option, B's option).
@@ -130,6 +138,17 @@ impl CompareResult {
     /// the per-side totals count (§7).
     fn checks_passed(&self) -> bool {
         self.sides.iter().all(SuiteResult::passed)
+    }
+
+    /// The two sides' times, when the request is compared on them: both
+    /// sides passed their checks, the requests the per-side totals count
+    /// (#355, R8).
+    pub fn times(&self) -> Option<Times> {
+        let [a, b] = &self.sides;
+        match (a.elapsed_ms, b.elapsed_ms) {
+            (Some(a), Some(b)) if self.checks_passed() => Some(Times { a, b }),
+            _ => None,
+        }
     }
 
     /// The file couldn't be read: one result for both sides (§6). Only such
@@ -434,6 +453,7 @@ pub async fn compare_suite(
         one_env,
         space: space.map(|space| mask.apply(&sa.project.space_name(space))),
         strictness: compare.strictness,
+        speed: compare.speed,
         jobs,
         differing,
         one_side_vars,
@@ -550,6 +570,7 @@ pub async fn compare_suite(
     };
     let report = CompareReport {
         compare: compare.strictness,
+        speed: compare.speed,
         sides: [side(&ra, &labels[0]), side(&rb, &labels[1])],
         space: space.map(|space| mask.apply(space)),
         jobs,
@@ -582,6 +603,9 @@ struct CompareTotals {
     compared_requests: usize,
     /// Each side's `elapsed_ms` summed over those, side A first.
     compared_ms: [u64; 2],
+    /// Over those, how many each side was faster on, and on how many the
+    /// two were equal (#355).
+    faster: FasterCounts,
 }
 
 /// The totals of `results`, from a run that took `elapsed_ms`.
@@ -589,6 +613,10 @@ fn totals_of(results: &[CompareResult], elapsed_ms: u64) -> CompareTotals {
     let passed = results.iter().filter(|r| r.passed()).count();
     let compared: Vec<&CompareResult> = results.iter().filter(|r| r.checks_passed()).collect();
     let ms = |side: usize| compared.iter().map(|r| r.sides[side].elapsed_ms.unwrap_or(0)).sum();
+    let mut faster = FasterCounts::default();
+    for times in results.iter().filter_map(CompareResult::times) {
+        faster.add(times.faster());
+    }
     CompareTotals {
         requests: results.len(),
         passed,
@@ -596,6 +624,7 @@ fn totals_of(results: &[CompareResult], elapsed_ms: u64) -> CompareTotals {
         elapsed_ms,
         compared_requests: compared.len(),
         compared_ms: [ms(0), ms(1)],
+        faster,
     }
 }
 
@@ -604,6 +633,10 @@ fn totals_of(results: &[CompareResult], elapsed_ms: u64) -> CompareTotals {
 #[derive(Serialize)]
 pub struct CompareReport {
     compare: Strictness,
+    /// What the text shows of the two times; the JSON has `faster` with
+    /// every option (#355, R15).
+    #[serde(skip)]
+    speed: Speed,
     sides: [SideOf; 2],
     space: Option<String>,
     /// How many requests each side sent at once at most (`--jobs`).
@@ -651,6 +684,8 @@ fn results_json<S: Serializer>(results: &[CompareResult], s: S) -> Result<S::Ok,
         differences: &'a [ShownDifference],
         more_differences: usize,
         passed: bool,
+        /// The faster side, `null` when not compared (#355).
+        faster: Option<Faster>,
     }
     fn side(r: &SuiteResult) -> SideJson<'_> {
         SideJson {
@@ -672,6 +707,7 @@ fn results_json<S: Serializer>(results: &[CompareResult], s: S) -> Result<S::Ok,
         differences: r.comparison.as_ref().map_or(&[], |c| c.differences.as_slice()),
         more_differences: r.comparison.as_ref().map_or(0, |c| c.more),
         passed: r.passed(),
+        faster: r.times().map(Times::faster),
     }))
 }
 
@@ -690,6 +726,14 @@ impl CompareReport {
     /// The run's wall-clock time.
     pub(in crate::cli) fn elapsed_ms(&self) -> u64 {
         self.totals.elapsed_ms
+    }
+
+    /// The line under the per-side sums, in the live view's form when
+    /// `live`, else the plain text's; `None` when there is none (#355, R12).
+    fn speed_summary(&self, live: bool) -> Option<String> {
+        let [a, b] = self.totals.compared_ms;
+        let sums = Times { a, b };
+        speed::summary(&self.labels, sums, self.totals.faster, self.speed, live)
     }
 }
 
@@ -764,13 +808,14 @@ impl Reported for CompareReport {
                 Some(false) => "differs",
                 None => "-",
             };
-            let row = vec![
-                side(r, 0),
-                side(r, 1),
+            let mut row = vec![side(r, 0), side(r, 1)];
+            // The time columns, before `match` as in the live view (#355).
+            row.extend(speed::plain_columns(r.times(), self.speed));
+            row.extend([
                 compared.to_string(),
                 r.method.map_or("", Method::as_str).to_string(),
                 r.request.clone(),
-            ];
+            ]);
             (row, under.as_str())
         }));
         out.push_str(&table_under(&rows));
@@ -788,6 +833,9 @@ impl Reported for CompareReport {
             t.compared_ms[1],
             count(t.compared_requests, "request")
         ));
+        if let Some(line) = self.speed_summary(false) {
+            out.push_str(&format!("{line}\n"));
+        }
         // Absolute: the file is the user's, named from their working
         // directory, not the project's (R20).
         if let Some(file) = &self.output_file {
@@ -852,6 +900,7 @@ mod tests {
             one_side_vars: vec![],
             against: Some(env.to_string()),
             selects_b: vec![],
+            speed: Speed::Off,
         }
     }
 
@@ -1504,11 +1553,112 @@ mod tests {
             json["totals"],
             serde_json::json!({
                 "requests": 4, "passed": 1, "failed": 3, "elapsed_ms": 100,
-                "compared_requests": 2, "compared_ms": [20, 40]
+                "compared_requests": 2, "compared_ms": [20, 40],
+                "faster": {"a": 2, "b": 0, "same": 0}
             })
         );
         assert_eq!(json["warnings"], serde_json::json!([]));
         assert_eq!(json["output_file"], serde_json::Value::Null);
+        // #355, R15: `faster` on each result, `null` where a side failed its
+        // checks.
+        let faster: Vec<serde_json::Value> =
+            json["results"].as_array().unwrap().iter().map(|r| r["faster"].clone()).collect();
+        assert_eq!(faster, serde_json::json!(["a", "a", null, null]).as_array().unwrap().clone());
+    }
+
+    /// #355: the plain text's time columns before `match`, ASCII, `-` where a
+    /// request is not compared, and the line under the per-side sums, for
+    /// each option; the JSON is the same whatever the option (R14, R15).
+    #[tokio::test]
+    async fn text_and_json_with_each_speed() {
+        let dir = tempfile::tempdir().unwrap();
+        let _servers = pass_table(dir.path()).await;
+        let mut report = run(dir.path(), &opts("v1"), &against("v2"), 1, &mut QuietCompare).await;
+        let times = [(10, 20), (1442, 2641), (35, 40), (50, 50)];
+        for (r, (a, b)) in report.results.iter_mut().zip(times) {
+            r.sides[0].elapsed_ms = Some(a);
+            r.sides[1].elapsed_ms = Some(b);
+        }
+        report.totals = totals_of(&report.results, 100);
+        report.speed = Speed::Both;
+        let json = serde_json::to_value(&report).unwrap();
+        assert_eq!(
+            report.text(),
+            "suite  environment v1 / v2  space (all)  compare exact\n\
+             \x20 v1            v2\n\
+             \x20 200  10 ms    200  20 ms    2.00x slower  +10 ms    match    GET  main/a_equal\n\
+             \x20 200  1442 ms  200  2641 ms  1.83x slower  +1199 ms  differs  GET  main/b_differ\n\
+             \x20   body differs at .v\n\
+             \x20 404  35 ms    404  40 ms    -             -         match    GET  main/c_missing\n\
+             \x20   v1: check failed: status 404, expected 200\n\
+             \x20   v2: check failed: status 404, expected 200\n\
+             \x20 200  50 ms    500  50 ms    -             -         differs  GET  main/d_error\n\
+             \x20   status differs: 200 vs 500\n\
+             \n\
+             4 requests, 1 passed, 3 failed, 100 ms\n\
+             v1 1452 ms, v2 2661 ms over the 2 requests that passed their checks on both sides\n\
+             v2 1.83x and 1209 ms slower than v1 overall, slower on 2 requests\n"
+        );
+        report.speed = Speed::Factor;
+        let text = report.text();
+        assert!(text.contains("  2.00x slower  match    GET  main/a_equal\n"), "{text}");
+        assert!(
+            text.ends_with("\nv2 1.83x slower than v1 overall, slower on 2 requests\n"),
+            "{text}"
+        );
+        report.speed = Speed::Diff;
+        let text = report.text();
+        assert!(text.contains("200  20 ms    +10 ms    match    GET  main/a_equal\n"), "{text}");
+        assert!(
+            text.ends_with("\nv2 1209 ms slower than v1 overall, slower on 2 requests\n"),
+            "{text}"
+        );
+        // `none`: the text as it was before #355.
+        report.speed = Speed::Off;
+        let text = report.text();
+        assert!(text.contains("200  20 ms    match    GET  main/a_equal\n"), "{text}");
+        assert!(!text.contains("overall"), "{text}");
+        for speed in Speed::ALL {
+            report.speed = speed;
+            assert_eq!(serde_json::to_value(&report).unwrap(), json, "{speed:?}");
+        }
+    }
+
+    /// #355, R8: a request is compared on its times only when both sides
+    /// passed their checks; equal times are `same`.
+    #[test]
+    fn times_need_both_sides_passed() {
+        let side = |status: u16, ms: u64| SuiteResult {
+            request: "main/x".into(),
+            method: Some(Method::Get),
+            url: None,
+            status: Some(status),
+            ttfb_ms: Some(1),
+            elapsed_ms: Some(ms),
+            size: Some(0),
+            error: None,
+            checks: Vec::new(),
+        };
+        let result = |a, b| CompareResult {
+            request: "main/x".into(),
+            method: Some(Method::Get),
+            sides: [a, b],
+            comparison: None,
+        };
+        assert_eq!(result(side(200, 5), side(200, 9)).times(), Some(Times { a: 5, b: 9 }));
+        assert_eq!(result(side(200, 5), side(500, 9)).times(), None);
+        let unsent = SuiteResult { status: None, elapsed_ms: None, ..side(200, 0) };
+        assert_eq!(result(side(200, 5), unsent).times(), None);
+        let totals = totals_of(
+            &[
+                result(side(200, 5), side(200, 9)),
+                result(side(200, 9), side(200, 5)),
+                result(side(200, 7), side(200, 7)),
+                result(side(200, 7), side(404, 7)),
+            ],
+            0,
+        );
+        assert_eq!(totals.faster, FasterCounts { a: 1, b: 1, same: 1 });
     }
 
     /// The JSON's difference for each kind of line (§10, §12).

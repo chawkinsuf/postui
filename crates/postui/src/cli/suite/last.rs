@@ -4,7 +4,7 @@
 //! at the default it had before. Both functions are pure; `picker` reads
 //! and writes the file.
 
-use super::compare::CompareOpts;
+use super::compare::{CompareOpts, Speed};
 use super::picker::Catalog;
 use crate::cli::run::RunOpts;
 use postui_core::compare::Strictness;
@@ -18,6 +18,8 @@ pub struct Typed {
     pub jobs: bool,
     /// `--compare`.
     pub compare: bool,
+    /// `--speed` (task #355).
+    pub speed: bool,
 }
 
 /// The command line the form starts from: what [`start`] makes of the one
@@ -86,6 +88,13 @@ pub(super) fn start(
         one_side_vars: compare.map(|c| c.one_side_vars.clone()).unwrap_or_default(),
         against: compare.and_then(|c| c.against.clone()),
         selects_b: compare.map(|c| c.selects_b.clone()).unwrap_or_default(),
+        // The Speed row (task #355): what `--speed` typed, else the last
+        // run's, else the default. A word that is none of `--speed`'s is
+        // left out (L9).
+        speed: match compare {
+            Some(c) if typed.speed => c.speed,
+            _ => last.speed.as_deref().and_then(Speed::parse).unwrap_or_default(),
+        },
     });
     Start {
         space: space.or_else(|| {
@@ -113,6 +122,12 @@ pub(super) fn remembered(
         compare: compare.map(|c| c.strictness.as_str().to_string()),
         space: space.map(str::to_string),
         jobs: Some(jobs),
+        // Only off the default, so the file of a run that left it is as
+        // before task #355.
+        speed: compare
+            .map(|c| c.speed)
+            .filter(|s| *s != Speed::default())
+            .map(|s| s.as_str().into()),
         a: side(opts),
         b: compare.map(|c| side(&c.b)),
     }
@@ -168,6 +183,7 @@ mod tests {
             compare: None,
             space: Some("admin".into()),
             jobs: Some(4),
+            speed: None,
             a: side("v2", &[("region", "west"), ("customer", "acme")]),
             b: None,
         }
@@ -179,6 +195,7 @@ mod tests {
             compare: Some("shape".into()),
             space: None,
             jobs: Some(3),
+            speed: None,
             a: side("v1", &[("region", "east")]),
             b: Some(side("v2", &[("region", "west")])),
         }
@@ -201,6 +218,7 @@ mod tests {
             one_side_vars: Vec::new(),
             against: against.map(str::to_string),
             selects_b: pairs(selects_b),
+            speed: Default::default(),
         }
     }
 
@@ -280,7 +298,7 @@ mod tests {
             pairs(&[("region", "west"), ("customer", "acme"), ("region", "north")])
         );
         // `--jobs 1`, which is also the default: typed, so it stays.
-        let jobs = Typed { jobs: true, compare: false };
+        let jobs = Typed { jobs: true, ..none() };
         assert_eq!(start(Some(&last), jobs, &c, None, &opts(None, &[]), None, 1).jobs, 1);
         assert_eq!(start(Some(&last), none(), &c, None, &opts(None, &[]), None, 1).jobs, 4);
     }
@@ -297,7 +315,7 @@ mod tests {
         // `--compare exact`, also the default: typed, so it stays. Side B's
         // environment was not typed: the last run's.
         let exact = typed_compare(&a, Strictness::Exact, None, &[]);
-        let got = run(Typed { jobs: false, compare: true }, &exact);
+        let got = run(Typed { compare: true, ..none() }, &exact);
         assert_eq!((got.strictness, got.b.env.as_deref()), (Strictness::Exact, Some("v2")));
         // `--against qa` alone: side B there, the strictness the last
         // run's.
@@ -308,14 +326,14 @@ mod tests {
         // `--compare exact --select-b region=north`: after side B's
         // remembered pick, and still the form's `--select-b`.
         let select_b = typed_compare(&a, Strictness::Exact, None, &[("region", "north")]);
-        let got = run(Typed { jobs: false, compare: true }, &select_b);
+        let got = run(Typed { compare: true, ..none() }, &select_b);
         assert_eq!(got.b.selects, pairs(&[("region", "west"), ("region", "north")]));
         assert_eq!(got.selects_b, pairs(&[("region", "north")]));
         // `--env qa --compare exact`: side A's environment is typed, side
         // B's is not, so it is the last run's.
         let qa = opts(Some("qa"), &[]);
         let c = typed_compare(&qa, Strictness::Exact, None, &[]);
-        let typed = Typed { jobs: false, compare: true };
+        let typed = Typed { compare: true, ..none() };
         let got = start(Some(&last), typed, &cat, None, &qa, Some(&c), 1);
         assert_eq!(got.opts.env.as_deref(), Some("qa"));
         assert_eq!(got.compare.unwrap().b.env.as_deref(), Some("v2"));
@@ -334,7 +352,7 @@ mod tests {
         assert_eq!((c.strictness, c.b.env.as_deref()), (Strictness::Exact, Some("qa")));
         assert_eq!(c.b.selects, pairs(&[("region", "west"), ("customer", "acme")]));
         let shape = typed_compare(&a, Strictness::Shape, None, &[]);
-        let typed = Typed { jobs: false, compare: true };
+        let typed = Typed { compare: true, ..none() };
         let got = start(Some(&last), typed, &catalog(), None, &a, Some(&shape), 1);
         let c = got.compare.unwrap();
         assert_eq!((c.strictness, c.b.env.as_deref()), (Strictness::Shape, Some("v2")));
@@ -384,5 +402,44 @@ mod tests {
         assert_eq!(kept, compared());
         let text = toml::to_string(&kept).unwrap();
         assert!(!text.contains("token"), "{text}");
+    }
+
+    /// L1, L2, L9: the Speed row (task #355). A typed `--speed` wins; else
+    /// the last run's; else, or for a word that is none of `--speed`'s,
+    /// the default.
+    #[test]
+    fn the_speed_row_starts_from_the_last_run() {
+        let cat = catalog();
+        let a = opts(None, &[]);
+        let against = typed_compare(&a, Strictness::Exact, Some("qa"), &[]);
+        let speed = |last: &SuitePicks, typed: Typed, c: Option<&CompareOpts>| {
+            start(Some(last), typed, &cat, None, &a, c, 1).compare.unwrap().speed
+        };
+        let diff = SuitePicks { speed: Some("diff".into()), ..compared() };
+        assert_eq!(speed(&diff, none(), None), Speed::Diff);
+        assert_eq!(speed(&diff, none(), Some(&against)), Speed::Diff);
+        // `--speed factor`, also the default: typed, so it stays.
+        let factor = CompareOpts { speed: Speed::Factor, ..against.clone() };
+        let typed = Typed { speed: true, ..none() };
+        assert_eq!(speed(&diff, typed, Some(&factor)), Speed::Factor);
+        assert_eq!(speed(&compared(), none(), None), Speed::Factor);
+        let odd = SuitePicks { speed: Some("fast".into()), ..compared() };
+        assert_eq!(speed(&odd, none(), None), Speed::Factor);
+        // After an ordinary run, a compare flag starts it at the default.
+        assert_eq!(speed(&ordinary(), none(), Some(&against)), Speed::Factor);
+    }
+
+    /// L4: a compare run keeps its Speed row only off the default, so the
+    /// file is as before task #355 when it was left; an ordinary run never.
+    #[test]
+    fn a_run_keeps_its_speed_off_the_default() {
+        let a = opts(Some("v1"), &[]);
+        let mut c = typed_compare(&a, Strictness::Exact, Some("v2"), &[]);
+        assert_eq!(remembered(None, &a, 1, Some(&c)).speed, None);
+        for s in [Speed::Diff, Speed::Both, Speed::Off] {
+            c.speed = s;
+            assert_eq!(remembered(None, &a, 1, Some(&c)).speed.as_deref(), Some(s.as_str()));
+        }
+        assert_eq!(remembered(None, &a, 1, None).speed, None);
     }
 }

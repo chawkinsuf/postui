@@ -19,10 +19,14 @@ change the project file format.
   for each side. A header over the rows still to finish says which side
   is which: the two environments (or `A` and `B`), each selector whose
   pick differs and each variable only one side was given, five lines at
-  most. It stays under the rows when the run is over. `--plain` and
+  most. It stays under the rows when the run is over. Each row says how
+  side B's time compares with side A's (`2.89× slower`), and a line under
+  the totals says it over the whole run; `--speed diff` shows the
+  difference instead (`+231 ms`), `--speed both` the two, `--speed none`
+  neither. Times are only shown: they never fail a request. `--plain` and
   `--json` report the
   same, the plain text with each side's name over its columns, and `-i`
-  has a Compare row. `--select-a`, `--select-b`, `--var-a` and `--var-b`
+  has a Compare row and, while it is on, a Speed row. `--select-a`, `--select-b`, `--var-a` and `--var-b`
   set one side, and `--jobs` counts per side. A `[compare]` table in
   `project.toml` or a request file lists the headers (`skip_headers`) and
   body paths (`skip`) a comparison leaves out, and `postui check` reports

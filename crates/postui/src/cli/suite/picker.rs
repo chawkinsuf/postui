@@ -12,9 +12,10 @@
 //! 2026-12-20 §13): the Environment and selector rows then hold a value per
 //! side, stepped together or a side at a time, and the picks become each
 //! side's options as `--against`, `--compare` and the one-side flags would
-//! give them. At `off` the form is the one above.
+//! give them. A Speed row, the last, is then `--speed` (task #355). At
+//! `off` the form is the one above.
 
-use super::compare::{CompareOpts, on_side};
+use super::compare::{CompareOpts, Speed, on_side};
 use super::last::{self, Start, Typed};
 use super::live::{put, wipe};
 use super::paint::{Seg, Tone, fit, pad_right, paint, printable, width};
@@ -160,6 +161,7 @@ enum Kind {
     Space,
     Selector,
     Jobs,
+    Speed,
 }
 
 /// One side's value on a row: what it steps through and which one shows.
@@ -275,6 +277,13 @@ impl Row {
         let cells = [Some(Cell::plain(values, at)), None];
         Row { label: label.to_string(), kind, cells }
     }
+
+    /// The Speed row, at `speed` (#355, R17).
+    fn speed(speed: Speed) -> Row {
+        let values = Speed::ALL.iter().map(|s| s.as_str().to_string()).collect();
+        let at = Speed::ALL.iter().position(|s| *s == speed).unwrap_or(0);
+        Row::plain("Speed", Kind::Speed, values, at)
+    }
 }
 
 /// The picker's model: rows, the cursor, the side it is on and each side's
@@ -289,6 +298,9 @@ pub(super) struct Form {
     /// `--select-b`s and the `--against` environment, as given.
     selects_b: Vec<(String, String)>,
     against: Option<usize>,
+    /// The `--speed` the form was given: where the Speed row starts, also
+    /// when Compare is turned on (#355).
+    speed: Speed,
     rows: Vec<Row>,
     cursor: usize,
     /// The side ←/→ step on every two-value row: one for the whole form,
@@ -358,6 +370,10 @@ impl Form {
         }
         let at = if jobs > AT_ONCE { AT_ONCE } else { jobs.max(1) - 1 };
         rows.push(Row::plain("At once", Kind::Jobs, counts, at));
+        let speed = compare.map(|c| c.speed).unwrap_or_default();
+        if compare.is_some() {
+            rows.push(Row::speed(speed));
+        }
         let b = compare.map_or(opts, |c| &c.b);
         let selects_b = compare.map(|c| c.selects_b.clone()).unwrap_or_default();
         let selects = [opts.selects.clone(), b.selects.clone()];
@@ -367,8 +383,16 @@ impl Form {
         // values differ sets side B to side A's next value: one of the
         // costs of the one side that spec §13 lists.
         let (cursor, focus) = (SPACE_ROW, Focus::Both);
-        let mut form =
-            Form { catalog, selects: selects.clone(), selects_b, against, rows, cursor, focus };
+        let mut form = Form {
+            catalog,
+            selects: selects.clone(),
+            selects_b,
+            against,
+            speed,
+            rows,
+            cursor,
+            focus,
+        };
         form.layout(selects.map(Some));
         Ok(form)
     }
@@ -461,8 +485,14 @@ impl Form {
             .chain(shared)
             .map(|(label, cells)| Row { label, kind: Kind::Selector, cells })
             .collect();
-        let (first, last) = (self.env_row().unwrap_or(SPACE_ROW) + 1, self.rows.len() - 1);
+        let (first, last) = (self.env_row().unwrap_or(SPACE_ROW) + 1, self.jobs_row());
         self.rows.splice(first..last, rows);
+    }
+
+    /// The At once row: the last, or with Compare on the one above Speed.
+    fn jobs_row(&self) -> usize {
+        let last = self.rows.len() - 1;
+        self.rows.iter().position(|row| row.kind == Kind::Jobs).unwrap_or(last)
     }
 
     /// Answers `key`; `Some` when the form is over.
@@ -535,10 +565,16 @@ impl Form {
 
     /// Compare turned on or off. On, side B starts as a copy of side A: in
     /// side A's environment, or `--against`'s, with side A's picks and the
-    /// `--select-b`s over them (spec §13). Off, side B is dropped. Either
-    /// way the side goes back to both, where the form opens.
+    /// `--select-b`s over them (spec §13), and the Speed row is listed,
+    /// last, where the form started it (#355). Off, side B and the Speed
+    /// row are dropped. Either way the side goes back to both, where the
+    /// form opens.
     fn turn(&mut self, on: bool) {
         self.focus = Focus::Both;
+        self.rows.retain(|row| row.kind != Kind::Speed);
+        if on {
+            self.rows.push(Row::speed(self.speed));
+        }
         if let Some(env) = self.env_row() {
             let against = self.against;
             let row = &mut self.rows[env];
@@ -684,8 +720,9 @@ impl Form {
     /// environment (when the project has any) and the selections replaced,
     /// how many go at once, and with Compare on the compare run: its
     /// strictness, side B as side A is (from `compare`'s side B, else
-    /// `opts`), `compare`'s one-side names, and the `--against` (by slug)
-    /// and `--select-b`s the form holds. Each side keeps the `vars` it was
+    /// `opts`), `compare`'s one-side names, the `--against` (by slug) and
+    /// `--select-b`s the form holds, and the Speed row's `--speed`. Each
+    /// side keeps the `vars` it was
     /// given; with Compare off, side A keeps only the `--var`s, since a
     /// `--var-a` needs a compare run.
     pub(super) fn picks(
@@ -705,8 +742,10 @@ impl Form {
             run.selects = self.picked(side);
             run
         };
-        let jobs = self.rows.last().and_then(|row| row.cells[0].as_ref());
+        let jobs = self.rows[self.jobs_row()].cells[0].as_ref();
         let jobs = jobs.and_then(|cell| cell.value().parse().ok()).unwrap_or(1);
+        let speed = self.rows.iter().find(|row| row.kind == Kind::Speed);
+        let speed = speed.and_then(|row| row.cells[0].as_ref()).map(|cell| Speed::ALL[cell.at]);
         let given = compare;
         let compare = self.strictness().map(|strictness| CompareOpts {
             strictness,
@@ -714,6 +753,7 @@ impl Form {
             one_side_vars: given.map(|c| c.one_side_vars.clone()).unwrap_or_default(),
             against: self.against.map(|at| self.catalog.envs[at].slug.clone()),
             selects_b: self.selects_b.clone(),
+            speed: speed.unwrap_or(self.speed),
         });
         let mut a = side(0, opts);
         if let (None, Some(given)) = (&compare, given) {
@@ -1048,6 +1088,7 @@ mod tests {
             one_side_vars: Vec::new(),
             against: env.map(str::to_string),
             selects_b,
+            speed: Speed::default(),
         }
     }
 
@@ -2004,7 +2045,7 @@ mod tests {
         let labels: Vec<&str> = form.rows.iter().map(|r| r.label.as_str()).collect();
         assert_eq!(
             labels,
-            ["Compare", "Space", "Environment", "customer", "region", "locale", "At once"]
+            ["Compare", "Space", "Environment", "customer", "region", "locale", "At once", "Speed"]
         );
         assert_eq!(values(&form, "customer"), pair_of("acme", "–"));
         assert_eq!(values(&form, "region"), pair_of("–", "(none)"));
@@ -2202,6 +2243,7 @@ mod tests {
                 "  customer     ‹ acme   ›  ‹ acme   ›",
                 "▸ region       ‹ east   ›  ‹ west   ›",
                 "  At once      ‹ 3      ›",
+                "  Speed        ‹ factor ›",
                 "",
                 "  9 requests",
                 "",
@@ -2210,6 +2252,72 @@ mod tests {
         );
         // The form opens on both: both of the cursor row's values are toned.
         assert_eq!(focused(&form, "region"), ["east", "west"]);
+    }
+
+    /// #355 (R17): while Compare is on, a Speed row, the last, with one
+    /// value stepping factor, diff, both, none; it goes with Compare off and
+    /// comes back with it at where the form started it.
+    #[test]
+    fn the_speed_row_comes_with_compare() {
+        let mut form = form_all();
+        let labels = |form: &Form| form.rows.iter().map(|r| r.label.clone()).collect::<Vec<_>>();
+        assert!(!labels(&form).contains(&"Speed".to_string()), "{:?}", labels(&form));
+        to(&mut form, "Compare");
+        form.press(Key::Right);
+        assert_eq!(labels(&form).last().map(String::as_str), Some("Speed"));
+        assert_eq!(value(&form, "Speed"), "factor");
+        // Down stops on it, and Tab has no side to move there.
+        presses(&mut form, &[Key::Down; 12]);
+        assert!(text(&form).iter().any(|l| l.starts_with("▸ Speed")));
+        form.press(Key::Tab);
+        assert_eq!(values(&form, "Speed"), pair_of("factor", ""));
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            form.press(Key::Right);
+            seen.push(value(&form, "Speed"));
+        }
+        assert_eq!(seen, ["diff", "both", "none", "factor"]);
+        form.press(Key::Left);
+        assert_eq!(value(&form, "Speed"), "none");
+        // A side's environment stepped: the selector rows are rebuilt, the
+        // Speed row is kept.
+        to(&mut form, "Environment");
+        form.press(Key::Right);
+        assert_eq!(labels(&form).last().map(String::as_str), Some("Speed"));
+        assert_eq!(value(&form, "Speed"), "none");
+        // Off and on again: back to where the form started it.
+        to(&mut form, "Compare");
+        presses(&mut form, &[Key::Left]);
+        assert!(!labels(&form).contains(&"Speed".to_string()));
+        assert!(text(&form).iter().all(|l| !l.contains("Speed")));
+        form.press(Key::Right);
+        assert_eq!(value(&form, "Speed"), "factor");
+    }
+
+    /// #355 (R17): the Speed row starts at what `--speed` gave, and its value
+    /// is the run's `--speed`, At once's still the run's jobs.
+    #[test]
+    fn the_speed_row_is_the_runs_speed() {
+        let a = opts(None, &[]);
+        let c = CompareOpts { speed: Speed::Both, ..compare_of(&a, Some("v2"), &[]) };
+        let mut form = Form::new(pair(), None, &a, Some(&c), 3).unwrap();
+        assert_eq!(value(&form, "Speed"), "both");
+        let (_, _, jobs, compare) = form.picks(&a, Some(&c));
+        assert_eq!((jobs, compare.unwrap().speed), (3, Speed::Both));
+        to(&mut form, "Speed");
+        form.press(Key::Right);
+        assert_eq!(form.picks(&a, Some(&c)).3.unwrap().speed, Speed::Off);
+        to(&mut form, "At once");
+        form.press(Key::Right);
+        let (_, _, jobs, compare) = form.picks(&a, Some(&c));
+        assert_eq!((jobs, compare.unwrap().speed), (4, Speed::Off));
+        // Without `--speed`: the default.
+        let plain = Form::new(pair(), None, &a, Some(&compare_of(&a, None, &[])), 1).unwrap();
+        assert_eq!(value(&plain, "Speed"), "factor");
+        // Compare off: an ordinary run, which has no `--speed`.
+        to(&mut form, "Compare");
+        form.press(Key::Left);
+        assert_eq!(form.picks(&a, Some(&c)).3, None);
     }
 
     /// Review focus 5 for the form: with Compare on, each line is one
@@ -2243,7 +2351,7 @@ mod tests {
         // The key line keeps the hints that fit whole, `tab side` among them.
         let mut form = form_with(pair(), &a, Some(&compare_of(&a, Some("v2"), &[])));
         to(&mut form, "region");
-        assert_eq!(text_in(&form, 38, 100)[11], "  ↑↓ move  ←→ change  tab side");
+        assert_eq!(text_in(&form, 38, 100)[12], "  ↑↓ move  ←→ change  tab side");
     }
 
     /// `-i` on a compare run checks each side as the run does, in its
@@ -2290,6 +2398,7 @@ mod tests {
             compare: Some("exact".into()),
             space: Some("admin".into()),
             jobs: Some(3),
+            speed: Some("diff".into()),
             a: side_of("dev", &[("customer", "acme"), ("locale", "fr")]),
             b: Some(side_of("prod", &[("region", "eu"), ("locale", "en")])),
         };
@@ -2312,6 +2421,7 @@ mod tests {
         assert_eq!(values(&form, "region"), pair_of("–", "eu"));
         assert_eq!(values(&form, "locale"), pair_of("fr", "en"));
         assert_eq!(value(&form, "At once"), "3");
+        assert_eq!(value(&form, "Speed"), "diff");
         // The side is not kept: a compare run the last run left opens on
         // both, as every form does (compare spec §13, task #351).
         assert_eq!(form.focus, Focus::Both);
@@ -2324,7 +2434,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let g = shop_after_a_compare_run(dir.path());
         let a = opts(None, &[("customer", "globex")]);
-        let typed = Typed { jobs: true, compare: false };
+        let typed = Typed { jobs: true, ..Typed::default() };
         let form = form_of(&g, Some("main"), &a, None, 1, typed).unwrap().form;
         assert_eq!(value(&form, "Space"), "main");
         assert_eq!(value(&form, "At once"), "1");
@@ -2407,7 +2517,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let g = shop_after_a_compare_run(dir.path());
         let none = opts(None, &[]);
-        let typed = Typed { jobs: false, compare: true };
+        let typed = Typed { compare: true, ..Typed::default() };
         let select_b = compare_of(&none, None, &[("customer", "acme")]);
         let err = form_of(&g, None, &none, Some(&select_b), 1, typed).err().unwrap();
         assert_eq!(
@@ -2440,7 +2550,7 @@ mod tests {
         last.b = Some(side_of("dev", &[]));
         Project::write_suite_picks(dir.path(), &last).unwrap();
         let shape = CompareOpts { strictness: Strictness::Shape, ..compare_of(&none, None, &[]) };
-        let typed = Typed { jobs: false, compare: true };
+        let typed = Typed { compare: true, ..Typed::default() };
         let form = form_of(&g, None, &none, Some(&shape), 1, typed).unwrap().form;
         assert_eq!(value(&form, "Compare"), "shape");
         assert_eq!(values(&form, "Environment"), pair_of("Production", "dev"));
@@ -2466,6 +2576,7 @@ mod tests {
             compare: Some("exact".into()),
             space: None,
             jobs: Some(1),
+            speed: None,
             a: side_of("v1", &[("region", "west")]),
             b: Some(side_of("v2", &[("region", "south")])),
         };
