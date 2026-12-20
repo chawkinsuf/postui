@@ -173,7 +173,7 @@ impl CompareWatch for QuietCompare {
 }
 
 /// `e`, from setting up side `label`, saying which side (§4).
-fn on_side(label: &str, e: CliError) -> CliError {
+pub(super) fn on_side(label: &str, e: CliError) -> CliError {
     CliError { message: format!("side {label}: {}", e.message), ..e }
 }
 

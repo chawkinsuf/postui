@@ -998,17 +998,21 @@ pub async fn run(cmd: Command) -> ExitCode {
                 return out::fail_usage("-i needs a terminal to pick in", g.json, SUITE_USAGE);
             }
             let no_color = env("NO_COLOR");
-            // The picks replace what the command line gave, and the run goes
-            // on from there as if they had been given on it (spec §7).
-            let (space, opts, jobs) = if interactive {
+            // The picks replace what the command line gave, both sides' and
+            // whether it is a compare run, and the run goes on from there as
+            // if they had been given on it (spec §7; suite compare spec §13).
+            let (space, opts, jobs, compare) = if interactive {
                 let color = no_color.as_deref().is_none_or(str::is_empty);
-                match suite::pick(&g, space.as_deref(), &opts, jobs, color).await {
-                    Ok(suite::Picked::Run { space, opts, jobs }) => (space, opts, jobs),
+                let given = compare.as_deref();
+                match suite::pick(&g, space.as_deref(), &opts, given, jobs, color).await {
+                    Ok(suite::Picked::Run { space, opts, jobs, compare }) => {
+                        (space, opts, jobs, compare)
+                    }
                     Ok(suite::Picked::Cancelled(code)) => return ExitCode::from(code),
                     Err(e) => return out::fail(&e, g.json),
                 }
             } else {
-                (space, opts, jobs)
+                (space, opts, jobs, compare)
             };
             let mode = suite::mode(g.json, plain, stdout_tty, term.as_deref(), no_color.as_deref());
             if let Some(compare) = &compare {
