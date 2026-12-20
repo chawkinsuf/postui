@@ -286,6 +286,24 @@ rows without `--brief`, is #356's, not this task's. So with `--brief`
 - The columns that can go are one list in order (`paint::GIVE_WAY`),
   which a later column (#355's time) can join.
 
+*Amended 2026-12-20, on merging #355 (the response-time column) into
+this branch.* #355 puts a time column after side B's cells, before
+`match`/`differs`, and without `--brief` the band leaves it out whole
+when a row with it would not fit (`paint::band_speed`), while a row
+printed for good keeps it. With `--brief` it joins `paint::GIVE_WAY` as
+its first entry (mine):
+
+- It goes before the lead narrows: when a row with it and every name
+  whole doesn't fit, it is left out, as #355's band leaves it out before
+  a name or the verdict gives way. Then the lead narrows to its floor,
+  then side B's cells go, then side A's.
+- The note names it `speed`, after the side labels, in the order a row
+  has them: `hidden for width: speed`, `v2, speed`. At `--speed none`
+  there is no column and nothing to name.
+- A row printed for good with `--brief` is laid out as the band is, so
+  the time column a narrow terminal leaves out stays out of the
+  scrollback too, as everything else `--brief` leaves out does.
+
 What it costs: below about 51 columns plus 2 a level of the deepest
 row's indent, the rows show one side's cells, then neither, and a row
 can no longer be read across the two sides; the plain text, `-o`'s file
@@ -323,7 +341,9 @@ slug or description there wraps if the terminal is narrow.
   and the column header both take; `Layout::whole` without the flag,
   `Layout::fit` with it. The columns that can go are `paint::GIVE_WAY`,
   in order, and the room a row needs through `differs` is counted from
-  the columns shown, in one place.
+  the columns shown, in one place. *On merging #355:* the layout also
+  carries the time column's `Speed`, `row` takes it from there, and
+  #355's `row_width` is counted by the same `Layout::rest`.
 - **`cli/mod.rs`:** the flag, for `suite` only; the usage error of T9
   beside the one-side flags'; `SUITE_USAGE`.
 - **`picker.rs`:** a one-value `Details` row after At once while Compare
@@ -360,7 +380,10 @@ slug or description there wraps if the terminal is narrow.
   with an `OPTIONS` row among them, at every width from 20 to 70: each
   row one line no wider than the terminal, every row's cells and
   `match`/`differs` in one column, the column header's values over the
-  cells, and the note exactly when a side's cells are left out.
+  cells, and the note exactly when a side's cells are left out. On
+  merging #355 the sweep runs to 100 for each `--speed`: the time column
+  in one column too, gone before any name is shortened, and named in
+  the note.
 - **Plain text** without the flag (the description as a last column, the
   lines under the rows) and with it (no lines); **JSON** with the flag
   equals the JSON without it.
@@ -431,6 +454,9 @@ slug or description there wraps if the terminal is narrow.
     shortened bring no note.
 18. A terminal too narrow for the lead's floor and `match`/`differs`
     cuts every row at its edge, at the one lead.
+19. On merging #355: with `--brief` the time column is the first column
+    left out, before the names narrow, and the note calls it `speed`
+    (§5).
 
 ## 9. Plan
 

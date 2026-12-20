@@ -14,8 +14,11 @@ use super::super::live::{FileNote, after_totals, put, wipe};
 use super::super::outline::Line;
 use super::super::paint::{Badge, Seg, Tone, fit, paint, printable, totals};
 use super::board::CompareBoard;
-use super::paint::{Layout, bar, floor, head_lines, header, heads, lead, row, side_totals, under};
-use super::{ComparePlan, CompareReport, CompareResult, CompareWatch, Reported, at};
+use super::paint::{
+    Layout, band_speed, bar, floor, head_lines, header, heads, lead, row, side_totals,
+    speed_totals, under,
+};
+use super::{ComparePlan, CompareReport, CompareResult, CompareWatch, Reported, Speed, at};
 use crate::ui::cells;
 use crossterm::cursor::{Hide, Show};
 use crossterm::queue;
@@ -42,6 +45,8 @@ pub(in crate::cli) struct CompareLive<W: Write> {
     /// printed under the rows at the finish, drawn for the rows' lead
     /// ([`columns`](Self::columns)).
     heads: Vec<(String, [String; 2])>,
+    /// What the rows' time column shows (#355).
+    speed: Speed,
     total: usize,
     /// `--brief` (task #353): a line printed for good has nothing under it
     /// and is fitted to the terminal's width, and the rows are laid out to
@@ -78,6 +83,7 @@ impl<W: Write> CompareLive<W> {
             lead: 0,
             floor: 0,
             heads: Vec::new(),
+            speed: Speed::default(),
             total: 0,
             brief: false,
             began: Instant::now(),
@@ -93,8 +99,8 @@ impl<W: Write> CompareLive<W> {
     /// Ends the view: a cancelled run's unfinished rows are skipped, every
     /// line still in the band prints for good, then the column header, the
     /// totals line, each side's time over the requests that passed their
-    /// checks on both, what became of `-o`'s file, the warnings, and the
-    /// cursor comes back (§11).
+    /// checks on both and side B's against side A's (#355), what became of
+    /// `-o`'s file, the warnings, and the cursor comes back (§11).
     pub(in crate::cli) fn finish(&mut self, report: &CompareReport, file: FileNote) {
         let cancelled = report.cancelled();
         if cancelled {
@@ -113,7 +119,9 @@ impl<W: Write> CompareLive<W> {
         let end = totals(badge, self.total, counts.passed, counts.failed, counts.skipped, elapsed);
         let (requests, ms) = report.compared();
         let sides = side_totals(report.labels(), ms, requests);
-        self.redraw(Some(&[end, sides]));
+        let mut lines = vec![end, sides];
+        lines.extend(report.speed_summary(true).map(speed_totals));
+        self.redraw(Some(&lines));
         let mut buf = after_totals(file, &report.warnings).into_bytes();
         if self.hidden {
             let _ = queue!(buf, Show);
@@ -138,10 +146,18 @@ impl<W: Write> CompareLive<W> {
 
     /// How the rows and the column header are laid out on a terminal `cols`
     /// wide: with `--brief` to fit it ([`Layout::fit`]), so on one too
-    /// narrow the rows still line up, under the header (task #353, T11);
-    /// without, whole.
-    fn layout(&self, cols: usize) -> Layout {
-        if self.brief { Layout::fit(cols, self.lead, self.floor) } else { Layout::whole(self.lead) }
+    /// narrow the rows still line up, under the header, the time column
+    /// (#355) the first to go (task #353, T11). Without, whole: the `band`
+    /// leaves the time column out when a row with it would not fit
+    /// ([`band_speed`]), and a row printed for good keeps it.
+    fn layout(&self, cols: usize, band: bool) -> Layout {
+        if self.brief {
+            Layout::fit(cols, self.lead, self.floor, self.speed)
+        } else if band {
+            Layout::whole(self.lead, band_speed(self.lead, self.speed, cols))
+        } else {
+            Layout::whole(self.lead, self.speed)
+        }
     }
 
     /// The column header's lines for `layout`, not yet cut to a width.
@@ -164,7 +180,7 @@ impl<W: Write> CompareLive<W> {
         let now = Instant::now();
         let (cols, rows) = (self.size)();
         let (cols, rows) = (usize::from(cols), usize::from(rows));
-        let layout = self.layout(cols);
+        let layout = self.layout(cols, false);
         for at in self.board.take_final() {
             let mut lines = vec![self.row(at, layout, now)];
             if !self.brief
@@ -196,7 +212,7 @@ impl<W: Write> CompareLive<W> {
                 }
                 0
             }
-            None => self.band(&mut buf, layout, cols, rows, now),
+            None => self.band(&mut buf, self.layout(cols, true), cols, rows, now),
         };
         self.write(&buf);
     }
@@ -283,6 +299,7 @@ impl<W: Write> CompareWatch for CompareLive<W> {
         self.floor = floor(&plan.lines);
         self.heads = heads(plan);
         self.labels = plan.labels.clone();
+        self.speed = plan.speed;
         self.total = plan.total;
         self.brief = plan.brief;
         self.began = Instant::now();
@@ -358,6 +375,7 @@ mod tests {
             one_env: false,
             space: None,
             strictness: Strictness::Exact,
+            speed: Speed::Factor,
             jobs,
             differing: Vec::new(),
             one_side_vars: Vec::new(),
@@ -405,6 +423,7 @@ mod tests {
         let side = |label: &str| SideOf { label: label.into(), environment: Some(label.into()) };
         CompareReport {
             compare: Strictness::Exact,
+            speed: Speed::Factor,
             sides: [side("v1"), side("v2")],
             space: None,
             jobs: 1,
@@ -423,9 +442,10 @@ mod tests {
         CompareLive::new(out, color, Box::new(move || (cols, rows)))
     }
 
-    /// The finals line of request `index` that matched, as `matched` gives it.
+    /// The finals line of request `index` that matched, as `matched` gives it:
+    /// the two times are equal (#355).
     fn matched_row(index: usize) -> String {
-        format!("  ✓ GET    {}  ✓ 200  120 ms  │ ✓ 200  120 ms   match", name(index))
+        format!("  ✓ GET    {}  ✓ 200  120 ms  │ ✓ 200  120 ms   equal         match", name(index))
     }
 
     /// `side` of request `index` goes out and lands; the request finishes
@@ -829,9 +849,34 @@ mod tests {
         assert!(checked > 0);
     }
 
+    /// #355: on a terminal too narrow for a row with the time column, the
+    /// band's rows leave it out and keep their name and `match`; the row
+    /// printed for good has it. The width that holds it is a row's that
+    /// ends in `differs`, two columns wider than one that ends in `match`.
+    #[test]
+    fn a_narrow_band_leaves_out_the_time_column() {
+        let wide = matched_row(1);
+        let narrow = "  ✓ GET    req-01  ✓ 200  120 ms  │ ✓ 200  120 ms   match";
+        let full = cells(&wide) + 2;
+        for (cols, shown) in [(full, wide.as_str()), (full - 1, narrow)] {
+            let mut out = Vec::new();
+            let mut live = live(&mut out, false, cols as u16, 24);
+            live.begin(&plan(2, 2));
+            land(&mut live, Side::A, 0);
+            land(&mut live, Side::A, 1);
+            // Request 1 is done, behind request 0, still going on side B.
+            land(&mut live, Side::B, 1);
+            let band = band_lines(&live);
+            assert!(band.iter().any(|line| line == shown), "{cols}: {band:#?}");
+            land(&mut live, Side::B, 0);
+            assert_eq!(live.finals[2], wide, "{cols}");
+        }
+    }
+
     /// §11: the finish is the totals line, then each side's time over the
-    /// requests that passed their checks on both sides, then what became
-    /// of `-o`'s file and the warnings.
+    /// requests that passed their checks on both sides, then side B's
+    /// against side A's (#355), then what became of `-o`'s file and the
+    /// warnings.
     #[test]
     fn the_finish_has_both_total_lines() {
         let mut out = Vec::new();
@@ -847,11 +892,41 @@ mod tests {
         assert!(
             text.contains(
                 "\r\n  OK   2 requests · 2 passed · 0 failed · 15 s\r\n        v1 14.29 s · \
-                 v2 36.15 s  (2 requests that passed their checks on both sides)\r\n\
+                 v2 36.15 s  (2 requests that passed their checks on both sides)\r\n        \
+                 v2 2.53× slower than v1 overall · equal on 2 requests\r\n\
                  written to /tmp/r.txt\n\nwarnings\n  a warning\n"
             ),
             "{text:?}"
         );
+    }
+
+    /// #355: with `none` the finish has no line for the times, nor with no
+    /// request compared; the rows have no time column.
+    #[test]
+    fn the_finish_without_a_speed_line() {
+        let finish = |speed: Speed, results: Vec<CompareResult>| {
+            let mut out = Vec::new();
+            let mut live = live(&mut out, false, 80, 24);
+            live.begin(&ComparePlan { speed, ..plan(results.len(), 1) });
+            let n = results.len();
+            drive(&mut live, n, 0, &mut |_| {});
+            let mut report = report(results, false, Vec::new());
+            report.speed = speed;
+            live.finish(&report, FileNote::None);
+            let finals = live.finals.clone();
+            drop(live);
+            (finals, String::from_utf8(out).unwrap())
+        };
+        let (finals, text) = finish(Speed::Off, vec![matched(0)]);
+        assert_eq!(finals[1], "  ✓ GET    req-00  ✓ 200  120 ms  │ ✓ 200  120 ms   match");
+        assert!(!text.contains("overall"), "{text:?}");
+        let (_, text) = finish(Speed::Both, vec![matched(0)]);
+        assert!(
+            text.contains("\r\n        v2 and v1 equal overall · equal on 1 request\r\n"),
+            "{text:?}"
+        );
+        let (_, text) = finish(Speed::Both, Vec::new());
+        assert!(!text.contains("overall"), "{text:?}");
     }
 
     /// §11, as the ordinary view: a cancelled run's unfinished rows are
@@ -871,8 +946,16 @@ mod tests {
         let finals = live.finals.clone();
         drop(live);
         each_line_once(&finals, 3);
-        assert_eq!(finals[2], "  – GET    req-01  ✓ 200  120 ms  │ –               skipped");
-        assert_eq!(finals[3], "  – GET    req-02  –              │ –               skipped");
+        // The time column is blank, its width kept (#355).
+        let blank = " ".repeat(14);
+        assert_eq!(
+            finals[2],
+            format!("  – GET    req-01  ✓ 200  120 ms  │ –             {blank}  skipped")
+        );
+        assert_eq!(
+            finals[3],
+            format!("  – GET    req-02  –              │ –             {blank}  skipped")
+        );
         let text = String::from_utf8(out).unwrap();
         // #354: the column header is under the skipped rows.
         assert!(text.contains(&format!("skipped\r\n{HEADER}\r\n\r\n  CANCELLED ")), "{text:?}");
@@ -928,7 +1011,17 @@ mod tests {
     /// Lands and finishes each of `results` in order, then ends the view;
     /// gives every line it printed for good.
     fn run_of(brief: bool, cols: u16, results: Vec<CompareResult>) -> (Vec<String>, String) {
-        let mut plan = ComparePlan { brief, ..plan(results.len(), 1) };
+        run_at(brief, cols, results, Speed::Factor)
+    }
+
+    /// [`run_of`] with the time column (#355) as `speed` says.
+    fn run_at(
+        brief: bool,
+        cols: u16,
+        results: Vec<CompareResult>,
+        speed: Speed,
+    ) -> (Vec<String>, String) {
+        let mut plan = ComparePlan { brief, speed, ..plan(results.len(), 1) };
         // A file that can't be read has no method on its line either.
         for (line, result) in plan.lines.iter_mut().skip(1).zip(&results) {
             if let Line::Request { method, .. } = line {
@@ -971,9 +1064,9 @@ mod tests {
             finals,
             [
                 "main",
-                "  ✗ GET    req-00  ✓ 200  120 ms  │ ✓ 200  120 ms   differs  5 fields",
+                "  ✗ GET    req-00  ✓ 200  120 ms  │ ✓ 200  120 ms   equal         differs  5 fields",
                 "      body differs at .v (and 4 more)",
-                "  ✗ GET    req-01  ✗ 404  120 ms  │ ✗ 404  120 ms   match",
+                "  ✗ GET    req-01  ✗ 404  120 ms  │ ✗ 404  120 ms                 match",
                 "      v1: check failed: status 404, expected 200",
                 "      v2: check failed: status 404, expected 200",
                 "  ✗ GET    req-02  ✓ 200  120 ms  │ ! not sent    ",
@@ -994,8 +1087,8 @@ mod tests {
             finals,
             [
                 "main",
-                "  ✗ GET    req-00  ✓ 200  120 ms  │ ✓ 200  120 ms   differs  5 fields",
-                "  ✗ GET    req-01  ✗ 404  120 ms  │ ✗ 404  120 ms   match",
+                "  ✗ GET    req-00  ✓ 200  120 ms  │ ✓ 200  120 ms   equal         differs  5 fields",
+                "  ✗ GET    req-01  ✗ 404  120 ms  │ ✗ 404  120 ms                 match",
                 "  ✗ GET    req-02  ✓ 200  120 ms  │ ! not sent    ",
                 "  !        req-03  main/req-03.toml: TOML parse error",
             ]
@@ -1022,7 +1115,7 @@ mod tests {
                 let line = paint(segs, false);
                 line.find('│').map(|at| cells(&line[..at]))
             };
-            let layout = live.layout(usize::from(cols));
+            let layout = live.layout(usize::from(cols), true);
             let head = live.columns(layout);
             assert!(!head.is_empty(), "{cols}");
             assert_eq!(bar(&head[0]), bar(&live.row(1, layout, Instant::now())), "{cols}");
@@ -1033,9 +1126,11 @@ mod tests {
     /// wraps, and the rows' columns line up. On a terminal too narrow, a
     /// row gives up its description, then every row's name is shortened
     /// alike, then side B's cells are left out. Without `--brief` a row is
-    /// printed whole, and wraps.
+    /// printed whole, and wraps. With no time column (#355): the one that
+    /// goes first is in [`brief_rows_line_up_at_every_width`].
     #[test]
     fn brief_rows_are_a_table_on_a_narrow_terminal() {
+        let run_of = |brief, cols, results| run_at(brief, cols, results, Speed::Off);
         let (finals, text) = run_of(true, 60, troubled());
         assert_eq!(
             finals,
@@ -1115,8 +1210,14 @@ mod tests {
     }
 
     /// Requests at three depths, an `OPTIONS` one among them, two differing
-    /// and two matching: a [`plan`] with `--brief`, and their results.
+    /// and two matching: a [`plan`] with `--brief` and no time column
+    /// (#355), and their results.
     fn deep_run() -> (ComparePlan, Vec<CompareResult>) {
+        deep_run_at(Speed::Off)
+    }
+
+    /// [`deep_run`] with the time column as `speed` says.
+    fn deep_run_at(speed: Speed) -> (ComparePlan, Vec<CompareResult>) {
         let request = |depth: usize, index: usize, method: Method| Line::Request {
             depth,
             index,
@@ -1132,7 +1233,7 @@ mod tests {
             Line::Folder { depth: 2, name: "admin".into() },
             request(3, 3, Method::Get),
         ];
-        let plan = ComparePlan { lines, brief: true, ..plan(4, 1) };
+        let plan = ComparePlan { lines, brief: true, speed, ..plan(4, 1) };
         (plan, vec![differing(0), matched(1), matched(2), differing(3)])
     }
 
@@ -1142,59 +1243,100 @@ mod tests {
     }
 
     /// Task #353 (T11), review round 3: with `--brief`, rows at three
-    /// depths and an `OPTIONS` row line up at every width from 20 to 70:
-    /// each is one line no wider than the terminal; side A's cells, the
-    /// `│` and side B's cells, and `match`/`differs`, are each in one
-    /// column on every row that has them; the column header the finish
-    /// prints stands over them; and the note is there exactly when a side's
-    /// cells are left out.
+    /// depths and an `OPTIONS` row line up at every width from 20 to 100,
+    /// for each time column (#355): each is one line no wider than the
+    /// terminal; side A's cells, the `│` and side B's cells, the time
+    /// column, and `match`/`differs`, are each in one column on every row
+    /// that has them; the column header the finish prints stands over
+    /// them; the time column goes before any name is shortened; and the
+    /// note is there exactly when a column is left out, naming it.
     #[test]
     fn brief_rows_line_up_at_every_width() {
-        let (plan, results) = deep_run();
-        for cols in 20..=70u16 {
-            let (finals, text) = run_plan(&plan, cols, results.clone());
-            let width = usize::from(cols);
-            assert_eq!(finals.len(), 7, "{cols}: {finals:#?}");
-            for line in &finals {
-                assert!(cells(line) <= width, "{cols}: {line:?}");
-            }
-            let rows: Vec<&String> =
-                finals.iter().filter(|l| l.contains(" GET ") || l.contains(" OPTIONS ")).collect();
-            assert_eq!(rows.len(), 4, "{cols}: {finals:#?}");
-            // Each column's place, on every row that shows it.
-            let mut places: Vec<(&str, usize)> = Vec::new();
-            for row in &rows {
-                for pat in ["✓ 200", "│", "match", "differs"] {
-                    if let Some(at) = column_of(row, pat) {
-                        places.push((pat, at));
+        for speed in Speed::ALL {
+            let (plan, results) = deep_run_at(speed);
+            for cols in 20..=100u16 {
+                let at = format!("{speed:?} at {cols}");
+                let (finals, text) = run_plan(&plan, cols, results.clone());
+                let width = usize::from(cols);
+                assert_eq!(finals.len(), 7, "{at}: {finals:#?}");
+                for line in &finals {
+                    assert!(cells(line) <= width, "{at}: {line:?}");
+                }
+                let rows: Vec<&String> = finals
+                    .iter()
+                    .filter(|l| l.contains(" GET ") || l.contains(" OPTIONS "))
+                    .collect();
+                assert_eq!(rows.len(), 4, "{at}: {finals:#?}");
+                // Each column's place, on every row that shows it. Both
+                // sides take 120 ms: the time column says `equal`, or
+                // `0 ms` at `diff`.
+                let pats = ["✓ 200", "│", "equal", "  0 ms", "match", "differs"];
+                let mut places: Vec<(&str, usize)> = Vec::new();
+                for row in &rows {
+                    for pat in pats {
+                        if let Some(at) = column_of(row, pat) {
+                            places.push((pat, at));
+                        }
                     }
                 }
-            }
-            let place = |pat: &str| -> Option<usize> {
-                let mut at = places.iter().filter(|(p, _)| *p == pat).map(|(_, at)| *at);
-                let first = at.next();
-                assert!(at.all(|other| Some(other) == first), "{cols} {pat}: {finals:#?}");
-                first
-            };
-            let [a, divider, matched, differs] = ["✓ 200", "│", "match", "differs"].map(place);
-            if let (Some(matched), Some(differs)) = (matched, differs) {
-                assert_eq!(matched, differs, "{cols}: {finals:#?}");
-            }
-            // The column header the finish prints.
-            let end = last_band(text.as_bytes());
-            let head: Vec<&str> = end.split("\r\n").take_while(|line| !line.is_empty()).collect();
-            let note = head.iter().any(|line| line.starts_with("hidden for width: "));
-            assert_eq!(note, divider.is_none(), "{cols}: {head:#?} {finals:#?}");
-            if let Some(divider) = divider {
-                assert_eq!(column_of(head[0], "│"), Some(divider), "{cols}: {head:#?}");
-                assert_eq!(head.len(), 1, "{cols}: {head:#?}");
-            }
-            if let Some(a) = a {
-                assert_eq!(column_of(head[0], "v1"), Some(a), "{cols}: {head:#?} {finals:#?}");
+                let place = |pat: &str| -> Option<usize> {
+                    let mut place = places.iter().filter(|(p, _)| *p == pat).map(|(_, at)| *at);
+                    let first = place.next();
+                    assert!(place.all(|other| Some(other) == first), "{at} {pat}: {finals:#?}");
+                    first
+                };
+                let [a, divider, equal, zero, matched, differs] = pats.map(place);
+                if let (Some(matched), Some(differs)) = (matched, differs) {
+                    assert_eq!(matched, differs, "{at}: {finals:#?}");
+                }
+                let time = equal.or(zero);
+                let timed = speed != Speed::Off;
+                // Every name whole while the time column is drawn.
+                if time.is_some() {
+                    assert!(rows.iter().all(|row| row.contains("req-0")), "{at}: {finals:#?}");
+                }
+                // The column header the finish prints.
+                let end = last_band(text.as_bytes());
+                let head: Vec<&str> =
+                    end.split("\r\n").take_while(|line| !line.is_empty()).collect();
+                let note = head.iter().find(|line| line.starts_with("hidden for width: "));
+                let hidden = divider.is_none() || (timed && time.is_none());
+                assert_eq!(note.is_some(), hidden, "{at}: {head:#?} {finals:#?}");
+                if let Some(note) = note.filter(|note| !note.ends_with('…')) {
+                    let speed_named = note.ends_with("speed");
+                    assert_eq!(speed_named, timed && time.is_none(), "{at}: {note:?}");
+                }
+                if let Some(divider) = divider {
+                    assert_eq!(column_of(head[0], "│"), Some(divider), "{at}: {head:#?}");
+                    assert_eq!(head.len(), 1 + usize::from(note.is_some()), "{at}: {head:#?}");
+                }
+                if let Some(a) = a {
+                    assert_eq!(column_of(head[0], "v1"), Some(a), "{at}: {head:#?} {finals:#?}");
+                }
             }
         }
+        // The time column goes first: a column short of what a row with it
+        // and its whole name needs, the names are whole and it is gone.
+        let (factor, results) = deep_run_at(Speed::Factor);
+        let (finals, _) = run_plan(&factor, 77, results.clone());
+        assert_eq!(
+            finals[1],
+            "  ✗ GET    req-00      ✓ 200  120 ms  │ ✓ 200  120 ms   equal         differs"
+        );
+        let (finals, text) = run_plan(&factor, 76, results.clone());
+        assert_eq!(
+            finals[1],
+            "  ✗ GET    req-00      ✓ 200  120 ms  │ ✓ 200  120 ms   differs  status, 1…"
+        );
+        let end = last_band(text.as_bytes());
+        let head = format!(
+            "{}env  v1             │ v2\r\nhidden for width: speed\r\n\r\n",
+            " ".repeat(18)
+        );
+        assert!(end.starts_with(&head), "{end:?}");
         // At the floor: neither the deepest row nor the `OPTIONS` row has a
         // name left, and both sides' cells still line up.
+        let (plan, results) = deep_run();
         let (finals, _) = run_plan(&plan, 57, results.clone());
         assert_eq!(
             finals,
@@ -1240,12 +1382,18 @@ mod tests {
     #[test]
     fn the_band_says_what_is_hidden() {
         let (plan, _) = deep_run();
-        for (cols, note) in
-            [(70, None), (56, Some("hidden for width: v2")), (30, Some("hidden for width: v1, v2"))]
-        {
+        let (factor, _) = deep_run_at(Speed::Factor);
+        for (plan, cols, note) in [
+            (&plan, 70, None),
+            (&plan, 56, Some("hidden for width: v2")),
+            (&plan, 30, Some("hidden for width: v1, v2")),
+            (&factor, 77, None),
+            (&factor, 76, Some("hidden for width: speed")),
+            (&factor, 56, Some("hidden for width: v2, speed")),
+        ] {
             let mut out = Vec::new();
             let mut live = live(&mut out, false, cols, 24);
-            live.begin(&plan);
+            live.begin(plan);
             live.tick();
             let band = band_lines(&live);
             let shown = band.iter().find(|line| line.starts_with("hidden for width"));

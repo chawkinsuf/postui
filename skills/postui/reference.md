@@ -303,6 +303,7 @@ shows the request filled in.
 postui suite [--env E] [--against E] [--compare exact|shape] [--brief]
              [--select SELECTOR=OPTION]... [--select-a …]... [--select-b …]...
              [--var NAME=VALUE]... [--var-a …]... [--var-b …]...
+             [--speed factor|diff|both|none]
              [--space S] [-j N] [--plain] [--json] [-o FILE] [--timeout SECS]
 ```
 
@@ -320,8 +321,16 @@ postui suite [--env E] [--against E] [--compare exact|shape] [--brief]
   or deletes something does it on both. Two sides on one server share its
   load, so each is timed while the server also serves the other.
 - A request passes only when both sides pass their checks and the two
-  responses match; two sides that fail alike still fail. Times are shown,
-  never compared. Exit 1 when any request failed.
+  responses match; two sides that fail alike still fail. Times are compared
+  for display only: they never fail a request. Exit 1 when any request
+  failed.
+- `--speed` says how the text shows side B's time against side A's, on
+  each row and in a line under the totals: `factor` (the default, `2.89x
+  slower`, `equal` only when the two are the same to the millisecond),
+  `diff` (`+231 ms`), `both` or `none`. Only requests that passed their
+  checks on both sides are compared. Each side sends a request once, so a
+  row's factor is one sample; the overall one is steadier. The JSON
+  ignores `--speed`.
 - `exact` compares the status, every header (names in any case, a repeated
   header as its values in order) except `date`, `age`, `content-length` and
   `skip_headers`, and the body. A body is JSON only when it is valid UTF-8
@@ -358,12 +367,14 @@ postui suite [--env E] [--against E] [--compare exact|shape] [--brief]
   alone) to see which fields change between calls: those go in the lists.
 - Sides are named by their environments' display names when those differ,
   else `A` and `B`. The text gives a line with each side's name over its
-  columns, then a row a request (each side's status and time, `match`,
-  `differs` or `-` when there was no comparison, the method and slug, and
-  after the slug of one that differs how much: `status, 1 header, 5
-  fields`), each side's send error or failed checks (`<side>: …`) and what
-  differs under it, then the totals and each side's time over the requests
-  that passed their checks on both sides.
+  columns, then a row a request (each side's status and time, the
+  `--speed` columns, `-` where not compared, `match`, `differs` or `-`
+  when there was no comparison, the method and slug, and after the slug of
+  one that differs how much: `status, 1 header, 5 fields`), each side's
+  send error or failed checks (`<side>: …`) and what differs under it,
+  then the totals, each side's time over the requests that passed their
+  checks on both sides, and side B against side A over those (`v2 1.40x
+  slower than v1 overall, slower on 4 requests, faster on 2, equal on 1`).
 - `--brief` prints the rows without the lines under them, a line a
   request. It needs `--against` or `--compare`. The JSON is the same with
   it or without, and is where to read every difference.
@@ -391,11 +402,13 @@ postui suite [--env E] [--against E] [--compare exact|shape] [--brief]
            "line": "body differs at .items[3].email"}
         ],
         "more_differences": 0,
-        "passed": false
+        "passed": false,
+        "faster": "a"
       }
     ],
     "totals": {"requests": 40, "passed": 32, "failed": 8, "elapsed_ms": 14700,
-               "compared_requests": 36, "compared_ms": [14290, 36150]},
+               "compared_requests": 36, "compared_ms": [14290, 36150],
+               "faster": {"a": 20, "b": 15, "same": 1}},
     "warnings": [],
     "output_file": null
   }
@@ -412,3 +425,6 @@ postui suite [--env E] [--against E] [--compare exact|shape] [--brief]
   most 100 are listed; `more_differences` counts the rest.
   `totals.compared_ms` is each side's `elapsed_ms` summed over the
   `compared_requests` that passed their checks on both sides, side A first.
+  A result's `faster` is the side with the smaller `elapsed_ms` (`a`, `b`,
+  or `same` when equal), `null` unless both sides passed their checks;
+  `totals.faster` counts them.

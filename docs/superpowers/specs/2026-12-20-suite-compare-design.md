@@ -46,7 +46,11 @@ faster one side is than the other."
 
 - Judging times. They are shown, never compared ("show only", mine
   (approved)). Each side's own `max_ttfb_ms` / `max_elapsed_ms` checks
-  still apply.
+  still apply. *2026-12-20, #355:* times are now compared for display
+  ("Add a comparison of response time to the suite compare", you), on
+  each row and in the totals; they still never decide `match`, a pass or
+  the exit status, so judging them stays a non-goal. The rules are in
+  `2026-12-20-compare-response-time-design.md`.
 - Sending each request several times, medians, or a "slower than"
   threshold. A later addition if wanted.
 - One side's whole run followed by the other's ("lets start with always
@@ -252,7 +256,9 @@ postui suite [--env <env>] [--against <env>] [--compare exact|shape]
 
 ## 8. What is compared
 
-Times are never compared.
+Times are not part of a comparison. (*2026-12-20, #355:* this read "Times
+are never compared". They are now compared for display, §11 and §12, and
+take no part in `match`.)
 
 ### 8.1 `exact`
 
@@ -571,6 +577,20 @@ main
   The badge and first line as today (wall-clock time). The second line
   is the per-side totals of §7. Then `written to <file>` and the
   warnings, as today.
+- *2026-12-20, #355* (where: mine (approved), 1: A; both forms and the
+  option: you, "A and B, an option for either or both or none i guess";
+  `equal` only when exactly equal: you, "why not just always show x times
+  slower / fast. if its exactly equal, it could say so."; the default
+  `factor`: mine (approved)). **A time column** after side B's cell,
+  before `match` / `differs`, says how side B's time compares with side
+  A's: a factor (`2.89× slower`), a difference (`+231 ms`), both, or
+  none, by `--speed` (default `factor`). It is blank, its width kept, on a
+  row where a side failed its checks, and is not drawn on a row with
+  nothing after its cells. **A third finish line** gives side B against
+  side A over the per-side sums and the counts:
+  `v2 1.40× slower than v1 overall · slower on 4 requests · faster on 2 · equal on 1`.
+  No colour on either. The rules, widths and costs are in
+  `2026-12-20-compare-response-time-design.md`.
 - Ctrl+C, `NO_COLOR`, the hidden cursor, clipping a band row to the
   width and wrapping a final row's lines: as the ordinary live view.
 - *2026-12-20, task #353* (`2026-12-20-compare-table-only-design.md`):
@@ -670,6 +690,11 @@ flag or without.
   `a` and `b` are the two values as short text (`null` for the side that
   lacks it), masked and clipped as a failed check's text is.
 - `compared_ms` is the per-side totals of §7, side A first.
+- *2026-12-20, #355 (mine):* the plain text has the time columns of §11
+  before `match`, in ASCII (`2.89x slower`, `+1199 ms`, `-` where a row is
+  not compared), and the third line under the totals. The JSON ignores
+  `--speed`: each result has `"faster": "a" | "b" | "same"` (`null` when
+  not compared), and `totals` has `"faster": {"a": …, "b": …, "same": …}`.
 
 ## 13. The picker: `-i`
 
@@ -793,12 +818,17 @@ postui suite  my-api
   6. No Shift+Tab is added to step back, and the side is not kept from
      one run to the next: `.postui/suite.toml` (task #350) holds the
      values, not the side.
+- *2026-12-20, task #355 (mine):* while Compare is on, a **Speed** row
+  comes last, under At once: one value, `factor`, `diff`, `both`, `none`,
+  starting at `--speed`, else the last `-i` run's (`.postui/suite.toml`
+  keeps it when not `factor`), else `factor`. It goes with Compare off
+  and comes back at where the form started it.
 - *2026-12-20, task #353* (mine (approved)): while Compare is on, a
-  `Details` row, `shown` or `hidden`, is the last row, below At once. It
-  is `--brief` from the form, and has one value, so it ignores the side
-  as At once does. Like the other rows it starts at the typed `--brief`,
-  else the last `-i` run's value, else `shown` (mine, applying #350's
-  L1).
+  `Details` row, `shown` or `hidden`, is the last row, below At once (and
+  below #355's Speed row since the two merged: mine). It is `--brief`
+  from the form, and has one value, so it ignores the side as At once
+  does. Like the other rows it starts at the typed `--brief`, else the
+  last `-i` run's value, else `shown` (mine, applying #350's L1).
 
 ## 14. Layers that change
 
@@ -886,7 +916,7 @@ the live view; the picker; the docs.
 | C3 | `--jobs N` is N in flight per side | you: "make sure its 3 thread for each environment" |
 | C4 | Neither side ever waits on the other | you: "id rather the requests just keep going" |
 | C5 | Strictness is per run: `exact` or `shape`; default `exact` | mine |
-| C6 | Times are shown, never compared | mine (approved): "show only" |
+| C6 | Times are compared for display (#355), on each row and in the totals; they never decide `match`, a pass, or the exit status | mine (approved): "show only"; amended 2026-12-20 by #355 (you: the task) |
 | C7 | A request passes only when both sides pass their checks and the responses match | you |
 | C8 | No option to pass when both sides fail alike | mine (the user: "maybe that choice could be an option") |
 | C9 | Per-side time totals count only requests whose checks passed on both sides | you |
@@ -907,7 +937,8 @@ the live view; the picker; the docs.
 | C23 | The picker gets a Compare row and two-value rows stepped together or one side at a time; one selected side for the whole form, moved by Tab: both, B, A | you: "set them for both at once if they are the same or to test them individually if needed"; the one side and Tab's order: you (task #351, §13); the rest of the form: mine |
 | C24 | An ordinary run is unchanged | mine |
 | C25 | A column header over the two sides' cells says which side has which settings (#354) | you: "add a header to the columns when the suite compare is running so it's more clear which side is which settings"; at most a few lines ("set a limit for how many rows we show as a table header. Maybe 3 or 5?"), long names clipped ("just use an ellipsis if it's too long"), the header line unchanged ("leave the full header at the top even if it might repeat something in the table headers"): you; its lines, five as the limit, its place at the head of the band and the plain text's label line: mine |
-| C26 | A row that differs says how much (`status, 1 header, 5 fields`); `--brief` prints the table only (task #353, `2026-12-20-compare-table-only-design.md`, T1 to T12) | you: "an option to just keep the simple table as the output instead of including the details of why they differ"; the rest as that spec's table says |
+| C26 | A time column on each row and a line under the totals compare side B's time with side A's: a factor, a difference, both or none by `--speed`, default the factor; `equal` only when exactly equal (#355) | where: mine (approved), 1: A; both forms and the option: you, "A and B, an option for either or both or none i guess"; no band: you, "why not just always show x times slower / fast. if its exactly equal, it could say so."; the default: mine (approved), 1: A; the rest: mine (`2026-12-20-compare-response-time-design.md`) |
+| C27 | A row that differs says how much (`status, 1 header, 5 fields`); `--brief` prints the table only (task #353, `2026-12-20-compare-table-only-design.md`, T1 to T12) | you: "an option to just keep the simple table as the output instead of including the details of why they differ"; the rest as that spec's table says |
 
 ## 18. `mine` choices, for veto
 

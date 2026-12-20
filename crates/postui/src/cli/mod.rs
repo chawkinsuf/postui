@@ -24,7 +24,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 pub use run::{Filter, RunOpts, Shown};
-pub use suite::compare::CompareOpts;
+pub use suite::compare::{CompareOpts, Speed};
 
 /// The `--timeout` a send gets when none is given.
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -314,6 +314,7 @@ usage: postui suite [-p <dir|name>] [--space <space>] [--env <env>]
                     [--select <sel>=<opt>]... [--var <name>=<value>]...
                     [--select-a …]... [--select-b …]...
                     [--var-a …]... [--var-b …]...
+                    [--speed factor|diff|both|none]
                     [-j <n>] [-i] [--plain]
                     [-o <file>] [--timeout <secs>] [--show-secrets] [--json]
 
@@ -354,6 +355,12 @@ and has what differs under it; --brief prints the rows alone.
                             as --select, on side A or side B only
   --var-a, --var-b <name>=<value>
                             as --var, on side A or side B only
+  --speed factor|diff|both|none
+                            how a compare run shows side B's time against
+                            side A's, on each row and in the totals: as a
+                            factor (2.89× slower; the default), a difference
+                            (+231 ms), both, or not at all. Only shown: a
+                            time never fails a request
   -j, --jobs <n>            send up to <n> requests at once (default: 1);
                             requests that depend on each other may race
   -i, --interactive         pick the environment, space, selector options
@@ -530,7 +537,7 @@ const SPECS: [Spec; 13] = [
     Spec { name: "init",     flags: &["--json", "--name"],                                                                                                                                      positional: Some(Positional::Dir),     usage: INIT_USAGE },
     Spec { name: "run",      flags: &["--project", "--json", "--env", "--select", "--var", "--show-secrets", "--timeout", "--jq", "--view", "--output", "--dry-run", "--include", "--verbose"], positional: Some(Positional::Request), usage: RUN_USAGE },
     Spec { name: "suite",    flags: &["--project", "--json", "--space", "--env", "--select", "--var", "--show-secrets", "--timeout", "--output", "--jobs", "--interactive", "--plain",
-                                      "--against", "--compare", "--select-a", "--select-b", "--var-a", "--var-b", "--brief"],                                                                   positional: None,                      usage: SUITE_USAGE },
+                                      "--against", "--compare", "--select-a", "--select-b", "--var-a", "--var-b", "--speed", "--brief"],                                                        positional: None,                      usage: SUITE_USAGE },
     Spec { name: "edit begin",  flags: &["--project", "--json", "--note"],                                                                                                                      positional: None,                      usage: EDIT_BEGIN_USAGE },
     Spec { name: "edit end",    flags: &["--project", "--json", "--force"],                                                                                                                     positional: None,                      usage: EDIT_END_USAGE },
     Spec { name: "edit status", flags: &["--project", "--json"],                                                                                                                                positional: None,                      usage: EDIT_STATUS_USAGE },
@@ -650,6 +657,7 @@ pub fn parse(args: &[OsString]) -> Result<Parsed, String> {
             typed: suite::Typed {
                 jobs: options.jobs.is_some(),
                 compare: options.compare.is_some(),
+                speed: options.speed.is_some(),
             },
         },
         "edit begin" => Command::EditBegin { g, note: options.note },
@@ -736,9 +744,10 @@ fn sides(o: &Options, opts: RunOpts) -> Result<(RunOpts, Option<Box<CompareOpts>
         ("--var-b", &o.vars_b),
     ];
     if o.against.is_none() && o.compare.is_none() {
-        // `--brief` shortens a compare run's rows; an ordinary run has no
-        // such rows (task #353, T9).
+        // `--speed` and `--brief` are about a compare run's rows; an
+        // ordinary run has no such rows (task #353, T9).
         let given = one_side.iter().find(|(_, given)| !given.is_empty()).map(|(flag, _)| *flag);
+        let given = given.or(o.speed.is_some().then_some("--speed"));
         return match given.or(o.brief.then_some("--brief")) {
             Some(flag) => Err(format!("{flag} needs a compare run: give --against or --compare")),
             None => Ok((opts, None)),
@@ -748,6 +757,11 @@ fn sides(o: &Options, opts: RunOpts) -> Result<(RunOpts, Option<Box<CompareOpts>
         None => Strictness::Exact,
         Some(word) => Strictness::parse(word)
             .ok_or_else(|| format!("--compare takes exact or shape, not '{word}'"))?,
+    };
+    let speed = match o.speed.as_deref() {
+        None => Speed::default(),
+        Some(word) => Speed::parse(word)
+            .ok_or_else(|| format!("--speed takes factor, diff, both or none, not '{word}'"))?,
     };
     let side = |label: &str, selects: &[(String, String)], vars: &[(String, String)]| {
         Ok::<_, String>(RunOpts {
@@ -767,7 +781,7 @@ fn sides(o: &Options, opts: RunOpts) -> Result<(RunOpts, Option<Box<CompareOpts>
     }
     let (against, selects_b) = (o.against.clone(), o.selects_b.clone());
     let brief = o.brief;
-    let compare = CompareOpts { strictness, b, one_side_vars, against, selects_b, brief };
+    let compare = CompareOpts { strictness, b, one_side_vars, against, selects_b, speed, brief };
     Ok((a, Some(Box::new(compare))))
 }
 
@@ -823,6 +837,7 @@ struct Options {
     vars_b: Vec<(String, String)>,
     against: Option<String>,
     compare: Option<String>,
+    speed: Option<String>,
     /// `--brief`: a compare run's rows alone; [`sides`] refuses it on an
     /// ordinary run.
     brief: bool,
@@ -976,6 +991,7 @@ fn scan(spec: &Spec, args: &[&OsString]) -> Result<Options, String> {
             "--project" => &mut o.project,
             "--against" => &mut o.against,
             "--compare" => &mut o.compare,
+            "--speed" => &mut o.speed,
             "--space" => &mut o.space,
             "--env" => &mut o.env,
             "--jq" => &mut o.jq,
@@ -1713,6 +1729,43 @@ mod tests {
         for flag in ["--against", "--compare", "--select-a", "--select-b", "--var-a", "--var-b"] {
             assert_eq!(err(&["run", "a", flag, "x"]), format!("unknown option '{flag}'"));
         }
+    }
+
+    /// #355 (R5, R6): `--speed` picks what a compare run shows of the two
+    /// times, `factor` when not given; it needs a compare run.
+    #[test]
+    fn suite_speed_flag() {
+        let speed = |args: &[&str]| compare_parts(args).1.expect("a compare run").speed;
+        assert_eq!(speed(&["suite", "--against", "v2"]), Speed::Factor);
+        for (word, want) in [
+            ("factor", Speed::Factor),
+            ("diff", Speed::Diff),
+            ("both", Speed::Both),
+            ("none", Speed::Off),
+        ] {
+            assert_eq!(speed(&["suite", "--against", "v2", "--speed", word]), want);
+            assert_eq!(speed(&["suite", "--compare", "shape", &format!("--speed={word}")]), want);
+        }
+        // With `--json`, which ignores it.
+        assert_eq!(
+            speed(&["suite", "--compare", "exact", "--speed", "diff", "--json"]),
+            Speed::Diff
+        );
+        let err = |args: &[&str]| parsed(args).unwrap_err();
+        assert_eq!(
+            err(&["suite", "--speed", "both"]),
+            "--speed needs a compare run: give --against or --compare"
+        );
+        assert_eq!(
+            err(&["suite", "--against", "v2", "--speed", "fast"]),
+            "--speed takes factor, diff, both or none, not 'fast'"
+        );
+        assert_eq!(
+            err(&["suite", "--against", "v2", "--speed", "diff", "--speed", "both"]),
+            "--speed is given twice"
+        );
+        assert_eq!(err(&["suite", "--against", "v2", "--speed"]), "--speed needs a value");
+        assert_eq!(err(&["run", "a", "--speed", "diff"]), "unknown option '--speed'");
     }
 
     #[test]

@@ -24,6 +24,10 @@ pub struct SuitePicks {
     /// How many requests went at once.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub jobs: Option<usize>,
+    /// A compare run's `--speed`, as the flag spells it; none for the
+    /// default, and for an ordinary run (task #355).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub speed: Option<String>,
     /// A compare run's `--brief`: its Details row at `hidden`.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub brief: bool,
@@ -82,6 +86,7 @@ mod tests {
             compare: Some("shape".into()),
             space: Some("auth".into()),
             jobs: Some(3),
+            speed: Some("both".into()),
             brief: true,
             a: side("dev", &[("region", "east"), ("customer", "acme")]),
             b: Some(side("qa", &[("region", "west")])),
@@ -97,13 +102,15 @@ mod tests {
         Project::write_suite_picks(dir.path(), &compare_run()).unwrap();
         assert_eq!(
             read(&dir, ".postui/suite.toml").unwrap(),
-            "compare = \"shape\"\nspace = \"auth\"\njobs = 3\nbrief = true\n\n[a]\nenvironment = \"dev\"\n\n\
+            "compare = \"shape\"\nspace = \"auth\"\njobs = 3\nspeed = \"both\"\nbrief = true\n\n\
+             [a]\nenvironment = \"dev\"\n\n\
              [a.selections]\nregion = \"east\"\ncustomer = \"acme\"\n\n[b]\n\
              environment = \"qa\"\n\n[b.selections]\nregion = \"west\"\n"
         );
         assert_eq!(Project::read_suite_picks(dir.path()).unwrap(), Some(compare_run()));
         // A later run replaces it whole: an ordinary one has no `compare`,
-        // no `space` for all of them, no side B and no `brief`.
+        // no `space` for all of them, no `speed`, no side B and no
+        // `brief`.
         let ordinary = SuitePicks { jobs: Some(1), a: side("dev", &[]), ..SuitePicks::default() };
         Project::write_suite_picks(dir.path(), &ordinary).unwrap();
         let text = read(&dir, SUITE_TOML).unwrap();

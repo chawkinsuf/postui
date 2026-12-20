@@ -260,13 +260,27 @@ that side, never its value). It has five lines at most and clips a long
 name with `…`; the first line of the run names each of them in full, side
 A left of each `↔`. When the run is over the header stays under the rows.
 The totals end with each side's time over the requests that passed their
-checks on both sides. Times are shown, never compared. In `-i`, the Compare
+checks on both sides.
+
+Between side B's cell and `match`, each row says how side B's time compares
+with side A's: `2.89× slower`, `3.36× faster`, or `equal` when the two are
+the same to the millisecond. `--speed diff` shows the difference instead
+(`+231 ms`), `--speed both` shows the two, and `--speed none` neither. A row
+where a side failed its checks gets no comparison. A last line under the
+totals says the same over the whole run (`v2 1.40× slower than v1 overall`)
+and on how many requests side B was slower, faster or equal. Times are only
+shown: they never make a request fail. Each side sends a request once, so
+one row's factor carries the network's jitter and can tip the other way on
+the next run with nothing changed; the overall factor is the steadiest
+number a run gives.
+
+In `-i`, the Compare
 row turns a compare run on, and the rows with two values change on both
 sides at once. Tab on such a row moves to side B alone, then side A alone,
 then both again, and the other rows follow: the side stays as you move
 between them, until the next Tab. On the cursor's row, the value on that
 side, or both, is highlighted and keeps its `‹ ›` arrows. On both, a row whose two values differ takes side A's
-next value on both sides.
+next value on both sides. A Speed row, after At once, picks what `--speed` does.
 
 `--brief` prints the rows alone, one line a request:
 
@@ -278,8 +292,9 @@ Nothing goes under a row then: not what differs, not a failed check, not
 why a side was not sent. Run it again without `--brief`, or with `--json`,
 to see those. On a terminal too narrow for the rows they don't wrap, and
 their columns still line up: how much differs is left out first, then the
-names are shortened, all alike, then side B's column is left out, then
-side A's, and a line under the header says which are hidden. Past that
+time column, then the names are shortened, all alike, then side B's
+column is left out, then side A's, and a line under the header says which
+are hidden. Past that
 the end of each row is cut.
 `--plain` and `-o` always have the whole row. `--json` is the same with
 `--brief` or without. In `-i`, the Details row (`shown` or `hidden`) sets it.
