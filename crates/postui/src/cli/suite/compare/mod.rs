@@ -283,25 +283,29 @@ struct Pairs {
 }
 
 impl Pairs {
+    /// A request whose file can't be read, read before the other side
+    /// started it: its result is both sides' at once (§6), and the other
+    /// side passes over it.
+    fn unreadable(&mut self, landed: Landed, watch: &mut dyn CompareWatch) {
+        let Landed { index, result, .. } = landed;
+        self.pending[index].done = true;
+        watch.landed(Side::A, index, &result);
+        watch.landed(Side::B, index, &result);
+        self.finish(index, [result.clone(), result], None, watch);
+    }
+
+    /// Whether request `index` has both sides' results: it is being
+    /// compared or has finished.
+    fn done(&self, index: usize) -> bool {
+        self.pending[index].done
+    }
+
     /// `side`'s result for a request. The second side to land starts the
     /// comparison when both have a response, else finishes the request.
     fn land(&mut self, side: Side, landed: Landed, watch: &mut dyn CompareWatch) {
         let Landed { index, mut result, kept, compare } = landed;
         let pending = &mut self.pending[index];
-        // The other side found the file unreadable, which was this side's
-        // result too.
-        if pending.done {
-            return;
-        }
         result.url = result.url.map(|url| self.mask.apply(&url));
-        if result.method.is_none() && pending.sides.iter().all(Option::is_none) {
-            // A request that can't be read is both sides' result at once.
-            pending.done = true;
-            watch.landed(Side::A, index, &result);
-            watch.landed(Side::B, index, &result);
-            self.finish(index, [result.clone(), result], None, watch);
-            return;
-        }
         watch.landed(side, index, &result);
         pending.sides[at(side)] = Some(result);
         pending.kept[at(side)] = kept;
@@ -446,10 +450,30 @@ pub async fn compare_suite(
     loop {
         // Each side starts what it has room for, whatever the other side is
         // doing (C3, C4).
-        for (side, run) in [(Side::A, &mut ra), (Side::B, &mut rb)] {
-            while run.in_flight() < jobs && run.next().is_some() {
+        for side in [Side::A, Side::B] {
+            let (run, other) = match side {
+                Side::A => (&mut ra, &rb),
+                Side::B => (&mut rb, &ra),
+            };
+            while run.in_flight() < jobs
+                && let Some(index) = run.next()
+            {
+                // The other side read the file first and it couldn't be
+                // read: that was this side's result too.
+                if pairs.done(index) {
+                    run.skip();
+                    continue;
+                }
                 match run.start_next() {
                     Step::Started { index, .. } => watch.started(side, index),
+                    // The file can be edited between the two sides' reads,
+                    // so one side's read stands for both only while the
+                    // other hasn't read it.
+                    Step::Landed(landed)
+                        if landed.result.method.is_none() && !other.reached(index) =>
+                    {
+                        pairs.unreadable(*landed, watch)
+                    }
                     Step::Landed(landed) => pairs.land(side, *landed, watch),
                 }
             }
@@ -1186,6 +1210,90 @@ mod tests {
         assert!(!under.iter().any(|l| l.starts_with("v1: ") || l.starts_with("v2: ")), "{under:?}");
         let under = report.results[1].under(report.labels());
         assert!(under[0].starts_with("v1: ") && under[1].starts_with("v2: "), "{under:?}");
+    }
+
+    /// A [`Recorder`] that writes `file` as someone editing it during the
+    /// run would: each of `edits` (event, text) when it is told that event.
+    struct Rewrite {
+        recorder: Recorder,
+        file: PathBuf,
+        edits: Vec<(&'static str, &'static str)>,
+    }
+
+    impl Rewrite {
+        fn heard(&self) {
+            let last = self.recorder.events.last().map(String::as_str);
+            for (on, text) in &self.edits {
+                if last == Some(*on) {
+                    std::fs::write(&self.file, text).unwrap();
+                }
+            }
+        }
+    }
+
+    impl CompareWatch for Rewrite {
+        fn begin(&mut self, plan: &ComparePlan) {
+            self.recorder.begin(plan);
+            self.heard();
+        }
+        fn started(&mut self, side: Side, index: usize) {
+            self.recorder.started(side, index);
+            self.heard();
+        }
+        fn landed(&mut self, side: Side, index: usize, result: &SuiteResult) {
+            self.recorder.landed(side, index, result);
+            self.heard();
+        }
+        fn finished(&mut self, index: usize, result: &CompareResult) {
+            self.recorder.finished(index, result);
+        }
+    }
+
+    /// §6: a file that breaks after side A has sent it is side B's result
+    /// only; side A's response still lands.
+    #[tokio::test]
+    async fn a_file_that_breaks_after_one_side_sent_it() {
+        let (a, at_a) = arrivals(Duration::from_millis(100)).await;
+        let (b, at_b) = arrivals(Duration::ZERO).await;
+        let dir = tempfile::tempdir().unwrap();
+        two_sided(dir.path(), &a.uri(), &b.uri(), &[("x", "")]);
+        let file = dir.path().join("requests/main/x.toml");
+        let edits = vec![("started A 0", "nope = [")];
+        let mut watch = Rewrite { recorder: Recorder::default(), file, edits };
+        let report = run(dir.path(), &opts("v1"), &against("v2"), 1, &mut watch).await;
+        let [r] = report.results.as_slice() else { panic!("{}", report.results.len()) };
+        assert_eq!(r.sides[0].status, Some(200));
+        assert_eq!(r.sides[0].error, None);
+        assert_eq!(r.sides[1].status, None);
+        let error = r.sides[1].error.as_deref().unwrap_or_default();
+        assert!(error.contains("TOML parse error"), "{error}");
+        assert!(r.comparison.is_none());
+        assert_eq!((at_a.lock().unwrap().len(), at_b.lock().unwrap().len()), (1, 0));
+        for event in ["landed A 0", "landed B 0", "finished 0 main/x"] {
+            let events = &watch.recorder.events;
+            assert_eq!(events.iter().filter(|e| *e == event).count(), 1, "{events:?}");
+        }
+    }
+
+    /// §6: a file that breaks once the run has begun, read by side A first,
+    /// is side B's result too: side B doesn't read it, even once it has been
+    /// mended.
+    #[tokio::test]
+    async fn a_file_mended_after_one_side_found_it_broken() {
+        let (a, _) = arrivals(Duration::ZERO).await;
+        let (b, at_b) = arrivals(Duration::ZERO).await;
+        let dir = tempfile::tempdir().unwrap();
+        two_sided(dir.path(), &a.uri(), &b.uri(), &[("x", "")]);
+        let file = dir.path().join("requests/main/x.toml");
+        let mended = "method = \"GET\"\nurl = \"{{base}}/x\"\n";
+        let edits = vec![("begin", "nope = ["), ("landed A 0", mended)];
+        let mut watch = Rewrite { recorder: Recorder::default(), file, edits };
+        let report = run(dir.path(), &opts("v1"), &against("v2"), 1, &mut watch).await;
+        let [r] = report.results.as_slice() else { panic!("{}", report.results.len()) };
+        assert!(r.unreadable());
+        assert_eq!(at_b.lock().unwrap().len(), 0);
+        let events = &watch.recorder.events;
+        assert!(!events.iter().any(|e| e.starts_with("started")), "{events:?}");
     }
 
     /// §4: a `--select` whose option is missing on one side is the error it

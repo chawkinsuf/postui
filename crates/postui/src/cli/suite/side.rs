@@ -86,6 +86,17 @@ impl SideRun {
         self.flight.len()
     }
 
+    /// Whether this side has come to request `index`: read it, or passed
+    /// over it.
+    pub(super) fn reached(&self, index: usize) -> bool {
+        index < self.next
+    }
+
+    /// Passes over the next request without reading it.
+    pub(super) fn skip(&mut self) {
+        self.next += 1;
+    }
+
     /// Prepares the next request and sends it (`Started`), or gives its
     /// result at once when it can't be read or prepared (`Landed`).
     /// Requests start in sidebar order. Preparing needs the session, so it

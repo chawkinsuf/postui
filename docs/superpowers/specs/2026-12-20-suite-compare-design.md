@@ -206,6 +206,12 @@ postui suite [--env <env>] [--against <env>] [--compare exact|shape]
 - A request that can't be read is both sides' result at once. A request
   one side can't prepare (a variable with no value there) or can't send
   is that side's result; the other side still sends it.
+- *2026-12-20, review round 1 (mine):* each side reads a request's file
+  when it comes to it, so the file can change between the two reads. A
+  file that can't be read is both sides' result only when the other side
+  hasn't read it yet, and the other side then doesn't read it. Once the
+  other side has read it, the read that failed is only its own side's
+  result, and the request has no comparison.
 - Each side's result is what an ordinary run would give: status, times,
   size, error, and its `[checks]`.
 - **When both sides of a request have a response, the two are
