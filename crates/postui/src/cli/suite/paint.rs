@@ -67,12 +67,12 @@ pub(super) const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴"
 const NAME_CAP: usize = 32;
 /// Method column width: `OPTIONS` is the longest and is seven, but the
 /// sidebar's rows pad to six (spec §5.1).
-const METHOD_COL: usize = 6;
+pub(super) const METHOD_COL: usize = 6;
 /// Width of the time and size columns: every [`time`] under 1000 s and
 /// every [`size`] under 1000 MB fits it (spec §5.1's fixed-width forms).
-const NUM_COL: usize = 6;
+pub(super) const NUM_COL: usize = 6;
 /// Width of the status column.
-const STATUS_COL: usize = 3;
+pub(super) const STATUS_COL: usize = 3;
 
 /// The SGR parameter for `tone`.
 pub(super) fn sgr(tone: Tone) -> &'static str {
@@ -124,7 +124,7 @@ pub(super) fn width(segs: &[Seg]) -> usize {
 /// `text` cut to at most `cols` columns: whole graphemes, the last column an
 /// `…` when something was cut. Empty when nothing but spaces would come
 /// before the `…`.
-fn clip(text: &str, cols: usize) -> String {
+pub(super) fn clip(text: &str, cols: usize) -> String {
     if cells(text) <= cols {
         return text.to_string();
     }
@@ -172,15 +172,15 @@ pub(super) fn name_column(lines: &[Line]) -> usize {
         .min(NAME_CAP)
 }
 
-fn seg(text: impl Into<String>, tone: Option<Tone>, shrink: u8) -> Seg {
+pub(super) fn seg(text: impl Into<String>, tone: Option<Tone>, shrink: u8) -> Seg {
     Seg::new(text, tone, shrink)
 }
 
-fn plain(text: impl Into<String>) -> Seg {
+pub(super) fn plain(text: impl Into<String>) -> Seg {
     seg(text, None, 0)
 }
 
-fn toned(text: impl Into<String>, tone: Tone) -> Seg {
+pub(super) fn toned(text: impl Into<String>, tone: Tone) -> Seg {
     seg(text, Some(tone), 0)
 }
 
@@ -190,7 +190,7 @@ pub(super) fn pad_right(text: &str, cols: usize) -> String {
 }
 
 /// `text` padded with spaces on the left to `cols` display columns.
-fn pad_left(text: &str, cols: usize) -> String {
+pub(super) fn pad_left(text: &str, cols: usize) -> String {
     format!("{}{text}", " ".repeat(cols.saturating_sub(cells(text))))
 }
 
@@ -220,7 +220,7 @@ pub(super) fn printable(text: &str) -> String {
 
 /// The colour of a sent row's status: by its status check's verdict when
 /// it has one (a 404 it expects is good), else by the code.
-fn status_tone(status: u16, checks: &[ShownCheck]) -> Tone {
+pub(super) fn status_tone(status: u16, checks: &[ShownCheck]) -> Tone {
     match (status_check(checks), status) {
         (Some(true), _) | (None, ..300) => Tone::Ok,
         (Some(false), _) => Tone::Bad,

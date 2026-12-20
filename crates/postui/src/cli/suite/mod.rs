@@ -35,7 +35,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::time::MissedTickBehavior;
 
-pub(super) use compare::{QuietCompare, compare_suite};
+pub(super) use compare::{CompareLive, QuietCompare, compare_suite};
 pub(super) use live::{FileNote, Live};
 pub(super) use picker::{Picked, pick};
 

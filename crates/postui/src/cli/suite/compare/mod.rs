@@ -5,6 +5,12 @@
 //! side's result, whether the two match and what differs (§7, §10, §12).
 //! Every string in it has been through both sides' masks (§5).
 
+mod board;
+mod live;
+mod paint;
+
+pub(in crate::cli) use live::CompareLive;
+
 use super::outline::Line;
 use super::side::{Kept, Landed, SideRun, Step};
 use super::{NOT_LOCAL, Reported, SuiteResult, listing, nested, slugs_of};
@@ -625,10 +631,6 @@ impl CompareReport {
     /// How output names the two sides (§5).
     pub(in crate::cli) fn labels(&self) -> &[String; 2] {
         &self.labels
-    }
-
-    pub(in crate::cli) fn results(&self) -> &[CompareResult] {
-        &self.results
     }
 
     /// How many requests passed their checks on both sides, and each

@@ -1010,9 +1010,12 @@ pub async fn run(cmd: Command) -> ExitCode {
             } else {
                 (space, opts, jobs)
             };
-            // A compare run has no live view: at a terminal too, its report
-            // is printed once at the end.
+            let mode = suite::mode(g.json, plain, stdout_tty, term.as_deref(), no_color.as_deref());
             if let Some(compare) = &compare {
+                if let suite::Mode::Live { color } = mode {
+                    let (space, output) = (space.as_deref(), output.as_deref());
+                    return live_compare(&g, space, &opts, compare, output, jobs, color).await;
+                }
                 let watch = &mut suite::QuietCompare;
                 let cancel = std::future::pending();
                 return match suite::compare_suite(
@@ -1030,7 +1033,6 @@ pub async fn run(cmd: Command) -> ExitCode {
                     Err(e) => out::fail(&e, g.json),
                 };
             }
-            let mode = suite::mode(g.json, plain, stdout_tty, term.as_deref(), no_color.as_deref());
             if let suite::Mode::Live { color } = mode {
                 return live_suite(&g, space.as_deref(), &opts, output.as_deref(), jobs, color)
                     .await;
@@ -1115,16 +1117,56 @@ async fn live_suite(
     jobs: usize,
     color: bool,
 ) -> ExitCode {
-    // 80×24 if the terminal can't say: the size of the view, not the run.
-    let size = Box::new(|| crossterm::terminal::size().unwrap_or((80, 24)));
-    let mut live = suite::Live::new(std::io::stdout(), color, size);
-    // Ctrl+C cancels the run (spec §5.4). Polled once now, so its handler
-    // is set before the view hides the cursor: from here a Ctrl+C ends the
-    // run, not the process. Without a handler nothing cancels the run,
-    // rather than its being cancelled at once.
-    let mut ctrl_c = std::pin::pin!(tokio::signal::ctrl_c());
+    let mut live = suite::Live::new(std::io::stdout(), color, terminal_size());
+    let cancel = ctrl_c_cancels().await;
+    let (mut report, mask) = match suite::suite(g, space, opts, jobs, &mut live, cancel).await {
+        Ok(done) => done,
+        Err(e) => return out::fail(&e, g.json),
+    };
+    let note = live_output(&mut report, &mask, output);
+    live.finish(&report, note);
+    live_status(&report)
+}
+
+/// `postui suite` comparing two sides at a terminal: the compare live view
+/// on stdout while the run goes, Ctrl+C cancelling it and `-o` given the
+/// plain text once it is over, as [`live_suite`] (suite compare spec
+/// 2026-12-20 §11).
+async fn live_compare(
+    g: &Global,
+    space: Option<&str>,
+    opts: &RunOpts,
+    compare: &CompareOpts,
+    output: Option<&std::path::Path>,
+    jobs: usize,
+    color: bool,
+) -> ExitCode {
+    let mut live = suite::CompareLive::new(std::io::stdout(), color, terminal_size());
+    let cancel = ctrl_c_cancels().await;
+    let run = suite::compare_suite(g, space, opts, compare, jobs, &mut live, cancel).await;
+    let (mut report, mask) = match run {
+        Ok(done) => done,
+        Err(e) => return out::fail(&e, g.json),
+    };
+    let note = live_output(&mut report, &mask, output);
+    live.finish(&report, note);
+    live_status(&report)
+}
+
+/// The terminal's (columns, rows), read when the live view redraws; 80×24
+/// if the terminal can't say: the size of the view, not the run.
+fn terminal_size() -> Box<dyn Fn() -> (u16, u16)> {
+    Box::new(|| crossterm::terminal::size().unwrap_or((80, 24)))
+}
+
+/// What cancels a live run: Ctrl+C (spec 2026-11-13 §5.4). Polled once
+/// now, so its handler is set before the view hides the cursor: from here a
+/// Ctrl+C ends the run, not the process. Without a handler nothing cancels
+/// the run, rather than its being cancelled at once.
+async fn ctrl_c_cancels() -> impl std::future::Future<Output = ()> {
+    let mut ctrl_c = Box::pin(tokio::signal::ctrl_c());
     let first = futures::poll!(ctrl_c.as_mut());
-    let cancel = async move {
+    async move {
         let pressed = match first {
             std::task::Poll::Ready(pressed) => pressed,
             std::task::Poll::Pending => ctrl_c.await,
@@ -1132,12 +1174,18 @@ async fn live_suite(
         if pressed.is_err() {
             std::future::pending::<()>().await;
         }
-    };
-    let (mut report, mask) = match suite::suite(g, space, opts, jobs, &mut live, cancel).await {
-        Ok(done) => done,
-        Err(e) => return out::fail(&e, g.json),
-    };
-    let note = match output {
+    }
+}
+
+/// A live run's `-o`: the plain report written to `output` once the run is
+/// over, and what the finish says of it. `mask` masks a failed write's
+/// message.
+fn live_output<R: suite::Reported>(
+    report: &mut R,
+    mask: &Mask,
+    output: Option<&std::path::Path>,
+) -> suite::FileNote {
+    match output {
         None => suite::FileNote::None,
         // A cancelled run writes nothing; a file there from an earlier run
         // stays as it was (spec §5.4).
@@ -1159,8 +1207,12 @@ async fn live_suite(
                 }
             }
         }
-    };
-    live.finish(&report, note);
+    }
+}
+
+/// The status a live run ends with: 130 when Ctrl+C cancelled it, as a
+/// shell gives a command it interrupted, else the report's.
+fn live_status<R: suite::Reported>(report: &R) -> ExitCode {
     if report.cancelled() { ExitCode::from(suite::INTERRUPTED) } else { report.status() }
 }
 
