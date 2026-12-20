@@ -161,7 +161,7 @@ stay mine (§8).
 | T9 | Compare runs only. On an ordinary run `--brief` is a usage error naming `--against` and `--compare`, as `--select-a` is | mine |
 | T10 | `suite -i` gets a `Details` row, `shown` or `hidden`, listed last and only while Compare is on | mine (approved), 2026-12-20, 4: A. Not picked: no row, the flag only |
 | T10a | Like the form's other rows, the Details row starts at a typed `--brief`, else at the last `-i` run's value, else `shown`, and Enter keeps it in `.postui/suite.toml` (`brief = true`, written only when `hidden`) | mine (amended, review round 2), applying #350's L1 (you: "it should prefill the last settings that were used") and L3 |
-| T11 | The description is the last thing on its row, so no column moves. Without `--brief` nothing else changes: a row still being redrawn that is too wide loses the description first, ending in `…`, then its name, then is cut at the edge, and a row printed for good wraps. With `--brief` every row is one line and the columns line up: the name column narrows for all the rows alike (of a level, before #354's single lead), a longer name ending in `…`, until a row fits through `differs`; the description gets the room left after `differs`, ending in `…`, or is left out; a terminal narrower than the other columns has no name column and cuts each row at its edge | T3a applied to a row too wide: mine. The rest: mine |
+| T11 | The description is the last thing on its row, so no column moves. Without `--brief` nothing else changes: a row still being redrawn that is too wide loses the description first, ending in `…`, then its name, then is cut at the edge, and a row printed for good wraps. With `--brief` every row is one line and its columns line up at every width, under the column header. On a terminal too narrow: the description gets the room left after `differs`, ending in `…`, or is left out; then the rows' lead narrows for every row alike, a longer name ending in `…`, but never below the widest indent and method a row has (the deepest row's, or an `OPTIONS` row's), where that row has no name; then whole columns are left out, side B's cells and then side A's, and the lead takes back the room they leave; a line under the column header says what is hidden (`hidden for width: v2`). A terminal too narrow even for that cuts every row at its edge, at the one lead (amended, review round 3) | you, 2026-12-20, comment 1580: "I think it would be best of we made them line up. i think of how the duckdb client always makes the table fit and just leaves out info if it has to. we can put a warning or something like, note some columns are hidden for width." The floor at the widest indent and method: mine (approved), option A of comment 1579. Which columns go and in what order, the note's place and words, and the cut past that: mine |
 | T12 | The finish (totals, per-side times, `written to`, warnings) is unchanged | mine |
 
 ### The description (T4, T6, T7)
@@ -206,7 +206,8 @@ line, and rows whose columns no longer line up. So with `--brief`:
   `…`, or is left out when there is none. It is last, so cutting it
   moves nothing.
 - On a terminal narrower than those 51 columns and the indent there is
-  no name column, and each row is cut at the terminal's edge.
+  no name column, and each row is cut at the terminal's edge. (Amended in
+  review round 3, below: whole columns are left out first.)
 - The rows still being redrawn are laid out the same way, so a row does
   not shift when it is printed for good.
 
@@ -223,7 +224,8 @@ cut in the scrollback when the terminal is widened afterwards. The
 description is the first to go; names are then shortened, on every row
 of the level and not only the widest; on a terminal narrower than the
 other columns the names are gone, and then the end of each row: the
-`match`/`differs` word and side B's cell. The plain text, `-o`'s file
+`match`/`differs` word and side B's cell (since review round 3: whole
+columns go first, below). The plain text, `-o`'s file
 and the JSON always hold the whole row.
 
 Without `--brief` the lines under a row are printed, the output is not a
@@ -235,11 +237,60 @@ cells start in one column at every depth, under a column header. With
 `--brief` it is that lead that narrows to what the terminal leaves
 (`paint::lead_room`: 45 columns through `differs`), for every row alike
 rather than per level, and the column header is drawn for the same lead,
-so its `│` stays over the rows' (mine). Where the lead is narrower than a
+so its `│` stays over the rows' (mine). ~~Where the lead is narrower than a
 row's indent and method, that row has no name and is cut at the edge,
 and its cells no longer line up with the header's; that is the terminal
-narrower than the other columns, above. The plain text's label line
+narrower than the other columns, above.~~ Struck by review round 3
+(below): the lead had no floor, so rows at different depths, or an
+`OPTIONS` row beside `GET`s, left each other's columns on terminals where
+all of them could still have lined up. The plain text's label line
 (#354) stays over its rows with `--brief`: it is the table's heading.
+
+*Amended 2026-12-20, review round 3, on the user's answer (comment
+1580).* Round 3 found the rows coming apart below the deepest row's
+width, and that `fit` still shortened a row's name on a row too wide but
+not on a `match` row beside it. Asked whether the rows should always line
+up (A) or the spec be reworded (B), the user wrote (you): "I think it
+would be best of we made them line up. i think of how the duckdb client
+always makes the table fit and just leaves out info if it has to. we can
+put a warning or something like, note some columns are hidden for width.
+honestly, i might want that even without —brief." The last sentence,
+rows without `--brief`, is #356's, not this task's. So with `--brief`
+(`paint::Layout`):
+
+- The lead narrows as before, but no further than the widest indent and
+  method of any row (its floor: the deepest row's, or one column more for
+  an `OPTIONS` row), where that row has no name (mine (approved), A).
+- Past that, whole columns are left out, as the duckdb client leaves
+  them out: side B's cells first, then side A's (mine). Each time, the
+  lead takes back what room the column leaves, up to the names' own
+  width, so the names may grow again. `match`/`differs`, the icon and the
+  method stay: the first two say how the request did, and are what is
+  left last. The column header leaves out the same columns; with neither
+  side's cells there is nothing for it to stand over, and it has no line
+  but the note (mine).
+- When a column is left out, the column header ends in a dim line
+  `hidden for width: v2` (or `v1, v2`), the side labels of the cells left
+  out, in the band and in the header the finish prints (mine). A
+  description cut or left out, and names shortened, are not counted: a
+  row still has them, or `differs` says there is more. On a terminal too
+  short for the whole column header the note is its last line, so it goes
+  first.
+- A terminal too narrow for the lead's floor and `match`/`differs` cuts
+  every row at its edge (mine). The lead is one width for every row, so
+  what is left still lines up.
+- `fit` no longer shortens a name with `--brief`: the lead is the only
+  thing that sets it, so every row's cells start in one column whatever
+  the row's end. What `fit` cuts is the description, a broken file's
+  message, or the end of the row.
+- The columns that can go are one list in order (`paint::GIVE_WAY`),
+  which a later column (#355's time) can join.
+
+What it costs: below about 51 columns plus 2 a level of the deepest
+row's indent, the rows show one side's cells, then neither, and a row
+can no longer be read across the two sides; the plain text, `-o`'s file
+and the JSON still hold the whole row. A terminal resized during a run
+leaves the rows already printed as they were.
 
 The plain text is never fitted. A pipe and a file have no width, and
 `--plain` at a terminal prints the bytes a pipe would get, so a long
@@ -267,7 +318,12 @@ slug or description there wraps if the terminal is narrow.
   level before #354 merged), and fits each line it prints for good to
   the width. The description stays the last thing on the row: #355's
   proposed time column goes before `match`/`differs`, and `lead_room` is
-  where its width would be added.
+  where its width would be added. *Review round 3:* `lead_room` becomes
+  `paint::Layout`, the lead and which columns are left out, which `row`
+  and the column header both take; `Layout::whole` without the flag,
+  `Layout::fit` with it. The columns that can go are `paint::GIVE_WAY`,
+  in order, and the room a row needs through `differs` is counted from
+  the columns shown, in one place.
 - **`cli/mod.rs`:** the flag, for `suite` only; the usage error of T9
   beside the one-side flags'; `SUITE_USAGE`.
 - **`picker.rs`:** a one-value `Details` row after At once while Compare
@@ -300,7 +356,11 @@ slug or description there wraps if the terminal is narrow.
   with nothing under them, for a difference, a failed check, a send
   error and a broken file; on a narrow terminal each is one line no
   wider than the terminal and the `│` of every row of a level is in one
-  column; the finish is unchanged.
+  column; the finish is unchanged. Review round 3: rows at several depths
+  with an `OPTIONS` row among them, at every width from 20 to 70: each
+  row one line no wider than the terminal, every row's cells and
+  `match`/`differs` in one column, the column header's values over the
+  cells, and the note exactly when a side's cells are left out.
 - **Plain text** without the flag (the description as a last column, the
   lines under the rows) and with it (no lines); **JSON** with the flag
   equals the JSON without it.
@@ -341,7 +401,8 @@ slug or description there wraps if the terminal is narrow.
    level alike so the columns keep lining up (T11, from T3a). Its cost
    is in §5: what is cut stays cut in the scrollback, and on a narrow
    terminal every name of the level is shortened, not only the longest
-   row's.
+   row's. (Since #354 one lead for every row, and since review round 3
+   with a floor and whole columns left out; items 15 to 18.)
 9. The plain text is never fitted to a width, with `--brief` or without
    (§5).
 10. With `--brief`, the plain text's row for a request whose file
@@ -358,6 +419,18 @@ slug or description there wraps if the terminal is narrow.
     so after a run at `hidden` the next `-i` starts at `hidden` and the
     form is the way back, as it is for turning Compare off.
 14. Nothing at the finish says details were hidden (T12).
+15. With `--brief`, past the lead's floor, side B's cells are left out
+    first and then side A's; `match`/`differs`, the icon and the method
+    stay to the last (§5, review round 3). Leaving out both sides at once
+    would be one step fewer, and lose side A's status a step early.
+16. Once a side's cells are left out, the lead takes back the room they
+    leave, so the names may be longer on a narrower terminal than on one
+    just wide enough for both sides.
+17. The note is the column header's last line, `hidden for width:` and
+    the labels of the sides left out, dim. A description cut or names
+    shortened bring no note.
+18. A terminal too narrow for the lead's floor and `match`/`differs`
+    cuts every row at its edge, at the one lead.
 
 ## 9. Plan
 
@@ -374,3 +447,6 @@ One sequence, tests first at each step:
 - [x] Docs: `docs/guide.md`, `skills/postui/reference.md`, `CHANGELOG.md`
       (Added).
 - [x] Suite, clippy, fmt; the tmux check.
+- [ ] Review round 3's adjustment: the lead's floor, whole columns left
+      out with the note, `fit` leaving names alone with `--brief`; the
+      guide's paragraph.
