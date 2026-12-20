@@ -361,7 +361,22 @@ on each side.
                             long between reads (default: 30; 0: never)
   --show-secrets            print secrets' values
 ",
-    json_flag!()
+    json_flag!(),
+    "
+exclusions from a compare run:
+  A [compare] table lists them. It can go in project.toml, for every
+  request, and in a request file, for that one; the two lists add together.
+  There is no flag for it and no row in -i.
+
+    [compare]
+    skip_headers = [\"x-request-id\", \"etag\"]
+    skip = ['.timestamp', '.items[].id']
+
+  skip_headers  headers not to compare, beside date, age and
+                content-length, which never are
+  skip          jq paths removed from both JSON bodies before they are
+                compared
+"
 );
 
 const EDIT_USAGE: &str = "\
@@ -1702,6 +1717,21 @@ mod tests {
         // A command's help needs none of its required arguments.
         assert!(help(&["init", "--help"]).starts_with("usage: postui init"));
         assert_eq!(help(&["help"]), crate::config::USAGE);
+    }
+
+    /// #349: the suite's help has a section on what a compare run leaves
+    /// out. It says where the skip lists go and names the headers that are
+    /// never compared.
+    #[test]
+    fn suite_help_says_where_the_skip_lists_go() {
+        let usage = help(&["suite", "--help"]);
+        assert!(usage.contains("\n\nexclusions from a compare run:\n"), "{usage}");
+        let text = usage.split_whitespace().collect::<Vec<_>>().join(" ");
+        for part in ["[compare]", "project.toml", "request file", "skip_headers = [", "skip = ["] {
+            assert!(text.contains(part), "{part}: {text}");
+        }
+        let [a, b, c] = postui_core::compare::ALWAYS_SKIPPED;
+        assert!(text.contains(&format!("{a}, {b} and {c}")), "{text}");
     }
 
     /// Every command but `help` has a usage, and only those do; a group's
