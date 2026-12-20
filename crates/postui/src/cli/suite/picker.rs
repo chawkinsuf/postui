@@ -176,13 +176,16 @@ impl Cell {
         Cell { values, at, none: false }
     }
 
-    /// A selector's value: its option from the last of `selects` to name it
-    /// (the one the run applies) if the environment has that option, else
-    /// the selected one; with neither, `(none)` comes first.
+    /// A selector's value: the last of `selects` that names it with an
+    /// option the environment has, else the selected one; with neither,
+    /// `(none)` comes first. `last::start` puts the last run's picks before
+    /// the typed ones, so a typed one that doesn't fit here leaves the last
+    /// run's (suite last settings spec L3).
     fn selector(choice: &SelectorChoices, selects: &[(String, String)]) -> Cell {
         let has = |option: &&String| choice.options.contains(option);
-        let given = selects.iter().rfind(|(name, _)| *name == choice.name).map(|(_, o)| o);
-        let pick = given.filter(has).or(choice.saved.as_ref().filter(has));
+        let fits = |(name, option): &&(String, String)| *name == choice.name && has(&option);
+        let given = selects.iter().rfind(fits).map(|(_, o)| o);
+        let pick = given.or(choice.saved.as_ref().filter(has));
         let mut values = choice.options.clone();
         let (at, none) = match pick.and_then(|p| values.iter().position(|v| v == p)) {
             Some(at) => (at, false),
@@ -811,11 +814,13 @@ impl Drop for RawGuard {
 /// 2026-12-20). What the command line typed is checked by the run's own
 /// code, so `-i` refuses what the run without it would, in its words (spec
 /// §7; suite compare spec §4): `--env` first, then each side's `--select`s
-/// in the environment that side starts in, which may be the last run's.
-/// Side B is checked only when the command line typed a compare run; on a
-/// side B that comes from the last run, a `--select` applies where it
-/// fits. What the last run had is never checked: the form passes over
-/// what the project no longer has (L9).
+/// in the environment that side starts in, which may be the last run's,
+/// and `--against` with side B's. Side B is checked only when the command
+/// line typed a compare run; on a side B that comes from the last run, a
+/// `--select` applies where it fits. A side with no `--select` typed (and,
+/// for side B, no `--against`) gets no such check, so an environment from
+/// the last run that doesn't load opens the form as any the form offers
+/// does ([`Catalog::of`]): running in it gets the run's error (L13).
 ///
 /// The catalog is read from the project as saved, so that one side's
 /// `--select`s are only that side's starting picks ([`Form::new`] applies
@@ -841,8 +846,12 @@ fn form_of(
     })?;
     let catalog = Catalog::of(&mut s.project);
     let start = last::start(last.as_ref(), typed, &catalog, space, opts, compare, jobs);
-    session(g, &RunOpts { env: start.opts.env.clone(), ..opts.clone() }).map_err(side_a)?;
-    if let (Some(given), Some(starts)) = (compare, &start.compare) {
+    if !opts.selects.is_empty() {
+        session(g, &RunOpts { env: start.opts.env.clone(), ..opts.clone() }).map_err(side_a)?;
+    }
+    if let (Some(given), Some(starts)) = (compare, &start.compare)
+        && (given.against.is_some() || !given.b.selects.is_empty())
+    {
         let b = RunOpts { env: starts.b.env.clone(), ..given.b.clone() };
         session(g, &b).map_err(|e| on_side("B", e))?;
     }
@@ -2110,6 +2119,72 @@ mod tests {
             refused(&[("region", "eu")]),
             "no such option \"eu\"; selector \"region\" has no options here"
         );
+    }
+
+    /// L13: a remembered environment whose file no longer loads does not
+    /// stop the form, on either side: it shows as the last run's pick,
+    /// with no selectors of its own. A typed `--select` is still checked
+    /// there, and that is refused naming the file.
+    #[test]
+    fn a_remembered_environment_that_does_not_load_still_opens_the_form() {
+        let dir = tempfile::tempdir().unwrap();
+        let g = shop_after_a_compare_run(dir.path());
+        let file = dir.path().join("environments/dev.toml");
+        std::fs::write(&file, "base = [").unwrap();
+        let none = opts(None, &[]);
+        let form = form_of(&g, None, &none, None, 1, Typed::default()).unwrap().form;
+        assert_eq!(values(&form, "Environment"), pair_of("dev", "Production"));
+        assert_eq!(values(&form, "region"), pair_of("–", "eu"));
+        // The last run the other way round, and `--compare shape` typed.
+        let mut last = Project::read_suite_picks(dir.path()).unwrap().unwrap();
+        last.a = side_of("prod", &[]);
+        last.b = Some(side_of("dev", &[]));
+        Project::write_suite_picks(dir.path(), &last).unwrap();
+        let shape = CompareOpts { strictness: Strictness::Shape, ..compare_of(&none, None, &[]) };
+        let typed = Typed { jobs: false, compare: true };
+        let form = form_of(&g, None, &none, Some(&shape), 1, typed).unwrap().form;
+        assert_eq!(value(&form, "Compare"), "shape");
+        assert_eq!(values(&form, "Environment"), pair_of("Production", "dev"));
+        // `--select-b locale=en`, to check on side B, in dev.
+        let select_b = compare_of(&none, None, &[("locale", "en")]);
+        let err = form_of(&g, None, &none, Some(&select_b), 1, typed).err().unwrap();
+        assert_eq!(err.file, Some(file.canonicalize().unwrap()));
+        assert!(err.message.starts_with("side B: environment \"dev\": "), "{}", err.message);
+        // `--against dev` types side B's environment, so it is checked too.
+        let against = compare_of(&none, Some("dev"), &[]);
+        let err = form_of(&g, None, &none, Some(&against), 1, Typed::default()).err().unwrap();
+        assert!(err.message.starts_with("side B: environment \"dev\": "), "{}", err.message);
+    }
+
+    /// L3, each selector row: the typed `--select` if the side's
+    /// environment has its option, else the last run's pick if it has
+    /// that, else what is saved there. Here `--select region=east` is
+    /// typed; v2 has no east.
+    #[test]
+    fn a_typed_select_that_does_not_fit_leaves_the_last_runs_pick() {
+        let last = SuitePicks {
+            compare: Some("exact".into()),
+            space: None,
+            jobs: Some(1),
+            a: side_of("v1", &[("region", "west")]),
+            b: Some(side_of("v2", &[("region", "south")])),
+        };
+        let typed = opts(None, &[("region", "east")]);
+        let start = last::start(Some(&last), Typed::default(), &pair(), None, &typed, None, 1);
+        let mut form =
+            Form::new(pair(), None, &start.opts, start.compare.as_ref(), start.jobs).unwrap();
+        assert_eq!(values(&form, "Environment"), pair_of("v1", "v2"));
+        assert_eq!(values(&form, "region"), pair_of("east", "south"));
+        // Side A stepped to v2: its last pick, west, not v2's saved north.
+        to(&mut form, "Environment");
+        let at = form.cursor;
+        form.rows[at].focus = Focus::A;
+        form.press(Key::Right);
+        assert_eq!(values(&form, "Environment"), pair_of("v2", "v2"));
+        assert_eq!(values(&form, "region"), pair_of("west", "south"));
+        // And back: the typed one fits again.
+        form.press(Key::Left);
+        assert_eq!(values(&form, "region"), pair_of("east", "south"));
     }
 
     /// L11: a `suite.toml` that doesn't parse refuses the form, naming the

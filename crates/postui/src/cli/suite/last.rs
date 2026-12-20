@@ -34,8 +34,9 @@ pub(super) struct Start {
 /// run's settings under it (L3): a setting it typed stays, and one it
 /// didn't is the last run's. A remembered environment or space that
 /// `catalog` no longer has is left out (L9). The remembered selector picks
-/// go before the typed `--select`s, so a typed one wins and one whose
-/// option is gone is passed over, as the form reads `--select`s.
+/// go before the typed `--select`s: for each selector the form reads the
+/// last of them whose option the side's environment has, so a typed one
+/// wins where it fits and one whose option is gone is passed over.
 pub(super) fn start(
     last: Option<&SuitePicks>,
     typed: Typed,

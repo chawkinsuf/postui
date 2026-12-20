@@ -8,6 +8,18 @@ app's own state), each with what is built as option A. The answer was a
 bare `A` to each, so L5 to L8 are `mine (approved)`. The other `mine`
 rules were listed for veto and drew no comment.
 
+Review round 1, 2026-12-20 (all three `mine`, for veto):
+
+- L13 now says what is checked before the form: only what was typed. As
+  first built, side A's remembered environment was loaded on every `-i`,
+  so one whose file no longer parsed refused `-i` with no flags, where
+  before this task the same command opened the form.
+- L3 now says what a selector row shows when a typed `--select` does not
+  fit a side's environment: the last run's pick. As first built it
+  skipped to what the app has saved.
+- L4 and Costs now name a limit: a selector the last run left at `(none)`
+  is not remembered as unset. Nothing was built for it.
+
 ## 1. The ask, and what it changes
 
 The ticket, in the user's words:
@@ -48,8 +60,8 @@ defaulted to `exact`). `--env`, `--space` and `--against` are still
 |---|---|---|
 | L1 | After Enter in `suite -i`, the next `suite -i` on that project starts from the settings that run used | you |
 | L2 | A setting given on the command line wins over the last run's | you |
-| L3 | Row by row: the typed flag, else the last run's value, else today's default. `--compare` is the Compare row, `--space` Space, `--env` side A's Environment, `--against` side B's, `--select` a selector on both sides, `--select-a`/`--select-b` on one, `--jobs` At once. `--against` without `--compare` turns Compare on and keeps the last run's strictness if that was a compare run, else `exact` | mine |
-| L4 | What is remembered: Compare (`off`, `exact`, `shape`), Space, each side's Environment, each side's selector picks, At once. Not `--var`, `--var-a`, `--var-b` (they may be secrets, and the form never shows them), nor `--timeout`, `-o`, `--plain`, `--show-secrets` | mine |
+| L3 | Row by row: the typed flag, else the last run's value, else today's default. `--compare` is the Compare row, `--space` Space, `--env` side A's Environment, `--against` side B's, `--select` a selector on both sides, `--select-a`/`--select-b` on one, `--jobs` At once. `--against` without `--compare` turns Compare on and keeps the last run's strictness if that was a compare run, else `exact`. A selector row, on each side: the typed `--select` if that side's environment has its option, else the last run's pick if it has that, else what the app has saved there | mine (the selector sentence: review round 1) |
+| L4 | What is remembered: Compare (`off`, `exact`, `shape`), Space, each side's Environment, each side's selector picks, At once. Not `--var`, `--var-a`, `--var-b` (they may be secrets, and the form never shows them), nor `--timeout`, `-o`, `--plain`, `--show-secrets`. Nor that a selector was left at `(none)`: see Costs | mine |
 | L5 | Saved when Enter is pressed, whatever the run then does (a failure, a Ctrl+C mid-run). Esc, `q` and Ctrl+C in the form save nothing | mine (approved), 2026-12-20, question 2: A. Not picked: saved only after a run that finishes |
 | L6 | Only `-i` reads or writes it. `postui suite` without `-i`, and `postui run`, are as before and write nothing | mine (approved), 2026-12-20, question 3: A, for `postui suite` without `-i` (the ticket is about `-i`). Not picked: plain `postui suite` starts from the remembered settings too. `postui run` was not asked about: mine |
 | L7 | Kept per project, in the project's local folder: `.postui/suite.toml`, a file of its own | mine (approved), 2026-12-20, question 1: A. Not picked: the user's config folder, keyed by the project's path |
@@ -58,12 +70,18 @@ defaulted to `exact`). `--env`, `--space` and `--against` are still
 | L10 | When the last run was not a compare run and Compare is on at the start (a flag turned it on), side B's selector picks start as side A's remembered ones, as turning Compare on in the form copies side A | mine |
 | L11 | A `suite.toml` that can't be read or parsed refuses `-i` with an error naming the file; it is not overwritten | mine, applying "we should not use defaults if there is a parse error" (you, 2026-09-05) |
 | L12 | A save that fails prints one warning on stderr and the run goes on | mine |
-| L13 | The command line is checked as typed, as today: `--select-a` without `--against` or `--compare` is refused even if the last run was a compare run, and a typed `--env`, `--against` or `--select` the project lacks is refused in the run's words. A typed `--select` is checked in the environment its side starts in, which may be the last run's. Side B is checked (and an error names a side) only when the command line typed a compare run; on a side B that comes from the last run, a typed `--select` applies where it fits | mine |
+| L13 | The command line is checked as typed, as today: `--select-a` without `--against` or `--compare` is refused even if the last run was a compare run, and a typed `--env`, `--against` or `--select` the project lacks is refused in the run's words. A typed `--select` is checked in the environment its side starts in, which may be the last run's. Side B is checked (and an error names a side) only when the command line typed a compare run; on a side B that comes from the last run, a typed `--select` applies where it fits. A side that typed no `--select` (and, for side B, no `--against`) gets no such check, so an environment from the last run whose file no longer loads is shown as that run's pick, with no selectors of its own, as the form shows any such environment, and running in it gets the run's error. Only a typed `--select` that has to be checked in it is refused, with that error | mine (the last two sentences: review round 1) |
 
 A remembered selector pick acts as a `--select` typed first: it applies
 where its option exists in the side's environment (also after the
 environment is stepped in the form), and a typed `--select` for the same
-selector wins.
+selector wins where its option exists there too. The form reads one list
+for a side, the last run's picks and then the typed ones, and shows the
+last entry for a selector whose option the environment has. That is also
+how it now reads a selector typed twice (`--select` and `--select-b`, or
+`--select` given twice) once the environment is stepped to one the later
+option is not in: the earlier one shows, where it used to be what the app
+has saved.
 
 ### Costs
 
@@ -76,10 +94,23 @@ selector wins.
 - An older postui never reads `suite.toml`; the file changes nothing for
   it.
 - `-i` then Enter, nothing changed, used to send what `postui suite`
-  sends. Now it sends what the last `-i` run sent. The environment the app
-  has open no longer sets where `-i` starts once a run is remembered.
+  sends. Now it sends what the last `-i` run sent, apart from what the
+  project no longer has (L9) and the `(none)` limit below. The environment
+  the app has open no longer sets where `-i` starts once a run is
+  remembered.
 - A selector that had no selection, given one in the form, no longer
   offers `(none)` on the next `-i` (as after a typed `--select`).
+- A selector left at `(none)` is not remembered as unset. The form offers
+  `(none)` only while the app has no selection saved for the selector
+  there, and a run always sends with a saved one. So if an option is
+  picked for it in the app afterwards, the next `-i` starts that row at
+  the app's option, not at `(none)`, and Enter then sends a different run
+  from the last. Remembering it would need a run that can unset a saved
+  selection, which nothing has asked for (review round 1, mine).
+- Enter in a remembered environment whose file does not load saves that
+  form, which has none of the environment's own selector rows, so the
+  picks remembered for them are gone once the file is mended (review
+  round 1, mine).
 - No flag turns Compare off or picks all spaces; after a compare run those
   are changed in the form.
 
@@ -156,8 +187,13 @@ Nothing changes in the run, the app, or `state.toml`.
 - `remembered`: an ordinary run and a compare run.
 - Picker, on a project on disk: the form starts from a `suite.toml`; a
   broken one is refused naming the file (L11); a typed `--select` is
-  checked in the remembered environment (L13); the save writes what the
-  form chose and leaves `state.toml` alone (L8).
+  checked in the remembered environment (L13); a remembered environment
+  that does not load opens the form on either side, and refuses only a
+  typed `--select` to check there (L13); the save writes what the form
+  chose and leaves `state.toml` alone (L8).
+- Picker, on a catalog: a typed `--select` whose option one side's
+  environment lacks leaves the last run's pick on that side, at the start
+  and after the environment is stepped (L3).
 - Parser: `typed` for `--jobs` and `--compare`.
 - tmux: `suite -i` run twice in a scratch project; then with a flag.
 
@@ -184,3 +220,6 @@ Still `mine`, the ones a user would notice first:
    option for (Costs).
 4. `--var` values, `--timeout`, `-o`, `--plain` and `--show-secrets` are
    never remembered (L4).
+5. A selector left at `(none)` is not remembered as unset (L4, Costs).
+6. A remembered environment whose file is broken still opens the form,
+   and the error comes when a run is started in it (L13).
