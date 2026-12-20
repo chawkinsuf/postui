@@ -8,6 +8,7 @@
 
 mod board;
 pub(super) mod compare;
+mod last;
 mod live;
 mod outline;
 mod paint;
@@ -36,6 +37,7 @@ use std::time::{Duration, Instant};
 use tokio::time::MissedTickBehavior;
 
 pub(super) use compare::{CompareLive, QuietCompare, compare_suite};
+pub(super) use last::Typed;
 pub(super) use live::{FileNote, Live};
 pub(super) use picker::{Picked, pick};
 

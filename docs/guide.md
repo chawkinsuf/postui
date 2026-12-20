@@ -196,11 +196,14 @@ section has examples, and `postui help` lists every command.
 At a terminal, `postui suite` shows each request as it runs, grouped by
 space, and ends with a total line. `--jobs N` (or `-j N`) runs N requests at
 once; the default is one at a time. Requests that depend on each other
-(create, then delete) may race when more than one runs at once. `-i` picks
-the environment, space, selector options and jobs for that one run, and
-saves nothing. Esc or `q` cancels the picker with exit status 1, Ctrl+C
-with 130, and nothing is sent. A pipe, `--plain` or `TERM=dumb` gives plain
-text instead.
+(create, then delete) may race when more than one runs at once. `-i` opens
+a picker for the environment, space, selector options and jobs before the
+run. It starts from what the last `-i` run on the project used, and an
+option given on the command line wins over that. The picks are kept in
+`.postui/suite.toml`; they never change the environment or selections the
+app has open, and a run without `-i` neither reads nor writes them. Esc or
+`q` cancels the picker with exit status 1, Ctrl+C with 130, and nothing is
+sent or kept. A pipe, `--plain` or `TERM=dumb` gives plain text instead.
 
 A request fails the suite on a status of 400 or more. To test more than the
 status, give the request file a `[checks]` table: `status` names the
@@ -249,10 +252,20 @@ side works down the list on its own, `--jobs N` at a time, and never waits
 for the other. At a terminal, each row shows both sides' mark, status and
 time, then `match` or `differs`, with what differs under it, and a bar for
 each side shows how far it has got; the screen stays with the slower side.
+A header over the rows still to finish says which side is which: the two
+environments, or `A` and `B` when both sides use one, then each selector
+whose pick differs and each variable only one side was given (`set` under
+that side, never its value). It has five lines at most and clips a long
+name with `…`; the first line of the run names each of them in full, side
+A left of each `↔`. When the run is over the header stays under the rows.
 The totals end with each side's time over the requests that passed their
 checks on both sides. Times are shown, never compared. In `-i`, the Compare
-row turns a compare run on, and Tab on a row with two values moves between
-changing both sides at once, side A alone and side B alone.
+row turns a compare run on, and the rows with two values change on both
+sides at once. Tab on such a row moves to side B alone, then side A alone,
+then both again, and the other rows follow: the side stays as you move
+between them, until the next Tab. On the cursor's row, the value on that
+side, or both, is highlighted and keeps its `‹ ›` arrows. On both, a row whose two values differ takes side A's
+next value on both sides.
 
 A request passes only when both sides pass their checks and the two
 responses match, so two sides that fail alike still fail. A request that is

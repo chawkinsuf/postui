@@ -64,7 +64,7 @@ pub(super) enum RowState {
 pub(super) const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
 /// The widest a request name's column gets; a longer name is clipped with `…`.
-const NAME_CAP: usize = 32;
+pub(super) const NAME_CAP: usize = 32;
 /// Method column width: `OPTIONS` is the longest and is seven, but the
 /// sidebar's rows pad to six (spec §5.1).
 pub(super) const METHOD_COL: usize = 6;

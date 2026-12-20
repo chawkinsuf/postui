@@ -16,18 +16,29 @@ change the project file format.
   structure, for two services with different data. A request passes only
   when both sides pass their checks and the responses match. At a terminal
   both sides' columns fill in as their responses land, with a progress bar
-  for each side; `--plain` and `--json` report the same, and `-i` has a
-  Compare row. `--select-a`, `--select-b`, `--var-a` and `--var-b` set one
-  side, and `--jobs` counts per side. A `[compare]` table in `project.toml`
-  or a request file lists the headers (`skip_headers`) and body paths
-  (`skip`) a comparison leaves out, and `postui check` reports a `skip`
-  path that doesn't compile. Every request is sent twice, so one that
-  creates or deletes something does it on both sides. postui 0.5.1 and
-  older can't read a request file or `project.toml` that holds a
+  for each side. A header over the rows still to finish says which side
+  is which: the two environments (or `A` and `B`), each selector whose
+  pick differs and each variable only one side was given, five lines at
+  most. It stays under the rows when the run is over. `--plain` and
+  `--json` report the
+  same, the plain text with each side's name over its columns, and `-i`
+  has a Compare row. `--select-a`, `--select-b`, `--var-a` and `--var-b`
+  set one side, and `--jobs` counts per side. A `[compare]` table in
+  `project.toml` or a request file lists the headers (`skip_headers`) and
+  body paths (`skip`) a comparison leaves out, and `postui check` reports
+  a `skip` path that doesn't compile. Every request is sent twice, so one
+  that creates or deletes something does it on both sides. postui 0.5.1
+  and older can't read a request file or `project.toml` that holds a
   `[compare]` table; a file without one reads as before.
 
 ### Changed
 
+- `postui suite -i` now starts from what its last run on the project used:
+  Compare, the space, each side's environment and selector options, and how
+  many go at once. An option given on the command line wins over that. The
+  picks are kept when Enter starts a run, in `.postui/suite.toml`, and
+  never change the environment or selections the app has open; `-i` used
+  to save nothing. A run without `-i` neither reads nor writes them.
 - `postui suite -i` now lists Space above Environment, right below the new
   Compare row, and opens with the cursor on Space. In a compare run, Space
   no longer sits between two rows that hold a value for each side.
