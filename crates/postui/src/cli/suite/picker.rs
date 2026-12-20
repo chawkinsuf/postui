@@ -134,7 +134,7 @@ pub(super) enum Key {
     Down,
     Left,
     Right,
-    /// Moves a two-value row's focus between both, A and B.
+    /// Moves a two-value row's focus on: both, B, A.
     Tab,
     Enter,
     Cancel,
@@ -272,15 +272,18 @@ impl Row {
         Row { label: label.to_string(), kind, cells, focus: Focus::A }
     }
 
-    /// Where Tab stops: both, when the two have an option in common (the
-    /// `(none)` placeholder is none), then each side that has a value.
+    /// Where Tab stops, in its order: both, when the two have an option in
+    /// common (the `(none)` placeholder is none), then side B, then side A,
+    /// each when it has a value. B comes first after both because a value
+    /// set on both is already side A's, so the side to change next is B
+    /// (task #351, spec §13).
     fn stops(&self) -> Vec<Focus> {
         let [a, b] = &self.cells;
         let common = match (a, b) {
             (Some(a), Some(b)) => a.shares(b),
             _ => false,
         };
-        [(common, Focus::Both), (a.is_some(), Focus::A), (b.is_some(), Focus::B)]
+        [(common, Focus::Both), (b.is_some(), Focus::B), (a.is_some(), Focus::A)]
             .into_iter()
             .filter_map(|(stops, focus)| stops.then_some(focus))
             .collect()
@@ -502,7 +505,7 @@ impl Form {
         None
     }
 
-    /// Moves a two-value cursor row's focus on: both, A, B, skipping those
+    /// Moves a two-value cursor row's focus on: both, B, A, skipping those
     /// it doesn't stop at.
     fn tab(&mut self) {
         if !self.two(self.cursor) {
@@ -1595,12 +1598,12 @@ mod tests {
         assert_eq!(values(&form, "region"), pair_of("(none)", "(none)"));
     }
 
-    /// Tab on a two-value row moves between A, B and both, and the key line
-    /// says so on those rows only.
+    /// Tab on a two-value row moves from both to B, then A, then both again
+    /// (task #351), and the key line says so on those rows only.
     #[test]
-    fn tab_moves_between_both_a_and_b() {
+    fn tab_moves_from_both_to_b_then_a() {
         let a = opts(None, &[]);
-        let mut form = form_with(catalog(), &a, Some(&compare_of(&a, Some("prod"), &[])));
+        let mut form = form_with(catalog(), &a, Some(&compare_of(&a, None, &[])));
         // Space, where the cursor starts, has one value: no hint, and Tab
         // changes nothing.
         let before = text(&form);
@@ -1608,20 +1611,30 @@ mod tests {
         assert!(!before.last().unwrap().contains("tab"), "{before:#?}");
         form.press(Key::Tab);
         assert_eq!(text(&form), before);
-        // Down to Environment. Dev and Prod differ: the row starts on A.
+        // Down to Environment. Dev and Dev are the same: the row starts on
+        // both, and the first Tab is side B's.
         form.press(Key::Down);
-        assert_eq!(focused(&form, "Environment"), ["Dev"]);
+        assert_eq!(focused(&form, "Environment"), ["Dev", "Dev"]);
         form.press(Key::Tab);
+        form.press(Key::Right);
+        assert_eq!(values(&form, "Environment"), pair_of("Dev", "Prod"));
         assert_eq!(focused(&form, "Environment"), ["Prod"]);
+        form.press(Key::Tab);
+        assert_eq!(focused(&form, "Environment"), ["Dev"]);
         form.press(Key::Tab);
         assert_eq!(focused(&form, "Environment"), ["Dev", "Prod"]);
         form.press(Key::Tab);
-        assert_eq!(focused(&form, "Environment"), ["Dev"]);
+        assert_eq!(focused(&form, "Environment"), ["Prod"]);
         assert!(text(&form).last().unwrap().contains("  tab side  "));
-        // The same values start on both.
-        let mut same = form_with(catalog(), &a, Some(&compare_of(&a, None, &[])));
-        to(&mut same, "Environment");
-        assert_eq!(focused(&same, "Environment"), ["Dev", "Dev"]);
+        // Two different values start on A, and Tab goes on from there: both,
+        // then B.
+        let mut apart = form_with(catalog(), &a, Some(&compare_of(&a, Some("prod"), &[])));
+        to(&mut apart, "Environment");
+        assert_eq!(focused(&apart, "Environment"), ["Dev"]);
+        apart.press(Key::Tab);
+        assert_eq!(focused(&apart, "Environment"), ["Dev", "Prod"]);
+        apart.press(Key::Tab);
+        assert_eq!(focused(&apart, "Environment"), ["Prod"]);
     }
 
     /// On both, ←/→ steps the two together through the options both sides
@@ -1648,19 +1661,19 @@ mod tests {
         let a = opts(None, &[("region", "west")]);
         let mut form = form_with(pair(), &a, Some(&compare_of(&a, Some("v2"), &[])));
         to(&mut form, "region");
+        // From both, Tab is side B.
         form.press(Key::Tab);
         form.press(Key::Right);
-        assert_eq!(values(&form, "region"), pair_of("north", "west"));
+        assert_eq!(values(&form, "region"), pair_of("west", "north"));
         form.press(Key::Right);
-        assert_eq!(values(&form, "region"), pair_of("east", "west"));
+        assert_eq!(values(&form, "region"), pair_of("west", "south"));
         form.press(Key::Tab);
         assert_eq!(focused(&form, "region"), ["west"]);
         presses(&mut form, &[Key::Right, Key::Right]);
         assert_eq!(values(&form, "region"), pair_of("east", "south"));
         // The environment too: v1 and v2 start on A; B alone back to v1.
         to(&mut form, "Environment");
-        form.press(Key::Tab);
-        form.press(Key::Left);
+        presses(&mut form, &[Key::Tab, Key::Tab, Key::Left]);
         assert_eq!(values(&form, "Environment"), pair_of("v1", "v1"));
     }
 
@@ -1723,14 +1736,14 @@ mod tests {
         let mut form = form_with(catalog(), &a, Some(&compare_of(&a, None, &[])));
         // Side B's customer to globex, side A's locale to en.
         to(&mut form, "customer");
-        presses(&mut form, &[Key::Tab, Key::Tab, Key::Right]);
+        presses(&mut form, &[Key::Tab, Key::Right]);
         to(&mut form, "locale");
-        presses(&mut form, &[Key::Tab, Key::Left]);
+        presses(&mut form, &[Key::Tab, Key::Tab, Key::Left]);
         assert_eq!(values(&form, "customer"), pair_of("acme", "globex"));
         assert_eq!(values(&form, "locale"), pair_of("en", "fr"));
         // Side A to Prod.
         to(&mut form, "Environment");
-        presses(&mut form, &[Key::Tab, Key::Right]);
+        presses(&mut form, &[Key::Tab, Key::Tab, Key::Right]);
         assert_eq!(values(&form, "Environment"), pair_of("Prod", "Dev"));
         assert_eq!(values(&form, "customer"), pair_of("–", "globex"));
         assert_eq!(values(&form, "region"), pair_of("(none)", "–"));
@@ -1739,7 +1752,7 @@ mod tests {
         form.press(Key::Left);
         assert_eq!(values(&form, "customer"), pair_of("acme", "globex"));
         // Both to Prod: both read afresh.
-        presses(&mut form, &[Key::Tab, Key::Tab, Key::Right]);
+        presses(&mut form, &[Key::Tab, Key::Right]);
         assert_eq!(values(&form, "Environment"), pair_of("Prod", "Prod"));
         assert_eq!(values(&form, "region"), pair_of("(none)", "(none)"));
         assert!(text(&form).iter().all(|l| !l.contains("customer")));
@@ -1821,7 +1834,7 @@ mod tests {
         let mut form = form_all();
         presses(&mut form, &[Key::Down, Key::Right, Key::Up, Key::Up, Key::Right]);
         assert_eq!(envs(&form, None), prod());
-        presses(&mut form, &[Key::Down, Key::Down, Key::Tab, Key::Tab, Key::Right]);
+        presses(&mut form, &[Key::Down, Key::Down, Key::Tab, Key::Right]);
         assert_eq!(envs(&form, None), (Some("prod".to_string()), Some("dev".to_string())));
     }
 

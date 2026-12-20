@@ -546,7 +546,8 @@ postui suite  my-api
   selector rows are those of either side's environment; a selector one
   side doesn't have shows `–` on that side.
 - **Both at once or one side** (mine): Tab on a two-value row moves
-  between *both*, *A* and *B*. On *both*, ←/→ steps the two values
+  between *both*, *B* and *A*, in that order (the order is task #351's,
+  below). On *both*, ←/→ steps the two values
   together through the options both sides have. On *A* or *B* it steps
   that side alone. A row starts on *both* when its two values are the
   same, else on *A*. A row with no option in common has no *both*.
@@ -569,6 +570,18 @@ postui suite  my-api
   them so. Two calls with it (mine): the order is the same with Compare
   `off`, so no row moves when Compare is switched; and the cursor still
   starts on the row below Compare, which is now Space.
+- *2026-12-20, task #351:* from *both*, Tab now goes to *B*, the right
+  column, where it went to *A*: "It defaults to editing both sides at
+  the same time and now the first tab takes you to the left column.
+  However, the first tab should take you to the right column as I am
+  basically setting the left side when I am setting both if I plan to
+  change one side." (you). So Tab goes *both* → *B* → *A* → *both*,
+  where it went *both* → *A* → *B*. Three calls with it (mine): from
+  *A*, Tab goes to *both* and then *B*, the one cycle of the three that
+  has *both* → *B*, so a row that starts on *A* (its two values differ)
+  is two Tabs from *B* where it was one; no Shift+Tab is added to step
+  back; and where a row starts is as it was. A row with no *both* still
+  goes between *A* and *B*.
 
 ## 14. Layers that change
 
@@ -641,8 +654,8 @@ the live view; the picker; the docs.
   at a few widths; **what is final** as results land out of order on
   each side; a band taller than the screen with one side far ahead;
   the bars; the finish.
-- **Picker model:** the Compare row, two-value rows, Tab between both,
-  A and B, stepping both through common options, an environment change
+- **Picker model:** the Compare row, two-value rows, Tab from both to
+  B to A, stepping both through common options, an environment change
   on one side.
 - A tmux check of the real live view and picker before merge.
 
@@ -699,7 +712,8 @@ Calls made while writing this that the user has not seen:
 8. No URL in a compare row or in the plain text; the JSON has both
    (§11, §12).
 9. The picker's Compare row, so `suite -i` can turn a compare on, and
-   Tab to move between both, A and B (C23).
+   Tab to move between both, B and A (C23; the order was both, A and
+   B until task #351, §13).
 10. Side labels fall back to `A` and `B` when both sides use one
     environment (C22).
 11. An `exact` run compares an SSE body by its events' JSON data only;

@@ -251,8 +251,8 @@ time, then `match` or `differs`, with what differs under it, and a bar for
 each side shows how far it has got; the screen stays with the slower side.
 The totals end with each side's time over the requests that passed their
 checks on both sides. Times are shown, never compared. In `-i`, the Compare
-row turns a compare run on, and Tab on a row with two values moves between
-changing both sides at once, side A alone and side B alone.
+row turns a compare run on, and Tab on a row with two values moves from
+changing both sides at once to side B alone, then side A alone.
 
 A request passes only when both sides pass their checks and the two
 responses match, so two sides that fail alike still fail. A request that is
