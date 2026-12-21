@@ -600,8 +600,10 @@ main
   nothing after its cells. **A third finish line** gives side B against
   side A over the per-side sums and the counts:
   `v2 1.40× slower than v1 overall · slower on 4 requests · faster on 2 · equal on 1`.
-  No colour on either. The rules, widths and costs are in
-  `2026-12-20-compare-response-time-design.md`.
+  No colour on either (*since 2026-12-21, task #362*, the column's
+  numbers are green when side B is faster and red when it is slower: you,
+  "oh the number can be green and red for faster and slower"). The rules,
+  widths and costs are in `2026-12-20-compare-response-time-design.md`.
 - Ctrl+C, `NO_COLOR`, the hidden cursor, clipping a band row to the
   width and wrapping a final row's lines: as the ordinary live view.
   (Since #356 a final row is fitted as a band row is, and only the lines

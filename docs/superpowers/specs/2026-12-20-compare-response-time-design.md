@@ -149,7 +149,7 @@ The JSON, whatever the option: each result gains `"faster": "a" | "b" |
 | R10 | The factor is the slower time over the faster, from the measured milliseconds, each taken as at least 1 ms; two decimals under 10×, one under 100×, whole from there | mine |
 | R11 | The difference is signed, `+` when side B is slower, in the row's time form (`+231 ms`, `+1.2 s`); `0 ms` when equal | mine |
 | R12 | The totals line, under the per-side sums: side B against side A over the same requests, by the ratio and the difference of the two sums, as the option says, then how many rows were slower, faster and equal (a count of 0 left out). No line with `none`, or when no request passed its checks on both sides | mine (approved), 1: A, for the line; its words: mine |
-| R13 | No colour on the column or the line; the words carry it, so it reads the same with `NO_COLOR` | mine (research call 3, unopposed; its `≈` is gone with R3) |
+| R13 | *Amended 2026-12-21, task #362.* In the live view's column the factor's number (`2.89×`) is green when side B is faster and red when it is slower. It is bold, the word `slower` / `faster` after it dim; the difference (`+231 ms`) has the number's colour and is bold too; `equal`, its `0 ms` and a blank column have no colour. The words stay, rather than `+` / `-`, so the column reads the same with `NO_COLOR`. The totals line stays plain. Was: no colour on the column or the line | green and red: you, 2026-12-21: "the number there should be highlighted", then "oh the number can be green and red for faster and slower"; the words kept: mine (you: "im wondering if we should use +/- instead of slower faster?"; I recommended the words, no objection); the bold, the dim word, the difference, `equal` and the totals line: mine. Before: mine (research call 3, unopposed; its `≈` is gone with R3) |
 | R14 | The plain text carries the same columns, ASCII (`2.89x slower`), `-` where not compared, and the same totals line; `-o`'s file is the plain text and follows the option | mine (research call 5, unopposed) |
 | R15 | The JSON ignores the option: each result's `faster` (`a`, `b`, `same`, or `null`) and the totals' `faster` counts are always there | mine (research call 5, unopposed; the counts' spelling: mine) |
 | R16 | The last-byte time only (`elapsed_ms`); the first-byte time is not compared | mine (research call 6, unopposed) |
@@ -339,7 +339,8 @@ the two merges second renumbers).
 6. The totals line's words, its counts with a 0 left out, and that it
    follows the option (R12).
 7. Unchanged from the research, unopposed: display only (R7); only rows
-   both sides passed (R8); no colour (R13); the plain text's ASCII
+   both sides passed (R8); no colour (R13; reversed by task #362 for
+   the column); the plain text's ASCII
    columns (R14); the JSON's `faster` (R15), whose totals are spelled
    `"faster": {"a": …, "b": …, "same": …}`; the last-byte time only
    (R16).

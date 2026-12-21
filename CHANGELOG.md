@@ -26,7 +26,8 @@ change the project file format.
   (`customer-port…staging-blue`). Once it scrolls off the screen, a copy with a blank
   line above and below it stays over the rows still to finish until the
   run is over. Each row says how
-  side B's time compares with side A's (`2.89× slower`), and a line under
+  side B's time compares with side A's (`2.89× slower`), the number green
+  when side B is faster and red when it is slower, and a line under
   the totals says it over the whole run; `--speed diff` shows the
   difference instead (`+231 ms`), `--speed both` the two, `--speed none`
   neither. Times are only shown: they never fail a request. `--plain` and
