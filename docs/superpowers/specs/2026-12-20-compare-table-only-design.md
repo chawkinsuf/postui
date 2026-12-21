@@ -161,7 +161,7 @@ stay mine (§8).
 | T9 | Compare runs only. On an ordinary run `--brief` is a usage error naming `--against` and `--compare`, as `--select-a` is | mine |
 | T10 | `suite -i` gets a `Details` row, `shown` or `hidden`, listed last and only while Compare is on | mine (approved), 2026-12-20, 4: A. Not picked: no row, the flag only |
 | T10a | Like the form's other rows, the Details row starts at a typed `--brief`, else at the last `-i` run's value, else `shown`, and Enter keeps it in `.postui/suite.toml` (`brief = true`, written only when `hidden`) | mine (amended, review round 2), applying #350's L1 (you: "it should prefill the last settings that were used") and L3 |
-| T11 | The description is the last thing on its row, so no column moves. Without `--brief` nothing else changes: a row still being redrawn that is too wide loses the description first, ending in `…`, then its name, then is cut at the edge, and a row printed for good wraps. With `--brief` every row is one line and its columns line up at every width, under the column header. On a terminal too narrow: the description gets the room left after `differs`, ending in `…`, or is left out; then the rows' lead narrows for every row alike, a longer name ending in `…`, but never below the widest indent and method a row has (the deepest row's, or an `OPTIONS` row's), where that row has no name; then whole columns are left out, side B's cells and then side A's, and the lead takes back the room they leave; a line under the column header says what is hidden (`hidden for width: v2`). A terminal too narrow even for that cuts every row at its edge, at the one lead (amended, review round 3) | you, 2026-12-20, comment 1580: "I think it would be best of we made them line up. i think of how the duckdb client always makes the table fit and just leaves out info if it has to. we can put a warning or something like, note some columns are hidden for width." The floor at the widest indent and method: mine (approved), option A of comment 1579. Which columns go and in what order, the note's place and words, and the cut past that: mine |
+| T11 | The description is the last thing on its row, so no column moves. ~~Without `--brief` nothing else changes: a row still being redrawn that is too wide loses the description first, ending in `…`, then its name, then is cut at the edge, and a row printed for good wraps.~~ (Since #356, the rest of this rule holds without `--brief` too, the lines under a row printed whole; §5, "Amended … #356".) With `--brief` every row is one line and its columns line up at every width, under the column header. On a terminal too narrow: the description gets the room left after `differs`, ending in `…`, or is left out; then the rows' lead narrows for every row alike, a longer name ending in `…`, but never below the widest indent and method a row has (the deepest row's, or an `OPTIONS` row's), where that row has no name; then whole columns are left out, side B's cells and then side A's, and the lead takes back the room they leave; a line under the column header says what is hidden (`hidden for width: v2`). A terminal too narrow even for that cuts every row at its edge, at the one lead (amended, review round 3) | you, 2026-12-20, comment 1580: "I think it would be best of we made them line up. i think of how the duckdb client always makes the table fit and just leaves out info if it has to. we can put a warning or something like, note some columns are hidden for width." The floor at the widest indent and method: mine (approved), option A of comment 1579. Which columns go and in what order, the note's place and words, and the cut past that: mine |
 | T12 | The finish (totals, per-side times, `written to`, warnings) is unchanged | mine |
 
 ### The description (T4, T6, T7)
@@ -293,10 +293,11 @@ when a row with it would not fit (`paint::band_speed`), while a row
 printed for good keeps it. With `--brief` it joins `paint::GIVE_WAY` as
 its first entry (mine):
 
-- It goes before the lead narrows: when a row with it and every name
+- ~~It goes before the lead narrows: when a row with it and every name
   whole doesn't fit, it is left out, as #355's band leaves it out before
-  a name or the verdict gives way. Then the lead narrows to its floor,
-  then side B's cells go, then side A's.
+  a name or the verdict gives way.~~ (Since #356 review round 2 the lead
+  first narrows to 12 columns of name past the floor; below.) Then the
+  lead narrows to its floor, then side B's cells go, then side A's.
 - The note names it `speed`, after the side labels, in the order a row
   has them: `hidden for width: speed`, `v2, speed`. At `--speed none`
   there is no column and nothing to name.
@@ -309,6 +310,44 @@ row's indent, the rows show one side's cells, then neither, and a row
 can no longer be read across the two sides; the plain text, `-o`'s file
 and the JSON still hold the whole row. A terminal resized during a run
 leaves the rows already printed as they were.
+
+*Amended 2026-12-20, task #356.* Asked in chat whether a compare run
+without `--brief` should fit a narrow terminal the same way, the user
+picked my recommended "Same as --brief" (mine (approved)), after writing
+on this task (comment 1580, you): "honestly, i might want that even
+without —brief." So without `--brief` the band and the rows printed for
+good take this same `paint::Layout::fit`: the same order of what goes,
+the same lead and floor, the same note, a final row one line fitted to
+the width. The lines under a row still print, whole, and wrap: they are
+text, not columns (mine). A broken file's row cut short has its whole
+message under it, the first line too (mine, #356 review round 1). What
+`--brief` changes is now only whether they print. "Without `--brief` the lines under a row are printed, the output
+is not a table, and a wide row wraps as before" (above) no longer holds
+for the row itself. Removed with it: `Layout::whole` outside tests,
+#355's `paint::band_speed` and `row_width`, and `Layout`'s `fixed` (a
+name is never shortened by `fit` on any compare row now).
+
+*Amended 2026-12-20, #356 review round 2.* Round 2 found that without
+`--brief`, rows printed for good on an ordinary 80-column terminal lost
+#355's time column (`2.89× slower`) once request names were about 15
+characters or more: the order left the time column out as soon as a row
+with it and every name whole didn't fit, and before #356 those rows had
+kept it. Asked in chat whether names should shrink before the time
+column is dropped, the user picked my recommended "Names shrink first"
+(mine (approved)). So the order of what gives way, one
+`paint::GIVE_WAY` for both modes, is now: the description; the names, to
+12 columns of name past the floor (`paint::NAME_MIN`), never below the
+floor; the time column; the names, to the floor; side B's cells; side
+A's; then each row cut at the edge. Once the time column is out, the
+lead takes back the room it leaves, as it does for a side. The note
+still names only the whole columns left out; shortened names bring
+none. Why 12: 11 characters and `…` keep a short name such as `Create
+user` whole, and at 80 columns with the default factor column the time
+column stays while no request is more than a folder deep (59 columns
+through `differs` with it, plus 8 of indent and method and 12 of name).
+What it costs, which the user accepted: long names are cut on an
+80-column terminal more often, where before the time column went and
+they stayed whole.
 
 The plain text is never fitted. A pipe and a file have no width, and
 `--plain` at a terminal prints the bytes a pipe would get, so a long
@@ -455,8 +494,10 @@ slug or description there wraps if the terminal is narrow.
 18. A terminal too narrow for the lead's floor and `match`/`differs`
     cuts every row at its edge, at the one lead.
 19. On merging #355: with `--brief` the time column is the first column
-    left out, before the names narrow, and the note calls it `speed`
-    (§5).
+    left out, ~~before the names narrow~~, and the note calls it `speed`
+    (§5). *Amended 2026-12-20, #356 review round 2 (mine (approved)):*
+    the names first narrow to 12 columns of name past the floor, and the
+    time column goes only then; the order is below §5's "Amended … #356".
 
 ## 9. Plan
 

@@ -29,7 +29,10 @@ change the project file format.
   has a Compare row and, while it is on, a Speed row. A row that differs
   says how much (`status, 1 header, 5 fields`) and lists what differs
   under it. `--brief` prints the rows alone, a line a request, with
-  nothing under them; in `-i` that is the Details row. `--select-a`,
+  nothing under them; in `-i` that is the Details row. On a terminal too
+  narrow for the rows they don't wrap and still line up: what doesn't fit
+  is left out whole, and a line under the header says which columns are
+  hidden for width. `--select-a`,
   `--select-b`, `--var-a` and `--var-b`
   set one side, and `--jobs` counts per side. A `[compare]` table in
   `project.toml` or a request file lists the headers (`skip_headers`) and

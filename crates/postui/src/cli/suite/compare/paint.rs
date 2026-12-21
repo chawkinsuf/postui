@@ -105,8 +105,8 @@ fn widest(lines: &[Line], name: impl Fn(&str) -> usize) -> usize {
         .unwrap_or(0)
 }
 
-/// A column a `--brief` table can leave out whole on a terminal too narrow
-/// for it (task #353, T11).
+/// A column the compare view can leave out whole on a terminal too narrow
+/// for it (task #353, T11; without `--brief` too since #356).
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum Column {
     /// The time column after side B's cells (#355).
@@ -115,19 +115,26 @@ pub(super) enum Column {
     Side(usize),
 }
 
-/// The columns a `--brief` table leaves out, in the order they go: a
-/// layout leaves out the first few. `match`/`differs` and the request's
-/// icon and method are not here: they go last, cut at the edge.
+/// The columns the compare view leaves out, in the order they go: a layout
+/// leaves out the first few. `match`/`differs` and the request's icon and
+/// method are not here: they go last, cut at the edge.
 pub(super) const GIVE_WAY: [Column; 3] = [Column::Time, Column::Side(1), Column::Side(0)];
 
-/// How many of [`GIVE_WAY`], from its start, go while the names are still
-/// whole: the time column goes before a name is shortened, as the band
-/// without `--brief` leaves it out ([`band_speed`]); the sides' cells only
-/// once the names are at their floor.
+/// How many of [`GIVE_WAY`], from its start, go while the names are at
+/// [`NAME_MIN`] or wider: the time column goes once the names are down to
+/// it; the sides' cells only once the names are at their floor.
 const BEFORE_NAMES: usize = 1;
 
+/// The columns of name a row keeps, at the widest indent and method,
+/// before the time column is left out (#356 round 2): 11 characters and
+/// `…`, room for a short name like `Create user` whole. At 80 columns the
+/// factor column stays while no request is more than a folder deep.
+const NAME_MIN: usize = 12;
+
 /// How the rows and the column header are laid out: the rows' lead, what
-/// the time column shows, and which columns are left out.
+/// the time column shows, and which columns are left out. The lead alone
+/// sets each name's width, so whatever a row's end, every row's cells
+/// start in one column.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) struct Layout {
     pub lead: usize,
@@ -135,35 +142,34 @@ pub(super) struct Layout {
     speed: Speed,
     /// How many of [`GIVE_WAY`] are left out, from its start.
     hidden: usize,
-    /// The lead alone sets each name's width: [`fit`] never shortens one,
-    /// so whatever a row's end, every row's cells start in one column.
-    fixed: bool,
 }
 
 impl Layout {
-    /// Every column, at `lead`, the time column as `speed` says: the view
-    /// without `--brief`, where [`fit`] shortens a row too wide by itself,
-    /// its name too.
+    /// Every column, at `lead`, the time column as `speed` says.
+    #[cfg(test)]
     pub(super) fn whole(lead: usize, speed: Speed) -> Layout {
-        Layout { lead, speed, hidden: 0, fixed: false }
+        Layout { lead, speed, hidden: 0 }
     }
 
-    /// `--brief`'s layout on a terminal `cols` wide, for rows whose
-    /// [`lead`] is `lead` and [`floor`] is `floor`, the time column as
-    /// `speed` says (task #353, T11). The time column is left out first,
-    /// when a row with it and its whole name doesn't fit. Then the lead
-    /// narrows to what the terminal leaves after the rest of a row through
-    /// `differs`, but never below `floor`. When even `floor` doesn't fit,
-    /// the next column of [`GIVE_WAY`] is left out, and the lead takes back
-    /// the room it leaves, up to `lead`. With every column left out and
-    /// still too narrow, the lead is `floor`, and [`fit`] cuts each row at
-    /// the edge.
+    /// The layout on a terminal `cols` wide, for rows whose [`lead`] is
+    /// `lead` and [`floor`] is `floor`, the time column as `speed` says: the
+    /// band's and the rows printed for good, with `--brief` or without
+    /// (task #353, T11; #356). The lead narrows to what the terminal leaves
+    /// after the rest of a row through `differs`. The time column is left
+    /// out only when a row with it doesn't fit at [`NAME_MIN`] columns of
+    /// name past `floor` (#356 round 2), and the lead then takes back the
+    /// room it leaves. Then the lead narrows again, but never below
+    /// `floor`. When even `floor` doesn't fit, the next column of
+    /// [`GIVE_WAY`] is left out, and the lead takes back the room it
+    /// leaves, up to `lead`. With every column left out and still too
+    /// narrow, the lead is `floor`, and [`fit`] cuts each row at the edge.
     pub(super) fn fit(cols: usize, lead: usize, floor: usize, speed: Speed) -> Layout {
-        let mut layout = Layout { lead: floor, speed, hidden: 0, fixed: true };
+        let mut layout = Layout { lead: floor, speed, hidden: 0 };
+        let shortest = lead.min(floor + NAME_MIN);
         // At `none` the time column has no width: nothing to leave out.
         while layout.hidden < BEFORE_NAMES
             && layout.speed() != Speed::Off
-            && cols < layout.rest() + lead
+            && cols < layout.rest() + shortest
         {
             layout.hidden += 1;
         }
@@ -262,11 +268,9 @@ pub(super) fn heads(plan: &ComparePlan) -> Vec<(String, [String; 2])> {
 ///
 /// The name keeps to the room left of the cells and each value but the
 /// last to its cell, so the divider stands over the rows'. The last value
-/// is what [`fit`](super::super::paint::fit) shortens. On a terminal
-/// narrower than the rows, `fit` cuts each band row's name on its own, as
-/// before #354, so there the rows' dividers leave the header's (spec §11,
-/// "Widths"; #356). With `--brief` the rows and this header share a
-/// [`Layout::fit`], so they keep together (task #353, T11).
+/// is what [`fit`](super::super::paint::fit) shortens. The rows and this
+/// header share a [`Layout::fit`], so they keep together on a terminal too
+/// narrow for the rows (task #353, T11; #356).
 ///
 /// A side whose cells the layout leaves out has no value here either.
 /// With neither side's there is nothing to stand over and no line but the
@@ -378,12 +382,12 @@ fn cell(cell: &Cell, now: Instant, frame: usize) -> Vec<Seg> {
 /// leave of it. The side cells it leaves out are not drawn. `now` and
 /// `frame` drive the running times and spinners. On a row too wide
 /// [`fit`](super::super::paint::fit) shortens what follows `differs`, or a
-/// broken file's message, then the name unless the layout fixes it, then
-/// cuts the end. The layout's speed says what the time column after the
-/// cells shows (#355): it stands before `match`, `differs` or `skipped`,
-/// blank on a row not compared, so those keep their column; a row with
-/// none of them has no column. It never shrinks: on a narrow terminal it
-/// is left out whole ([`band_speed`], [`Layout::fit`]).
+/// broken file's message, then cuts the end; never the name, which the
+/// layout's lead alone sets. The layout's speed says what the time column
+/// after the cells shows (#355): it stands before `match`, `differs` or
+/// `skipped`, blank on a row not compared, so those keep their column; a
+/// row with none of them has no column. It never shrinks: on a narrow
+/// terminal it is left out whole ([`Layout::fit`]).
 pub(super) fn row(
     line: &Line,
     cells: Option<&[Cell; 2]>,
@@ -398,7 +402,6 @@ pub(super) fn row(
     };
     let method_text = method_text(*method);
     let name_col = layout.lead.saturating_sub(depth * 2 + crate::ui::cells(&method_text));
-    let name_shrink = if layout.fixed { 0 } else { 2 };
     let waiting = [Cell::Waiting, Cell::Waiting];
     let sides = cells.unwrap_or(&waiting);
     // A file that can't be read: one result for both sides, as the
@@ -428,7 +431,7 @@ pub(super) fn row(
         seg(" ", dimmed, 0),
         seg(method_text, method_tone, 0),
         seg(" ", dimmed, 0),
-        seg(pad_right(&clip(&printable(name), name_col), name_col), dimmed, name_shrink),
+        seg(pad_right(&clip(&printable(name), name_col), name_col), dimmed, 0),
     ];
     if let Some(broken) = broken {
         let first = broken.error.as_deref().and_then(|e| e.lines().next()).unwrap_or("");
@@ -468,29 +471,22 @@ pub(super) fn row(
     row
 }
 
-/// How wide [`row`] makes a finished request's row with `speed`, its name
-/// padded to `lead` and ending in `differs` or `skipped`, the longest of
-/// what ends a row before a description: the lead, then the rest of a
-/// whole row ([`Layout::rest`]).
-fn row_width(lead: usize, speed: Speed) -> usize {
-    lead + Layout::whole(lead, speed).rest()
-}
-
-/// What the band's rows show of the time column on a terminal `cols` wide
-/// (#355): `speed`, or none when a row with it would be wider. The column
-/// is display only, so it goes before the name and the verdict, whole and
-/// on every row alike.
-pub(super) fn band_speed(lead: usize, speed: Speed, cols: usize) -> Speed {
-    if row_width(lead, speed) > cols { Speed::Off } else { speed }
-}
-
 /// The lines under a final row, each indented 4 more than the row (`depth`
 /// levels in): each side's send error or failed checks, its label first,
 /// then what differs (§11). A file that can't be read gives its message
-/// after the first line, which its row shows.
-pub(super) fn under(done: &CompareResult, labels: &[String; 2], depth: usize) -> Vec<Seg> {
+/// after the first line, which its row shows, or all of it when its row
+/// was `cut` to the terminal's width (#356).
+pub(super) fn under(
+    done: &CompareResult,
+    labels: &[String; 2],
+    depth: usize,
+    cut: bool,
+) -> Vec<Seg> {
     let indent = " ".repeat(depth * 2 + 4);
-    let (skip, tone) = if done.method.is_none() { (1, Tone::NotSent) } else { (0, Tone::Bad) };
+    let (skip, tone) = match done.method {
+        None => (usize::from(!cut), Tone::NotSent),
+        Some(_) => (0, Tone::Bad),
+    };
     let lines = done.under(labels).into_iter().skip(skip);
     lines.map(|line| seg(format!("{indent}{line}"), Some(tone), 0)).collect()
 }
@@ -723,10 +719,12 @@ mod tests {
     }
 
     /// Task #353 (T11): the description is the last thing on the row and
-    /// the first to give way on a row too wide, ending in `…`; then the
-    /// name; then the row is cut at the edge.
+    /// the first to give way on a row too wide, ending in `…`; then the row
+    /// is cut at the edge. The name is never shortened there: the layout's
+    /// lead alone sets it, so the cells stay where the lead puts them
+    /// (#356: with `--brief` or without).
     #[test]
-    fn a_row_too_wide_loses_its_description_before_its_name() {
+    fn a_row_too_wide_loses_its_description_before_its_end() {
         let done = result([sent(200, 80), sent(200, 310)], Some(&["body differs at .v"]));
         let cells = landed(&done);
         // A lead for a name column of 10 two levels in.
@@ -745,17 +743,9 @@ mod tests {
         assert_eq!(fitted(whole(lead), 65), full);
         assert_eq!(
             fitted(whole(lead), 60),
-            "    ✗ GET    Get…  ✓ 200   80 ms  │ ✓ 200  310 ms   differs"
-        );
-        assert_eq!(fitted(whole(lead), 40), "    ✗ GET      ✓ 200   80 ms  │ ✓ 200  3");
-        // With `--brief` the layout fixes the name: what doesn't fit is cut
-        // from the end, so the cells stay where the lead puts them.
-        let fixed = Layout { fixed: true, ..whole(lead) };
-        assert_eq!(fitted(fixed, 70), format!("{full}  1…"));
-        assert_eq!(
-            fitted(fixed, 60),
             "    ✗ GET    Get user    ✓ 200   80 ms  │ ✓ 200  310 ms   di"
         );
+        assert_eq!(fitted(whole(lead), 40), "    ✗ GET    Get user    ✓ 200   80 ms  ");
     }
 
     /// Every column at `lead`, with no time column: a row as before #355.
@@ -771,18 +761,21 @@ mod tests {
 
     /// [`hiding`] with the time column as `speed` says.
     fn timed(lead: usize, hidden: usize, speed: Speed) -> Layout {
-        Layout { lead, speed, hidden, fixed: true }
+        Layout { lead, speed, hidden }
     }
 
     /// Task #353 (T11): a layout's `rest` is what `row` draws besides the
-    /// lead, through `differs`, for every set of columns left out, at every
-    /// depth, and a lead no wider than a row's indent and method leaves it
-    /// no name.
+    /// lead, through `differs` or `skipped`, the widest a row ends before a
+    /// description, for every set of columns left out, at every depth, and
+    /// a lead no wider than a row's indent and method leaves it no name. A
+    /// row that ends in `match` is narrower.
     #[test]
     fn a_layouts_rest_is_what_a_row_draws() {
         let mut done = result([sent(200, 80), sent(200, 310)], Some(&["body differs at .v"]));
         done.comparison.as_mut().unwrap().summary = String::new();
         let cells = landed(&done);
+        let matched = result([sent(200, 80), sent(200, 310)], Some(&[]));
+        let skipped = [Cell::Landed(sent(200, 60)), Cell::Skipped];
         let now = Instant::now();
         for hidden in 0..=GIVE_WAY.len() {
             for depth in 0..4 {
@@ -804,6 +797,12 @@ mod tests {
                     assert_eq!(wide(bare), bare + rest, "{at}");
                     assert_eq!(wide(0), bare + rest, "{at}");
                     assert_eq!(wide(bare + 7), bare + 7 + rest, "{at}");
+                    let layout = timed(bare, hidden, speed);
+                    let skip = row(&line, Some(&skipped), None, true, layout, now, 0);
+                    assert_eq!(width(&skip), bare + rest, "{at}");
+                    let ok =
+                        row(&line, Some(&landed(&matched)), Some(&matched), false, layout, now, 0);
+                    assert!(width(&ok) < bare + rest, "{at}");
                 }
             }
         }
@@ -861,11 +860,13 @@ mod tests {
         assert_eq!(text(&note), "hidden for width: v…");
     }
 
-    /// Task #353 (T11): `Layout::fit` leaves out the time column (#355)
-    /// before a name is shortened, then narrows the lead to what the
-    /// terminal leaves, never below the floor; past it leaves out the
-    /// sides' cells one at a time, the lead taking back the room each
-    /// leaves; and past every column it holds the floor.
+    /// Task #353 (T11): `Layout::fit` narrows the lead to what the terminal
+    /// leaves; leaves out the time column (#355) only once the names are
+    /// down to [`NAME_MIN`] past the floor (#356 round 2), the lead taking
+    /// back the room it leaves; then narrows the lead again, never below
+    /// the floor; past it leaves out the sides' cells one at a time, the
+    /// lead taking back the room each leaves; and past every column it
+    /// holds the floor.
     #[test]
     fn a_layout_fits_the_terminal() {
         // Names up to 30 wide, the deepest row's indent and method 12.
@@ -884,13 +885,19 @@ mod tests {
         // Narrower than the floor and `differs`: the floor, cut at the edge.
         assert_eq!(fit(20), hiding(12, 3));
         assert_eq!(fit(0), hiding(12, 3));
-        // With the factor column, 14 wide: it goes as soon as the whole
-        // names don't fit with it.
+        // With the factor column, 14 wide: the names shrink first, to
+        // `NAME_MIN` past the floor, then it goes and they have room again.
         let factor = |cols: usize| Layout::fit(cols, lead, floor, Speed::Factor);
         assert_eq!(factor(89), timed(30, 0, Speed::Factor));
-        assert_eq!(factor(88), timed(30, 1, Speed::Factor));
+        assert_eq!(factor(88), timed(29, 0, Speed::Factor));
+        assert_eq!(factor(83), timed(floor + NAME_MIN, 0, Speed::Factor));
+        assert_eq!(factor(82), timed(30, 1, Speed::Factor));
         assert_eq!(factor(57), timed(12, 1, Speed::Factor));
         assert_eq!(factor(56), timed(28, 2, Speed::Factor));
+        // Names no wider than that: the time column goes before any is cut.
+        let short = |cols: usize| Layout::fit(cols, 20, floor, Speed::Factor);
+        assert_eq!(short(79), timed(20, 0, Speed::Factor));
+        assert_eq!(short(78), timed(20, 1, Speed::Factor));
         for speed in Speed::ALL {
             for cols in 0..140 {
                 let layout = Layout::fit(cols, lead, floor, speed);
@@ -899,9 +906,13 @@ mod tests {
                 if cols >= floor + timed(0, GIVE_WAY.len(), speed).rest() {
                     assert!(layout.lead + layout.rest() <= cols, "{cols}");
                 }
-                // The names are shortened only once the time column is gone.
-                if layout.lead < lead {
+                // The names are shortened past `NAME_MIN` only once the
+                // time column is gone, and it goes only then.
+                if layout.lead < floor + NAME_MIN {
                     assert!(!layout.shows(Column::Time) || speed == Speed::Off, "{cols}");
+                }
+                if speed != Speed::Off && !layout.shows(Column::Time) {
+                    assert!(cols < floor + NAME_MIN + timed(0, 0, speed).rest(), "{cols}");
                 }
                 // No side left out that the floor had room for.
                 if layout.hidden > BEFORE_NAMES {
@@ -972,9 +983,12 @@ mod tests {
         let mut narrow = r.clone();
         fit(&mut narrow, 30);
         assert_eq!(text(&narrow), "  !        x  main/x.toml: TO…");
-        let lines: Vec<String> =
-            under(&done, &labels(), 1).iter().map(|s| text(std::slice::from_ref(s))).collect();
-        assert_eq!(lines, ["      at line 1"]);
+        let under = |cut| -> Vec<String> {
+            under(&done, &labels(), 1, cut).iter().map(|s| text(std::slice::from_ref(s))).collect()
+        };
+        assert_eq!(under(false), ["      at line 1"]);
+        // A row cut to the width (#356): the whole message goes under it.
+        assert_eq!(under(true), ["      main/x.toml: TOML parse error", "      at line 1"]);
     }
 
     /// §11: on a cancel an unfinished row is skipped, what landed on a side
@@ -1055,48 +1069,16 @@ mod tests {
         );
     }
 
-    /// #355: `row_width` is the width of a row that ends in `differs` or
-    /// `skipped`, for each option, at any depth; a row that ends in `match`
-    /// is narrower. A description after `differs` (task #353) is not
-    /// counted: it gives way first.
-    #[test]
-    fn row_width_is_a_finished_rows() {
-        let mut differs = result([sent(200, 122), sent(200, 353)], Some(&["body differs at .v"]));
-        differs.comparison.as_mut().unwrap().summary = String::new();
-        let matched = result([sent(200, 122), sent(200, 353)], Some(&[]));
-        let skipped = [Cell::Landed(sent(200, 60)), Cell::Skipped];
-        let now = Instant::now();
-        for speed in Speed::ALL {
-            for (depth, lead) in [(1, 12), (2, 20), (3, 40)] {
-                let line = request_at(depth, "Get user");
-                let width = |r: Vec<Seg>| cells(&text(&r));
-                let layout = Layout::whole(lead, speed);
-                let row_of = |done: &CompareResult| {
-                    width(row(&line, Some(&landed(done)), Some(done), false, layout, now, 0))
-                };
-                let at = format!("{speed:?} at depth {depth}");
-                assert_eq!(row_of(&differs), row_width(lead, speed), "{at}");
-                let skip = row(&line, Some(&skipped), None, true, layout, now, 0);
-                assert_eq!(width(skip), row_width(lead, speed), "{at}");
-                assert!(row_of(&matched) < row_width(lead, speed), "{at}");
-            }
-        }
-    }
-
     /// #355: on a terminal too narrow for a row with the time column, the
-    /// band leaves the column out, whole, before the name or the verdict
-    /// gives way.
+    /// column is left out, whole, before the name or the verdict gives
+    /// way.
     #[test]
-    fn a_narrow_band_leaves_out_the_time_column() {
-        for speed in Speed::ALL {
-            let width = row_width(20, speed);
-            assert_eq!(band_speed(20, speed, width), speed, "{speed:?}");
-            assert_eq!(band_speed(20, speed, width - 1), Speed::Off, "{speed:?}");
-        }
+    fn a_narrow_terminal_leaves_out_the_time_column() {
         let done = result([sent(200, 122), sent(200, 353)], Some(&["body differs at .v"]));
         let cells = landed(&done);
         let line = request("A long request name");
-        let layout = Layout::whole(30, band_speed(30, Speed::Both, 80));
+        let layout = Layout::fit(80, 30, 10, Speed::Both);
+        assert_eq!(layout, timed(30, 1, Speed::Both));
         let mut r = row(&line, Some(&cells), Some(&done), false, layout, Instant::now(), 0);
         fit(&mut r, 80);
         // The description is cut before the name (task #353).
@@ -1135,17 +1117,22 @@ mod tests {
             [a, unsent("connection refused")],
             Some(&["status differs: 200 vs 500", "body differs at .v"]),
         );
-        let lines: Vec<String> =
-            under(&done, &labels(), 2).iter().map(|s| text(std::slice::from_ref(s))).collect();
-        assert_eq!(
-            lines,
-            [
-                "        v1: check failed: status 200, expected 201",
-                "        v2: connection refused",
-                "        status differs: 200 vs 500",
-                "        body differs at .v",
-            ]
-        );
+        for cut in [false, true] {
+            let lines: Vec<String> = under(&done, &labels(), 2, cut)
+                .iter()
+                .map(|s| text(std::slice::from_ref(s)))
+                .collect();
+            assert_eq!(
+                lines,
+                [
+                    "        v1: check failed: status 200, expected 201",
+                    "        v2: connection refused",
+                    "        status differs: 200 vs 500",
+                    "        body differs at .v",
+                ],
+                "{cut}"
+            );
+        }
     }
 
     /// A plan whose sides use `envs`, one environment when the two names
