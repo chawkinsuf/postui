@@ -1072,7 +1072,8 @@ mod tests {
             ("/a_equal", (200, r#"{"v":1}"#), (200, r#"{"v":1}"#)),
             ("/b_differ", (200, r#"{"v":1}"#), (200, r#"{"v":2}"#)),
             ("/c_missing", (404, r#"{"e":1}"#), (404, r#"{"e":1}"#)),
-            ("/d_error", (200, r#"{"v":1}"#), (500, r#"{"v":1}"#)),
+            // Two classes of status: the bodies aren't compared (#364).
+            ("/d_error", (200, r#"{"v":1}"#), (500, r#"{"e":1}"#)),
         ] {
             serve(&a, at, ResponseTemplate::new(status_a).set_body_string(body_a)).await;
             serve(&b, at, ResponseTemplate::new(status_b).set_body_string(body_b)).await;
@@ -1557,7 +1558,7 @@ mod tests {
              \x20   v1: check failed: status 404, expected 200\n\
              \x20   v2: check failed: status 404, expected 200\n\
              \x20 200  10 ms  500  20 ms  differs  GET  main/d_error    status\n\
-             \x20   status differs: 200 vs 500\n\
+             \x20   status differs: 200 vs 500, headers and body not compared\n\
              \n\
              \x20      20 ms       40 ms                total of 2\n\
              \n\
@@ -1581,6 +1582,17 @@ mod tests {
         );
         assert_eq!(differ["more_differences"], 0);
         assert_eq!(differ["passed"], false);
+        // #364: the status entry alone, though the bodies differ too.
+        let error = &json["results"][3];
+        assert_eq!((&error["match"], &error["passed"]), (&false.into(), &false.into()));
+        assert_eq!(
+            error["differences"],
+            serde_json::json!([
+                {"kind": "status", "at": null, "a": "200", "b": "500",
+                 "line": "status differs: 200 vs 500, headers and body not compared"}
+            ])
+        );
+        assert_eq!(error["more_differences"], 0);
         let side = &differ["sides"][0];
         assert_eq!(side["passed"], true);
         assert_eq!(side["status"], 200);
@@ -1628,7 +1640,7 @@ mod tests {
              \x20   v1: check failed: status 404, expected 200\n\
              \x20   v2: check failed: status 404, expected 200\n\
              \x20 200  50 ms    500  50 ms    -             -         differs  GET  main/d_error    status\n\
-             \x20   status differs: 200 vs 500\n\
+             \x20   status differs: 200 vs 500, headers and body not compared\n\
              \n\
              \x20      1452 ms       2661 ms  1.83x slower  +1209 ms                total of 2\n\
              \n\
@@ -1772,7 +1784,13 @@ mod tests {
         let shown = |kind: &str, at: Option<&str>, a: Option<&str>, b: Option<&str>, line: &str| serde_json::json!({"kind": kind, "at": at, "a": a, "b": b, "line": line});
         assert_eq!(
             json(Difference::Status { a: 404, b: 204 }),
-            shown("status", None, Some("404"), Some("204"), "status differs: 404 vs 204")
+            shown(
+                "status",
+                None,
+                Some("404"),
+                Some("204"),
+                "status differs: 404 vs 204, headers and body not compared"
+            )
         );
         assert_eq!(
             json(Difference::Header { name: at("etag"), a: Some(at("\"1\"")), b: None }),

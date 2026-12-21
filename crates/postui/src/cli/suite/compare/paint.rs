@@ -1299,7 +1299,7 @@ mod tests {
         a.checks = checked(&[201], &[], 200, "");
         let done = result(
             [a, unsent("connection refused")],
-            Some(&["status differs: 200 vs 500", "body differs at .v"]),
+            Some(&["status differs: 200 vs 201", "body differs at .v"]),
         );
         for cut in [false, true] {
             let lines: Vec<String> = under(&done, &labels(), 2, cut)
@@ -1311,7 +1311,7 @@ mod tests {
                 [
                     "        v1: check failed: status 200, expected 201",
                     "        v2: connection refused",
-                    "        status differs: 200 vs 500",
+                    "        status differs: 200 vs 201",
                     "        body differs at .v",
                 ],
                 "{cut}"
