@@ -159,10 +159,12 @@ impl<W: Write> CompareLive<W> {
     /// the rows printed for good alike, with `--brief` or without
     /// ([`Layout::fit`]): on one too narrow the rows still line up, the
     /// time column (#355) the first column to go once the names are
-    /// shortened to a minimum (task #353, T11; #356). The column header
-    /// has no say in it (#358); it takes its `│`'s column from it (#361).
+    /// shortened to a minimum (task #353, T11; #356). Where the terminal
+    /// has columns to spare, the rows' cells move a little right for a long
+    /// value in the column header, which takes its `│`'s column from here
+    /// ([`Layout::shifted`], #361).
     fn layout(&self, cols: usize) -> Layout {
-        Layout::fit(cols, self.lead, self.floor, self.speed)
+        Layout::fit(cols, self.lead, self.floor, self.speed).shifted(&self.heads, cols)
     }
 
     /// The column header's lines on a terminal `cols` wide, over rows of
@@ -1223,7 +1225,7 @@ mod tests {
         assert_eq!(
             top(&String::from_utf8(live.out.clone()).unwrap()),
             [
-                "  env    staging-eu-west-blue │ staging-eu-west-green-…",
+                "  env    staging-eu-west-blue │ staging-eu-…reen-canary",
                 "  region                 east │ west",
                 "hidden for width: speed",
             ],
@@ -1650,14 +1652,17 @@ mod tests {
     }
 
     /// #358 (you: "there is no reason to take the columns into account at
-    /// all for size or pushing anything"): the rows' layout is the same with
-    /// a column header of long values as with short ones, with `--brief` or
-    /// without (#356): nothing in it sizes or pushes the table's columns.
-    /// Its `│` is put in the rows' column (#361), never the other way.
+    /// all for size or pushing anything"), but for #361's shift (you: "maybe
+    /// we could move the center line over just a bit too if there is room"):
+    /// without width to spare the rows' layout is the same with a column
+    /// header of long values as with short ones, with `--brief` or without
+    /// (#356). With it, the rows' cells move right by what side A's value
+    /// needs, here 5 columns, and nothing else changes.
     #[test]
-    fn the_column_header_never_moves_the_rows() {
+    fn the_column_header_moves_the_rows_only_into_spare_width() {
         for brief in [false, true] {
-            for cols in [56, 60, 70, 80, 120] {
+            for (cols, moved) in [(56, 0), (60, 0), (70, 0), (80, 0), (104, 0), (106, 2), (120, 5)]
+            {
                 let mut out = Vec::new();
                 let mut short = live(&mut out, false, cols, 24);
                 short.begin(&ComparePlan { brief, ..plan(3, 1) });
@@ -1666,7 +1671,7 @@ mod tests {
                 let head = short.columns(layout, width);
                 let row = paint(&short.row(1, layout, Instant::now()), false);
                 assert_eq!(divider(&paint(&head[0], false)), divider(&row), "{brief} {cols}");
-                // Long values on both sides: the rows don't change.
+                // Long values on both sides.
                 let mut out = Vec::new();
                 let mut long = live(&mut out, false, cols, 24);
                 let mut plan = ComparePlan { brief, ..plan(3, 1) };
@@ -1674,12 +1679,53 @@ mod tests {
                 plan.envs = names.map(|name| Some(name.to_string()));
                 plan.labels = names.map(str::to_string);
                 long.begin(&plan);
-                assert_eq!(long.layout(width), layout, "{brief} {cols}");
+                let layout = long.layout(width);
                 let long_row = paint(&long.row(1, layout, Instant::now()), false);
-                assert_eq!(long_row, row, "{brief} {cols}");
+                let (name, cells) = row.split_at(row.find("  ·  ").unwrap());
+                assert_eq!(long_row, format!("{name}{}{cells}", " ".repeat(moved)), "{cols}");
                 let head = paint(&long.columns(layout, width)[0], false);
-                assert_eq!(divider(&head), divider(&row), "{brief} {cols}");
+                assert_eq!(divider(&head), divider(&long_row), "{brief} {cols}");
             }
+        }
+    }
+
+    /// #361: with a shift, the `│` is in one column on the header at the
+    /// top, its copy, every band row whatever its state, and every row
+    /// printed for good, nested rows included, from the first redraw to
+    /// the finish: nothing that lands moves it.
+    #[test]
+    fn a_shifted_bar_is_in_one_column_all_run_long() {
+        for brief in [false, true] {
+            let mut plan = ComparePlan { brief, ..plan(30, 3) };
+            // The deeper rows' lead is 16: without the shift the `│` would
+            // be in column 36.
+            let names = ["customer-portal-staging-blue-x", "customer-portal-staging-green"];
+            plan.envs = names.map(|name| Some(name.to_string()));
+            plan.labels = names.map(str::to_string);
+            for line in &mut plan.lines {
+                if let Line::Request { index, depth, .. } = line {
+                    *depth = 1 + *index % 2;
+                }
+            }
+            let mut out = Vec::new();
+            let mut live = live(&mut out, false, 120, 12);
+            live.begin(&plan);
+            let head = top(&String::from_utf8(live.out.clone()).unwrap());
+            assert_eq!(head, [format!("  env  {} │ {}", names[0], names[1])]);
+            assert_eq!(divider(&head[0]), 38);
+            let mut seen = 0;
+            let results = drive(&mut live, 30, 4, &mut |live| {
+                assert!(live.head_off);
+                for line in band_lines(live).iter().filter(|line| line.contains('│')) {
+                    seen += 1;
+                    assert_eq!(divider(line), 38, "{line:?}");
+                }
+            });
+            assert!(seen > 100, "{seen}");
+            live.finish(&report(results, false, Vec::new()), FileNote::None);
+            let rows: Vec<&String> = live.finals.iter().filter(|l| l.contains('│')).collect();
+            assert_eq!(rows.len(), 30);
+            assert!(rows.iter().all(|row| divider(row) == 38), "{rows:#?}");
         }
     }
 

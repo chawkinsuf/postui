@@ -19,10 +19,11 @@ change the project file format.
   for each side. A header at the top of the table says which side is
   which: the two environments (or `A` and `B`), each selector whose pick
   differs and each variable only one side was given, five lines at most,
-  with its `│` over the rows'. Side A's values have the room left of that
-  `│`, which follows the request names, so with short names a long value
-  is cut with `…` on a wide terminal too; side B's are cut only at the
-  terminal's edge. Once it scrolls off the screen, a copy with a blank
+  with its `│` over the rows'. When a side A value needs more room than
+  the request names leave it, the `│` and both sides' columns move right,
+  at most ten columns, if the terminal has them to spare; a value that
+  still doesn't fit is cut in the middle, its start and end kept
+  (`customer-port…staging-blue`). Once it scrolls off the screen, a copy with a blank
   line above and below it stays over the rows still to finish until the
   run is over. Each row says how
   side B's time compares with side A's (`2.89× slower`), and a line under

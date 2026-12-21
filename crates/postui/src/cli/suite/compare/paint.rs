@@ -4,14 +4,15 @@
 //! ordinary view's icon, method and name, then each side's cell and whether
 //! the two match, and after `differs` how much does (task #353); the cells
 //! start in one column on every row. The column header has its `│` in the
-//! rows' column and never moves theirs (#358, #361). No row shows a URL:
-//! there are two. Nothing here touches a terminal.
+//! rows' column, and moves it a few columns right only for a long value of
+//! side A's and only into spare width ([`Layout::shifted`], #361). No row
+//! shows a URL: there are two. Nothing here touches a terminal.
 
 use super::super::super::checks::total_failed;
 use super::super::outline::Line;
 use super::super::paint::{
-    METHOD_COL, NAME_CAP, NUM_COL, SPINNER, STATUS_COL, Seg, Tone, clip, line_row, pad_left,
-    pad_right, plain, printable, seg, status_tone, time, toned,
+    METHOD_COL, NAME_CAP, NUM_COL, SPINNER, STATUS_COL, Seg, Tone, clip, clip_middle, line_row,
+    pad_left, pad_right, plain, printable, seg, status_tone, time, toned,
 };
 use super::board::Cell;
 use super::speed::{self, Speed};
@@ -131,14 +132,25 @@ const BEFORE_NAMES: usize = 1;
 /// factor column stays while no request is more than a folder deep.
 const NAME_MIN: usize = 12;
 
-/// How the rows are laid out: the rows' lead, what the time column shows,
-/// and which columns are left out. The column header takes the place of its
-/// `│` and its note from it ([`head_lines`]). The lead alone sets each
-/// name's width, so whatever a row's end, every row's cells start in one
-/// column.
+/// The most columns the rows' cells move right for the column header
+/// ([`Layout::shifted`]).
+const SHIFT_MAX: usize = 10;
+
+/// The width kept after `differs` for how much does, before any of it is
+/// spare for [`Layout::shifted`]: as wide as this one.
+const DESCRIPTION: &str = "  status, 10 headers, 10 fields";
+
+/// How the rows are laid out: the rows' lead, how far their cells are moved
+/// right of it, what the time column shows, and which columns are left out.
+/// The column header takes the place of its `│` and its note from it
+/// ([`head_lines`]). The lead alone sets each name's width, so whatever a
+/// row's end, every row's cells start in one column.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) struct Layout {
     pub lead: usize,
+    /// The blank columns between the lead and the cells' own gap, on every
+    /// row ([`shifted`](Self::shifted)).
+    shift: usize,
     /// What the time column shows when it is drawn (#355).
     speed: Speed,
     /// How many of [`GIVE_WAY`] are left out, from its start.
@@ -149,7 +161,7 @@ impl Layout {
     /// Every column, at `lead`, the time column as `speed` says.
     #[cfg(test)]
     pub(super) fn whole(lead: usize, speed: Speed) -> Layout {
-        Layout { lead, speed, hidden: 0 }
+        Layout { lead, shift: 0, speed, hidden: 0 }
     }
 
     /// The layout on a terminal `cols` wide, for rows whose [`lead`] is
@@ -165,7 +177,7 @@ impl Layout {
     /// leaves, up to `lead`. With every column left out and still too
     /// narrow, the lead is `floor`, and [`fit`] cuts each row at the edge.
     pub(super) fn fit(cols: usize, lead: usize, floor: usize, speed: Speed) -> Layout {
-        let mut layout = Layout { lead: floor, speed, hidden: 0 };
+        let mut layout = Layout { lead: floor, shift: 0, speed, hidden: 0 };
         let shortest = lead.min(floor + NAME_MIN);
         // At `none` the time column has no width: nothing to leave out.
         while layout.hidden < BEFORE_NAMES
@@ -179,6 +191,32 @@ impl Layout {
         }
         let room = cols.saturating_sub(layout.rest());
         Layout { lead: room.min(lead).max(floor), ..layout }
+    }
+
+    /// This layout on a terminal `cols` wide with every row's cells, and so
+    /// the `│`, moved right for the column header of `lines` ([`heads`]):
+    /// by what its longest name and side A's value on one line need left of
+    /// the `│`, at most [`SHIFT_MAX`] (#361, you: "maybe we could move the
+    /// center line over just a bit too if there is room"). The blank
+    /// columns go between the name and side A's cell, so the cell keeps its
+    /// gap to the `│` (you: it "should probably stay right aligned").
+    ///
+    /// It takes only columns nothing else has a use for: what the rows show
+    /// as they are, a [`DESCRIPTION`] after `differs` with them, and side
+    /// B's longest value in the header all keep their room. So it hides no
+    /// column and shortens no name. All of it is known before the run
+    /// starts; only the terminal's width can change it. None over rows with
+    /// no `│`.
+    pub(super) fn shifted(self, lines: &[(String, [String; 2])], cols: usize) -> Layout {
+        let Some(bar) = self.bar() else { return self };
+        let (listed, _) = listed(lines);
+        let [indent, gap, _] = HEAD_GAPS.map(cells);
+        let a = listed.iter().map(|(what, [a, _])| cells(what) + cells(a)).max().unwrap_or(0);
+        let b = listed.iter().map(|(_, [_, b])| cells(b)).max().unwrap_or(0);
+        // A space each side of the `│`.
+        let needed = (indent + a + gap + 1).saturating_sub(bar);
+        let used = (self.lead + self.rest() + cells(DESCRIPTION)).max(bar + 2 + b);
+        Layout { shift: needed.min(cols.saturating_sub(used)).min(SHIFT_MAX), ..self }
     }
 
     /// Whether `column` is drawn. The time column at `none` is drawn with
@@ -211,10 +249,10 @@ impl Layout {
     fn bar(&self) -> Option<usize> {
         let both = self.sides().count() == 2;
         // The divider's space comes before its `│`.
-        both.then(|| self.lead + ROW_GAPS + cells(SIDE_GAPS[0]) + CELL_COL + 1)
+        both.then(|| self.lead + self.shift + ROW_GAPS + cells(SIDE_GAPS[0]) + CELL_COL + 1)
     }
 
-    /// What [`row`] draws besides its lead, through `differs`, the widest a
+    /// What [`row`] draws besides its lead and its shift, through `differs`, the widest a
     /// row gets before its description: the icon with a space after it, the
     /// space after the method, each side's cells shown with the gap before
     /// them, the time column, then `differs` and its gap.
@@ -279,6 +317,19 @@ pub(super) fn heads(plan: &ComparePlan) -> Vec<(String, [String; 2])> {
 /// value, at its least; and the divider between the two values.
 const HEAD_GAPS: [&str; 3] = ["  ", "  ", " │ "];
 
+/// The first of `lines` ([`heads`]) the column header shows, as it prints
+/// them, and how many it leaves out: past [`HEAD_CAP`] its last line is the
+/// count of those.
+fn listed(lines: &[(String, [String; 2])]) -> (Vec<(String, [String; 2])>, usize) {
+    let shown = if lines.len() > HEAD_CAP { HEAD_CAP - 1 } else { lines.len() };
+    let listed = lines
+        .iter()
+        .take(shown)
+        .map(|(what, values)| (printable(what), values.each_ref().map(|v| printable(v))))
+        .collect();
+    (listed, lines.len() - shown)
+}
+
 /// The column header of `lines` ([`heads`]) on a terminal `cols` wide:
 /// each line's name on the left, then side A's value, `│` and side B's. At
 /// most [`HEAD_CAP`] lines: with more to list, the last counts the ones
@@ -289,14 +340,13 @@ const HEAD_GAPS: [&str; 3] = ["  ", "  ", " │ "];
 /// as `layout` draws them, and the names and values are fitted around it.
 /// Side A's values are right-aligned up to it, side B's left-aligned after
 /// it, and the names left-aligned in a column of their own at the far left.
-/// It goes one way: the header takes the bar's place from the rows, and
-/// nothing in it sizes or moves the table's columns (#358). So a value is
-/// not held to its side's cell: side A's has the room left of the bar but
-/// its own line's name, side B's all the terminal has after it, and one is
-/// cut, with `…`, only when that is too little. The room left of the bar
-/// comes from the rows' lead, so with short request names a long side A
-/// value is cut on a wide terminal too: more room would move the bar off
-/// the rows' or the rows' columns with it.
+/// A value is not held to its side's cell (#358): side A's has the room left
+/// of the bar but its own line's name, side B's all the terminal has after
+/// it. One that doesn't fit there is cut in the middle, since two
+/// environments often differ only at the end of their names. The room left
+/// of the bar comes from the rows' lead and `layout`'s shift, so with short
+/// request names a side A value too long for both is cut on a wide terminal
+/// too.
 ///
 /// Over rows with no `│`, side B's cells left out for width, the lines have
 /// the same form around one `│` of their own ([`own_left`]). Both sides'
@@ -312,15 +362,7 @@ pub(super) fn head_lines(
     if lines.is_empty() {
         return Vec::new();
     }
-    // Past the cap, the last line is the count of what the others leave
-    // out.
-    let shown = if lines.len() > HEAD_CAP { HEAD_CAP - 1 } else { lines.len() };
-    let more = lines.len() - shown;
-    let listed: Vec<(String, [String; 2])> = lines
-        .iter()
-        .take(shown)
-        .map(|(what, values)| (printable(what), values.each_ref().map(|v| printable(v))))
-        .collect();
+    let (listed, more) = listed(lines);
     let [indent, gap, divider] = HEAD_GAPS.map(cells);
     // What each line's name and side A's value have between them, and what
     // side B's value has. The divider's space before the `│` is left of the
@@ -346,9 +388,9 @@ pub(super) fn head_lines(
                     Tone::Dim,
                 ),
                 plain(HEAD_GAPS[1]),
-                seg(pad_left(&clip(a, a_col), a_col), tone, 0),
+                seg(pad_left(&clip_middle(a, a_col), a_col), tone, 0),
                 toned(HEAD_GAPS[2], Tone::Dim),
-                seg(clip(b, b_col), tone, 1),
+                seg(clip_middle(b, b_col), tone, 1),
             ]
         })
         .collect();
@@ -438,7 +480,7 @@ fn cell(cell: &Cell, now: Instant, frame: usize) -> Vec<Seg> {
 /// folder line; `done` is the request once it is finished, and `skipped`
 /// says the run ended before it was. `layout` has the rows' lead
 /// ([`lead`]): the name is padded to what the row's indent and method
-/// leave of it. The side cells it leaves out are not drawn. `now` and
+/// leave of it, then by the layout's shift. The side cells it leaves out are not drawn. `now` and
 /// `frame` drive the running times and spinners. On a row too wide
 /// [`fit`](super::super::paint::fit) shortens what follows `differs`, or a
 /// broken file's message, then cuts the end; never the name, which the
@@ -490,7 +532,7 @@ pub(super) fn row(
         seg(" ", dimmed, 0),
         seg(method_text, method_tone, 0),
         seg(" ", dimmed, 0),
-        seg(pad_right(&clip(&printable(name), name_col), name_col), dimmed, 0),
+        seg(pad_right(&clip(&printable(name), name_col), name_col + layout.shift), dimmed, 0),
     ];
     if let Some(broken) = broken {
         let first = broken.error.as_deref().and_then(|e| e.lines().next()).unwrap_or("");
@@ -820,7 +862,7 @@ mod tests {
 
     /// [`hiding`] with the time column as `speed` says.
     fn timed(lead: usize, hidden: usize, speed: Speed) -> Layout {
-        Layout { lead, speed, hidden }
+        Layout { lead, shift: 0, speed, hidden }
     }
 
     /// Task #353 (T11): a layout's `rest` is what `row` draws besides the
@@ -1326,7 +1368,8 @@ mod tests {
                 for speed in Speed::ALL {
                     for cols in 0..160 {
                         let at = format!("{nth} {line:?} {speed:?} {cols}");
-                        let layout = Layout::fit(cols, lead(&list), floor(&list), speed);
+                        let layout = Layout::fit(cols, lead(&list), floor(&list), speed)
+                            .shifted(&heads(p), cols);
                         let mut drawn = row(
                             &line,
                             Some(&landed),
@@ -1518,9 +1561,9 @@ mod tests {
     /// the table columns widths at all?"): no value is cut to its cell. Over
     /// rows with no `│`, every name and value is shown in full while the
     /// lines fit the terminal, side A's and side B's alike.
-    /// Only when they don't is anything cut, with `…`, and then each side
-    /// keeps about half of the room, so two values that start alike still
-    /// read apart. Was: each value cut to its cell's 14 columns (#354,
+    /// Only when they don't is anything cut, a value in its middle (#361),
+    /// and then each side keeps about half of the room, so two values that
+    /// start alike still read apart. Was: each value cut to its cell's 14 columns (#354,
     /// side A; H7, side B).
     #[test]
     fn the_column_header_shows_its_values_in_full() {
@@ -1531,16 +1574,16 @@ mod tests {
         assert_eq!(own_lines_at(&blue_green, 51), own_lines(&blue_green));
         assert_eq!(
             own_lines_at(&blue_green, 50),
-            ["  env  staging-eu-west-blue │ staging-eu-west-gre…"]
+            ["  env  staging-eu-west-blue │ staging-eu…est-green"]
         );
         // Both too long: each side gets half of what is left.
         assert_eq!(
             own_lines_at(&blue_green, 46),
-            ["  env  staging-eu-west-b… │ staging-eu-west-g…"]
+            ["  env  staging-e…est-blue │ staging-e…st-green"]
         );
         // A short side keeps its value; the long one has the rest.
         let long = plan([Some("v1"), Some("a-very-long-environment-name-for-side-b")], 3);
-        assert_eq!(own_lines_at(&long, 32), ["  env  v1 │ a-very-long-environ…"]);
+        assert_eq!(own_lines_at(&long, 32), ["  env  v1 │ a-very-lon…or-side-b"]);
 
         let mut p = blue_green;
         p.differing = vec![(
@@ -1560,8 +1603,8 @@ mod tests {
         assert_eq!(
             own_lines_at(&p, 62),
             [
-                "  env               staging-eu-west-blue │ staging-eu-west-gr…",
-                "  a-selector-with-a-lon…  fourteen-wide! │ an-option-with-a-l…",
+                "  env               staging-eu-west-blue │ staging-e…est-green",
+                "  a-selector-with-a-lon…  fourteen-wide! │ an-option…long-name",
             ]
         );
         // At every width each line keeps to it, cut to the edge only when
@@ -1594,7 +1637,7 @@ mod tests {
             column_lines_at(&p, 58)
         };
         // Side B's value has the 16 columns from the `│` to the edge.
-        let env = |a: &str| head_over("env", a, "staging-eu-west…");
+        let env = |a: &str| head_over("env", a, "staging-…t-green");
         assert_eq!(with(blue, "region", "east"), [env(blue), head_over("region", "east", "west")]);
         // A long name on one line and a long value on another: each line
         // has the room for its own.
@@ -1610,10 +1653,143 @@ mod tests {
         // A value with no room for it: the name keeps a third, or all of a
         // shorter one.
         let long = "x".repeat(50);
-        let cut = |kept: usize| format!("{}…", "x".repeat(kept));
+        let cut = |start: usize, end: usize| format!("{}…{}", "x".repeat(start), "x".repeat(end));
         assert_eq!(
             with(&long, long_name, &long),
-            [env(&cut(31)), head_over("a-selector…", &cut(23), "west")]
+            [env(&cut(16, 15)), head_over("a-selector…", &cut(12, 11), "west")]
+        );
+    }
+
+    /// [`shifted_at`]'s side A value, 28 columns.
+    const BLUE: &str = "customer-portal-staging-blue";
+
+    /// The layout of a list of `line` on a terminal `cols` wide, under the
+    /// column header of environments `a` and `b`, without the shift and
+    /// with it.
+    fn shifted_at(line: &Line, a: &str, b: &str, speed: Speed, cols: usize) -> [Layout; 2] {
+        let list = [line.clone()];
+        let before = Layout::fit(cols, lead(&list), floor(&list), speed);
+        let after = before.shifted(&heads(&plan([Some(a), Some(b)], 3)), cols);
+        [before, after]
+    }
+
+    /// #361 (you: "maybe we could move the center line over just a bit too
+    /// if there is room"): the `│` moves right by what side A's value needs,
+    /// at most ten columns and only into spare width; not at all when the
+    /// value fits, or over rows with no `│`.
+    #[test]
+    fn a_long_side_a_value_moves_the_bar_into_spare_width() {
+        let line = request_at(1, "req-00");
+        let shift = |a: &str, cols: usize| {
+            shifted_at(&line, a, "customer-portal-staging-green", Speed::Factor, cols)[1].shift
+        };
+        // The rows' `│` is in column 34: room for 26 beside `env`.
+        assert_eq!(shift(&"x".repeat(26), 200), 0);
+        assert_eq!(shift(&"x".repeat(27), 200), 1);
+        assert_eq!(shift(BLUE, 200), 2);
+        assert_eq!(shift(&"x".repeat(36), 200), 10);
+        assert_eq!(shift(&"x".repeat(37), 200), 10);
+        // The rows and a description take 104 columns; what is past them is
+        // spare. At 50 the rows have no `│`.
+        for (cols, moved) in [(50, 0), (60, 0), (90, 0), (104, 0), (105, 1), (106, 2), (107, 2)] {
+            assert_eq!(shift(BLUE, cols), moved, "{cols}");
+        }
+        assert_eq!(shift(&"x".repeat(40), 110), 6);
+        // `both` has a wider time column, so less to spare.
+        let both = |cols| shifted_at(&line, BLUE, "v2", Speed::Both, cols)[1].shift;
+        assert_eq!([both(106), both(150)], [0, 2]);
+        // Side B's value keeps its room: here it needs 101 columns from the
+        // `│` on, more than the rows do.
+        let long_b = |cols| shifted_at(&line, BLUE, &"y".repeat(99), Speed::Off, cols)[1].shift;
+        assert_eq!([135, 136, 137, 200].map(long_b), [0, 1, 2, 2]);
+        // A line past the cap is not shown and has no say.
+        let mut p = plan([Some("v1"), Some("v2")], 3);
+        p.differing =
+            (0..5).map(|n| (format!("sel-{n}"), Some("a".into()), Some("b".into()))).collect();
+        p.differing[4].1 = Some("x".repeat(40));
+        assert_eq!(Layout::whole(14, Speed::Off).shifted(&heads(&p), 200).shift, 0);
+        // A run with no request has no column header.
+        assert_eq!(Layout::whole(14, Speed::Off).shifted(&[], 200).shift, 0);
+    }
+
+    /// #361: at every width the shift hides no column and shortens no
+    /// name, a row still fits the terminal with a [`DESCRIPTION`] after
+    /// `differs` wherever it did without the shift, and side B's value is
+    /// shown as it was.
+    #[test]
+    fn the_shift_takes_only_spare_width() {
+        let mut done = result([sent(200, 80), sent(200, 310)], Some(&["body differs at .v"]));
+        done.comparison.as_mut().unwrap().summary = DESCRIPTION.trim_start().into();
+        let cells = landed(&done);
+        let p = plan([Some(BLUE), Some("customer-portal-staging-green")], 3);
+        let mut moved = 0;
+        for line in [request_at(1, "req-00"), request_at(3, "x"), request("a rather long name")] {
+            for speed in Speed::ALL {
+                for cols in 0..160 {
+                    let at = format!("{line:?} {speed:?} {cols}");
+                    let [before, after] =
+                        shifted_at(&line, BLUE, "customer-portal-staging-green", speed, cols);
+                    assert_eq!(Layout { shift: 0, ..after }, before, "{at}");
+                    if after.shift == 0 {
+                        continue;
+                    }
+                    moved += 1;
+                    let drawn = |layout| {
+                        row(&line, Some(&cells), Some(&done), false, layout, Instant::now(), 0)
+                    };
+                    assert_eq!(width(&drawn(after)), width(&drawn(before)) + after.shift, "{at}");
+                    assert!(width(&drawn(after)) <= cols, "{at}");
+                    let b = |layout| text(&columns(&p, layout, cols)[0][4..]);
+                    assert_eq!(b(after), b(before), "{at}");
+                }
+            }
+        }
+        assert!(moved > 100, "{moved}");
+    }
+
+    /// #361 (you: the cell "should probably stay right aligned if it
+    /// moves"): a shift goes between the name and side A's cell on every
+    /// row, whatever its depth and state, so the cell keeps its gap to the
+    /// `│` and what follows keeps its place after it.
+    #[test]
+    fn a_shifted_cell_keeps_its_gap_to_the_bar() {
+        let now = Instant::now();
+        let running = Cell::Running { since: now - Duration::from_millis(2100) };
+        for (cell, shown) in [
+            (Cell::Landed(sent(200, 52)), "✓ 200   52 ms  │ ·"),
+            (running, "⠋       2.1 s  │ ·"),
+            (Cell::Waiting, "·              │ ·"),
+        ] {
+            let cells = [cell, Cell::Waiting];
+            for (depth, name) in [(1, "req-00"), (2, "x")] {
+                let line = request_at(depth, name);
+                let drawn = |shift| {
+                    let layout = Layout { shift, ..whole(14) };
+                    text(&row(&line, Some(&cells), None, false, layout, now, 0))
+                };
+                let (before, after) = (drawn(0), drawn(2));
+                let at = before.find(shown).unwrap_or_else(|| panic!("{before:?}"));
+                assert_eq!(after, format!("{}  {}", &before[..at], &before[at..]));
+                assert_eq!(divider(&after), divider(&before) + 2);
+            }
+        }
+    }
+
+    /// #361: a value too long for the shift as well is cut in the middle,
+    /// its start and its end kept, and so is side B's at the edge.
+    #[test]
+    fn a_value_too_long_for_the_shift_is_cut_in_the_middle() {
+        let line = request_at(1, "req-00");
+        let green = "customer-portal-staging-green";
+        let head = |a: &str, cols: usize| {
+            let layout = shifted_at(&line, a, green, Speed::Factor, cols)[1];
+            text(&columns(&plan([Some(a), Some(green)], 3), layout, cols)[0])
+        };
+        assert_eq!(head(BLUE, 110), format!("  env  {BLUE} │ {green}"));
+        assert_eq!(head(BLUE, 90), format!("  env  customer-port…staging-blue │ {green}"));
+        assert_eq!(
+            head(&format!("{BLUE}-in-eu-west-1"), 200),
+            format!("  env  customer-portal-st…blue-in-eu-west-1 │ {green}")
         );
     }
 
@@ -1657,7 +1833,7 @@ mod tests {
     fn the_column_header_measures_display_width() {
         let p = plan([Some("日本語の環境テスト"), Some("a\tb")], 3);
         assert_eq!(own_lines_at(&p, 200), ["  env  日本語の環境テスト │ a?b"]);
-        assert_eq!(own_lines_at(&p, 22), ["  env  日本語の… │ a?b"]);
+        assert_eq!(own_lines_at(&p, 22), ["  env  日本…スト │ a?b"]);
         let mut p = plan([Some("a\tb"), Some("v2")], 3);
         p.differing = vec![("日本語のセレクタ名前です長い".into(), Some("x".into()), None)];
         let lines = own_lines_at(&p, 200);
