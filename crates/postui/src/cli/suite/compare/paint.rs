@@ -221,8 +221,9 @@ impl Layout {
 /// second's.
 const SIDE_GAPS: [&str; 2] = ["  ", " │ "];
 
-/// What the column header lists for `plan`, the head of the live view's
-/// band and under the rows at its finish (§11, #354): one line for each
+/// What the column header lists for `plan`, at the top of the live view's
+/// table and at the head of its band once that one has scrolled off (§11,
+/// #354, #358): one line for each
 /// thing that differs between the sides, its name, then side A's value and
 /// side B's. [`head_lines`] draws them. None for a run with no request:
 /// there are no cells to head.
@@ -266,11 +267,12 @@ pub(super) fn heads(plan: &ComparePlan) -> Vec<(String, [String; 2])> {
 /// to list, the last counts the ones left out, which the header line
 /// ([`header`]) has.
 ///
-/// The name keeps to the room left of the cells and each value but the
-/// last to its cell, so the divider stands over the rows'. The last value
-/// is what [`fit`](super::super::paint::fit) shortens. The rows and this
-/// header share a [`Layout::fit`], so they keep together on a terminal too
-/// narrow for the rows (task #353, T11; #356).
+/// The name keeps to the room left of the cells and each value to its
+/// cell, side B's too (#358), so the divider stands over the rows' and no
+/// value reaches over the time column or `match`. The last value, not
+/// padded, is what [`fit`](super::super::paint::fit) shortens. The rows
+/// and this header share a [`Layout::fit`], so they keep together on a
+/// terminal too narrow for the rows (task #353, T11; #356).
 ///
 /// A side whose cells the layout leaves out has no value here either.
 /// With neither side's there is nothing to stand over and no line but the
@@ -294,11 +296,11 @@ pub(super) fn head_lines(
         let mut line = vec![toned(pad_left(&clip(&printable(&what), room), room), Tone::Dim)];
         for (nth, side) in sides.iter().enumerate() {
             line.push(if nth == 0 { plain(SIDE_GAPS[0]) } else { toned(SIDE_GAPS[1], Tone::Dim) });
-            let value = &values[*side];
+            let value = clip(&printable(&values[*side]), CELL_COL);
             if nth + 1 == sides.len() {
                 line.push(seg(value, tone, 1));
             } else {
-                line.push(seg(pad_right(&clip(&printable(value), CELL_COL), CELL_COL), tone, 0));
+                line.push(seg(pad_right(&value, CELL_COL), tone, 0));
             }
         }
         line
@@ -1339,9 +1341,11 @@ mod tests {
         assert_eq!(tones(&lines[1]), [dim, None, None, dim, None]);
     }
 
-    /// #354: side A's value keeps to its cell and a name to the room left of
-    /// the cells, each clipped with `…`, so the divider never moves; side
-    /// B's value comes last and is the one [`fit`] shortens.
+    /// #354: each side's value keeps to its cell and a name to the room
+    /// left of the cells, each clipped with `…`, so the divider never
+    /// moves; side B's value comes last and is the one [`fit`] shortens.
+    /// #358: side B's keeps to its cell too, so no line reaches over the
+    /// time column and `match`.
     #[test]
     fn the_column_header_clips_to_its_columns() {
         let mut p = plan([Some("staging-eu-west-blue"), Some("staging-eu-west-green")], 3);
@@ -1354,10 +1358,14 @@ mod tests {
         assert_eq!(
             lines,
             [
-                "              env  staging-eu-we… │ staging-eu-west-green",
-                "a-selector-with-…  fourteen-wide! │ an-option-with-a-long-name",
+                "              env  staging-eu-we… │ staging-eu-we…",
+                "a-selector-with-…  fourteen-wide! │ an-option-wit…",
             ]
         );
+        // Side B's value ends where its cells do, short of the time column.
+        for line in &lines {
+            assert!(cells(line) <= divider(line) + 2 + CELL_COL, "{line:?}");
+        }
         let mut line = columns(&p, whole(14)).remove(0);
         fit(&mut line, 44);
         assert_eq!(text(&line), "              env  staging-eu-we… │ staging…");
