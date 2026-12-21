@@ -13,13 +13,14 @@ mod live;
 mod outline;
 mod paint;
 mod picker;
+mod rerun;
 mod side;
 
 use super::checks::{self, ShownCheck, failure_lines};
 use super::mask::Mask;
 use super::out::{count, table_under};
 use super::read::{displayed, spaces_of, warnings_text};
-use super::run::{FAILED, RunOpts, session};
+use super::run::{FAILED, RunOpts, Session, session};
 use super::{CliError, Global};
 use crate::http::{ChecksRun, run_checks};
 use outline::{Listed, SpaceRequests, outline};
@@ -40,6 +41,7 @@ pub(super) use compare::{CompareLive, QuietCompare, compare_suite};
 pub(super) use last::Typed;
 pub(super) use live::{FileNote, Live};
 pub(super) use picker::{Picked, pick};
+pub(super) use rerun::Rerun;
 
 /// The status a run cancelled by Ctrl+C ends with: 128 + SIGINT, as a shell
 /// gives a command it interrupted (spec 2026-11-13 §5.4).
@@ -273,6 +275,20 @@ fn nested(project: &Project, spaces: &[SpaceRequests]) -> Vec<outline::Line> {
 /// What `check_vars` says of a `--var` no request of the run has.
 const NOT_LOCAL: &str = "no request's [variables] has it";
 
+/// What a run needs before its first request: its session, and the requests
+/// of `space` by space. An error here is one the run can't start for.
+fn set_up(
+    g: &Global,
+    space: Option<&str>,
+    opts: &RunOpts,
+) -> Result<(Session, Vec<SpaceRequests>), CliError> {
+    let mut s = session(g, opts)?;
+    let spaces = listing(&s.project, space)?;
+    // Before anything is sent: a misspelt `--var` would change no request.
+    s.check_vars(&slugs_of(&spaces), NOT_LOCAL)?;
+    Ok((s, spaces))
+}
+
 /// Runs the requests of `space` (every space when `None`) of the project `g`
 /// names, in the order `postui requests` lists them, up to `jobs` at once,
 /// telling `watch` as each starts and finishes. When `cancel` completes, no
@@ -287,11 +303,8 @@ pub async fn suite(
     watch: &mut dyn Watch,
     cancel: impl Future<Output = ()>,
 ) -> Result<(SuiteReport, Mask), CliError> {
-    let mut s = session(g, opts)?;
-    let spaces = listing(&s.project, space)?;
+    let (s, spaces) = set_up(g, space, opts)?;
     let slugs = slugs_of(&spaces);
-    // Before anything is sent: a misspelt `--var` would change no request.
-    s.check_vars(&slugs, NOT_LOCAL)?;
     let n = slugs.len();
     let plan = Plan {
         env: s.env.as_deref().map(|env| s.project.env_name(env)),

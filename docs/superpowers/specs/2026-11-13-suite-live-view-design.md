@@ -291,6 +291,10 @@ postui suite  my-api
   way as the band. When Enter is pressed, the form's lines are cleared and
   the run starts where the form was, its header naming what was picked
   (§5.1). Mockup: `.superpowers/brainstorm/9497-1794616741/content/picker.html`.
+  *2026-12-21, task #359:* the command that does the same run without `-i`
+  now comes first, over the header: "it should give a line at the top of
+  the results that the user can copy-paste to run it again directly."
+  (you). Its rules are in `2026-12-20-suite-last-settings-design.md` §6.
 - **Rows:** Space (`all`, then each space), Environment (the project's
   envs, by display name), one row per selector the chosen environment
   has (its options, by name), and **At once** (1–16, then what `--jobs`

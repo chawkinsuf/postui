@@ -205,6 +205,23 @@ app has open, and a run without `-i` neither reads nor writes them. Esc or
 `q` cancels the picker with exit status 1, Ctrl+C with 130, and nothing is
 sent or kept. A pipe, `--plain` or `TERM=dumb` gives plain text instead.
 
+A run started from the picker begins with the command that does the same
+again, to copy and paste:
+
+```sh
+postui suite --env dev --select region=eu --jobs 4
+```
+
+It names what the picker chose and every option typed beside `-i`, so it
+gives that run whatever is picked later in `-i` or in the app. Paste it in
+the same directory: a `-p` or `-o` path is as you typed it. A secret given
+with `--var` is not printed. The command has
+`--var token="${postui_token:?}"` instead, which takes the shell variable
+`postui_token` and refuses to run without it; `--show-secrets` prints the
+value. For `--var-a` and `--var-b` the variables are `postui_token_a` and
+`postui_token_b`. Anything else on the line that holds a secret, such as the
+`-o` path, is left to a shell variable too.
+
 A request fails the suite on a status of 400 or more. To test more than the
 status, give the request file a `[checks]` table: `status` names the
 statuses that pass (codes, ranges or comparisons) in place of that rule (so a

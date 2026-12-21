@@ -14,7 +14,7 @@ pub(in crate::cli) use live::CompareLive;
 pub use speed::Speed;
 use speed::{Faster, FasterCounts, Times};
 
-use super::outline::Line;
+use super::outline::{Line, SpaceRequests};
 use super::paint::pad_right;
 use super::side::{Kept, Landed, SideRun, Step};
 use super::{NOT_LOCAL, Reported, SuiteResult, listing, nested, slugs_of};
@@ -392,6 +392,30 @@ impl Pairs {
     }
 }
 
+/// What a compare run needs before its first request: the two sides'
+/// sessions, each masking with both sides' secrets, and the requests of
+/// `space` by space, listed from side A's project. An error here is one the
+/// run can't start for.
+pub(super) fn set_up(
+    g: &Global,
+    space: Option<&str>,
+    a: &RunOpts,
+    compare: &CompareOpts,
+) -> Result<([Session; 2], Vec<SpaceRequests>), CliError> {
+    let mut sa = session(g, a).map_err(|e| on_side("A", e))?;
+    let mut sb = session(g, &compare.b).map_err(|e| on_side("B", e))?;
+    // A difference line, or one side's checks, can hold a value from the
+    // other side's secrets: each side masks with both.
+    let mask = Mask::both(&sa.mask, &sb.mask);
+    (sa.mask, sb.mask) = (mask.clone(), mask);
+    let spaces = listing(&sa.project, space)?;
+    let slugs = slugs_of(&spaces);
+    // Before anything is sent on either side.
+    sa.check_vars(&slugs, NOT_LOCAL).map_err(|e| on_side("A", e))?;
+    sb.check_vars(&slugs, NOT_LOCAL).map_err(|e| on_side("B", e))?;
+    Ok(([sa, sb], spaces))
+}
+
 /// Runs the requests of `space` (every space when `None`) on two sides at
 /// once: side A from `a`, side B from `compare.b`, each up to `jobs` at
 /// once and neither waiting on the other (C3, C4). The list is read once,
@@ -408,17 +432,9 @@ pub async fn compare_suite(
     watch: &mut dyn CompareWatch,
     cancel: impl Future<Output = ()>,
 ) -> Result<(CompareReport, Mask), CliError> {
-    let mut sa = session(g, a).map_err(|e| on_side("A", e))?;
-    let mut sb = session(g, &compare.b).map_err(|e| on_side("B", e))?;
-    // A difference line, or one side's checks, can hold a value from the
-    // other side's secrets: each side masks with both.
-    let mask = Mask::both(&sa.mask, &sb.mask);
-    (sa.mask, sb.mask) = (mask.clone(), mask.clone());
-    let spaces = listing(&sa.project, space)?;
+    let ([sa, sb], spaces) = set_up(g, space, a, compare)?;
+    let mask = sa.mask.clone();
     let slugs = slugs_of(&spaces);
-    // Before anything is sent on either side.
-    sa.check_vars(&slugs, NOT_LOCAL).map_err(|e| on_side("A", e))?;
-    sb.check_vars(&slugs, NOT_LOCAL).map_err(|e| on_side("B", e))?;
     let n = slugs.len();
 
     let envs = [&sa, &sb].map(|s| s.env.as_deref().map(|env| mask.apply(&s.project.env_name(env))));

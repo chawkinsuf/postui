@@ -44,6 +44,9 @@ change the project file format.
   that creates or deletes something does it on both sides. postui 0.5.1
   and older can't read a request file or `project.toml` that holds a
   `[compare]` table; a file without one reads as before.
+- A `postui suite -i` run starts with the command that does the same run
+  again without the picker, to copy and paste. A secret given with `--var`
+  is left out of it for the shell to fill in, unless `--show-secrets`.
 
 ### Changed
 
