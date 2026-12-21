@@ -369,7 +369,9 @@ and has what differs under it; --brief prints the rows alone.
                             and options for each side and a Details row
                             (hidden is --brief). It starts from what the
                             last -i run used, kept in .postui/suite.toml; an
-                            option given here wins over that
+                            option given here wins over that. The run then
+                            starts with the command that does the same
+                            again without -i
   --plain                   plain text even at a terminal
   -o, --output <file>       also write the report to <file>: the plain text,
                             or the JSON with --json
@@ -1071,6 +1073,13 @@ pub async fn run(cmd: Command) -> ExitCode {
                 (space, opts, jobs, compare)
             };
             let mode = suite::mode(g.json, plain, stdout_tty, term.as_deref(), no_color.as_deref());
+            if interactive {
+                let (space, output) = (space.as_deref(), output.as_deref());
+                let compare = compare.as_deref();
+                let rerun =
+                    suite::Rerun { g: &g, space, opts: &opts, compare, jobs, output, plain };
+                print_rerun(&rerun);
+            }
             if let Some(compare) = &compare {
                 if let suite::Mode::Live { color } = mode {
                     let (space, output) = (space.as_deref(), output.as_deref());
@@ -1128,6 +1137,23 @@ pub async fn run(cmd: Command) -> ExitCode {
         Command::SkillShow => {
             crate::cli_out::print_out(skill::FILES[0].1).unwrap_or(ExitCode::SUCCESS)
         }
+    }
+}
+
+/// The command that runs the same thing again, over a `-i` run's results
+/// (task #359): alone on its line and never cut, so a line picked up whole
+/// is the command; a terminal wraps a long one. It starts with what postui
+/// was called as, which a path not on `PATH` needs. With `--json` it goes to
+/// stderr, stdout being the JSON's.
+fn print_rerun(rerun: &suite::Rerun) {
+    let called = std::env::args_os().next().and_then(|name| name.into_string().ok());
+    let program = called.filter(|name| !name.is_empty()).unwrap_or_else(|| "postui".to_string());
+    let Some(command) = rerun.command(&program) else { return };
+    if rerun.g.json {
+        crate::cli_out::print_err(&format!("{command}\n"));
+    } else {
+        // A stdout that can't be written is the report's to say.
+        let _ = crate::cli_out::print_out(&format!("{command}\n\n"));
     }
 }
 

@@ -2784,6 +2784,68 @@ mod tests {
         assert_eq!(value(&next, "Details"), "hidden");
     }
 
+    /// Task #359: the command printed for what the form chose, pasted into a
+    /// shell, is that run: every row is on it, whatever the last run or the
+    /// app has saved, as are the `--var`s, which the form doesn't show. With
+    /// Compare turned off it is the ordinary run, `--var-b` gone.
+    #[test]
+    fn the_command_for_what_the_form_chose_is_the_same_run() {
+        use crate::cli::Command;
+        let dir = tempfile::tempdir().unwrap();
+        let g = shop_after_a_compare_run(dir.path());
+        let sorted = |run: &RunOpts| {
+            let mut run = run.clone();
+            run.selects.sort();
+            run
+        };
+        // `--var v=1 --compare exact --var-b w='it is'`.
+        let a = opts(None, &[]);
+        let mut c = compare_of(&a, None, &[]);
+        c.b.vars.push(pair_of("w", "it is"));
+        c.one_side_vars = vec!["w".into()];
+        let Opened { mut form, start, .. } =
+            form_of(&g, None, &a, Some(&c), 1, Typed::default()).unwrap();
+        to(&mut form, "Details");
+        form.press(Key::Right);
+        for compared in [true, false] {
+            let (space, a, jobs, compare) = form.picks(&start.opts, start.compare.as_ref());
+            assert_eq!(compare.is_some(), compared);
+            let rerun = super::super::Rerun {
+                g: &g,
+                space: space.as_deref(),
+                opts: &a,
+                compare: compare.as_ref(),
+                jobs,
+                output: None,
+                plain: false,
+            };
+            let line = rerun.command("postui").unwrap();
+            let Command::Suite {
+                g: g2, space: space2, opts, compare: compare2, jobs: jobs2, ..
+            } = super::super::rerun::pasted("sh", &line, &[])
+            else {
+                panic!("{line}")
+            };
+            assert_eq!((&g2, &space2, jobs2), (&g, &space, jobs), "{line}");
+            assert_eq!(sorted(&opts), sorted(&a), "{line}");
+            let side_b = |c: &CompareOpts| {
+                (c.strictness, sorted(&c.b), c.one_side_vars.clone(), c.speed, c.brief)
+            };
+            assert_eq!(compare2.as_deref().map(side_b), compare.as_ref().map(side_b), "{line}");
+            let ends = if compared {
+                " --space admin --env dev --against prod --select-a customer=acme \
+                 --select-a locale=fr --select-b region=eu --select-b locale=en --var v=1 \
+                 --var-b w='it is' --jobs 3 --speed diff --timeout 7 --brief --show-secrets"
+            } else {
+                " --space admin --env dev --select customer=acme --select locale=fr --var v=1 \
+                 --jobs 3 --timeout 7 --show-secrets"
+            };
+            assert!(line.ends_with(ends), "{line}");
+            to(&mut form, "Compare");
+            form.press(Key::Left);
+        }
+    }
+
     /// L12: a save that can't be written is a warning naming the file, for
     /// the run to go on under.
     #[test]

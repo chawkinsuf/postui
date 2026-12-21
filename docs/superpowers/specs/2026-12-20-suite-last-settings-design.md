@@ -250,3 +250,36 @@ Still `mine`, the ones a user would notice first:
 7. A `--select` typed without `--env` is checked in the last run's
    environment, and refused there by name, even where the environment the
    app has open would take it (L13).
+
+## 6. The command to run it again (task #359, 2026-12-21)
+
+"If a suite run is started with interactive mode, it should give a line at
+the top of the results that the user can copy-paste to run it again
+directly." (you). `cli/suite/rerun.rs` makes the line; `cli/mod.rs` prints
+it between the form and the run. The rules below are `mine`, for veto.
+
+| # | Rule |
+|---|---|
+| P1 | Only a run started with `-i` prints it: the first line, then a blank line, then the run's output as before. It is alone on its line with no label, so picking up the whole line picks up the command |
+| P2 | It is complete by itself: every row of the form, each selector's pick included even when it is the one the app has saved, and every flag typed beside `-i` (`-p`, `--var`s, `--timeout`, `-o`, `--plain`, `--show-secrets`, `--json`), without `-i`. What equals the command line's own default is left out (`--jobs 1`, `--speed factor`, `--timeout 30`, `--compare exact` beside `--against`) |
+| P3 | A pick or variable both sides have is one `--select` or `--var`; one side's is `--select-a`, `--var-b` and so on. A variable a one-side flag gave stays one, even with the same value on both sides, since the run's header names those |
+| P4 | It is never cut or broken into lines: a terminal wraps a long one, and copying a wrapped line gives it whole. Values are quoted for a POSIX shell; one with a control character is in `$'…'` (bash, zsh), escaped |
+| P5 | A secret is not printed, as nowhere else in the output. A `--var` for a variable declared secret, or any value the run's mask would change, is `--var token="${token:?}"`: the shell fills it in, and refuses to run the command while it has no such variable. A masked value would be sent as if it were the secret. `--show-secrets` prints it. Other `--var` values are printed: the command needs them, and they were typed on the command line |
+| P6 | It starts with what postui was called as (`postui`, or a path), and a relative `-p` or `-o` stays as typed; without `-p` none is added. So it is for the same directory |
+| P7 | It prints with `--brief` too. "it should keep the table format" (you, task #353) is about the table's rows; this line stands above the run's header line, which `--brief` keeps as well |
+| P8 | On stdout, with the results; with `--json` on stderr, so stdout is the JSON alone. `-o`'s file does not have it: it holds the report, the same as without `-i` |
+| P9 | A run that can't start (an environment that doesn't load) prints its error and no command |
+
+It does not touch when the compare table's header gets its copy (task
+#358): that counts screen rows from the header down, and this line is above
+it, however many rows it wraps to.
+
+Limits: a selector left at `(none)` has no flag, so the command follows the
+app if an option is picked there later, as L4 has it for the next `-i`. The
+two sides' secrets are found by setting each side up once more before the
+run, a read of the project a side.
+
+Tests: a table of command lines, each turned into its line, read by a real
+`sh` and parsed by the real parser to the same settings; the same from the
+form's own picks, with Compare on and then off; quoting, control characters
+and hidden values.

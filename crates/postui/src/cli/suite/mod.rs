@@ -13,6 +13,7 @@ mod live;
 mod outline;
 mod paint;
 mod picker;
+mod rerun;
 mod side;
 
 use super::checks::{self, ShownCheck, failure_lines};
@@ -40,6 +41,7 @@ pub(super) use compare::{CompareLive, QuietCompare, compare_suite};
 pub(super) use last::Typed;
 pub(super) use live::{FileNote, Live};
 pub(super) use picker::{Picked, pick};
+pub(super) use rerun::Rerun;
 
 /// The status a run cancelled by Ctrl+C ends with: 128 + SIGINT, as a shell
 /// gives a command it interrupted (spec 2026-11-13 §5.4).
