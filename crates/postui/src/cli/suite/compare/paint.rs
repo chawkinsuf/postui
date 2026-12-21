@@ -291,15 +291,15 @@ const HEAD_GAPS: [&str; 3] = ["  ", "  ", " │ "];
 /// it, and the names left-aligned in a column of their own at the far left.
 /// It goes one way: the header takes the bar's place from the rows, and
 /// nothing in it sizes or moves the table's columns (#358). So a value is
-/// not held to its side's cell: side A's has the room left of the bar,
-/// side B's all the terminal has after it, and one is cut, with `…`, only
-/// when that is too little ([`head_widths`]).
+/// not held to its side's cell: side A's has the room left of the bar but
+/// its own line's name, side B's all the terminal has after it, and one is
+/// cut, with `…`, only when that is too little.
 ///
 /// Over rows with no `│`, side B's cells left out for width, the lines have
-/// the same form around a `│` of their own. Both sides' values show
-/// whatever `layout` leaves out; the note, the last line, says which of
-/// the rows' columns are left out, by the sides' `labels`. None with no
-/// `lines`: a run with no request.
+/// the same form around one `│` of their own ([`own_left`]). Both sides'
+/// values show whatever `layout` leaves out; the note, the last line, says
+/// which of the rows' columns are left out, by the sides' `labels`. None
+/// with no `lines`: a run with no request.
 pub(super) fn head_lines(
     lines: &[(String, [String; 2])],
     layout: Layout,
@@ -318,18 +318,23 @@ pub(super) fn head_lines(
         .take(shown)
         .map(|(what, values)| (printable(what), values.each_ref().map(|v| printable(v))))
         .collect();
-    let widest = |of: fn(&(String, [String; 2])) -> &str| {
-        listed.iter().map(|line| cells(of(line))).max().unwrap_or(0)
+    let [indent, gap, divider] = HEAD_GAPS.map(cells);
+    // What each line's name and side A's value have between them, and what
+    // side B's value has. The divider's space before the `│` is left of the
+    // rows' bar.
+    let left = match layout.bar() {
+        Some(bar) => bar.saturating_sub(indent + gap + 1),
+        None => own_left(&listed, cols.saturating_sub(indent + gap + divider)),
     };
-    let [name_col, a_col, b_col] = head_widths(
-        cols,
-        layout.bar(),
-        [widest(|line| &line.0), widest(|line| &line.1[0]), widest(|line| &line.1[1])],
-    );
+    let b_col = cols.saturating_sub(indent + gap + left + divider);
     let mut head: Vec<Vec<Seg>> = listed
         .iter()
         .enumerate()
         .map(|(at, (what, [a, b]))| {
+            // The name gives way first, but keeps at least a third.
+            let name = cells(what).min(left.saturating_sub(cells(a)).max(left / 3));
+            let a_col = cells(a).min(left - name);
+            let name_col = left - a_col;
             // The first line is the side labels.
             let tone = (at == 0).then_some(Tone::Bold);
             vec![
@@ -364,35 +369,22 @@ pub(super) fn head_lines(
     head
 }
 
-/// The widths a column header line's name, side A's value and side B's
-/// get on a terminal `cols` wide, when the widest of each is `widest`, over
-/// rows with their `│` in column `bar`. Left of it the name column takes
-/// what side A's values leave, so they end at the bar; when both don't fit
-/// there, the names give way first, but keep at least a third of the room.
-/// Side B's values have what is right of it.
-///
-/// With no `bar` the line has its own: each is in full when the line fits
-/// (#358). When it doesn't, the names get what the values leave them but at
-/// least a third of the room, and of the rest each side gets what the other
-/// leaves it but at least half, so both sides' values stay on screen
-/// however long the other is.
-fn head_widths(cols: usize, bar: Option<usize>, widest: [usize; 3]) -> [usize; 3] {
-    let [name, a, b] = widest;
-    let [indent, gap, divider] = HEAD_GAPS.map(cells);
-    if let Some(bar) = bar {
-        // The divider's space before the `│` is left of `bar`.
-        let room = bar.saturating_sub(indent + gap + 1);
-        let a = a.min(room - name.min(room.saturating_sub(a).max(room / 3)));
-        return [room - a, a, b.min(cols.saturating_sub(bar + divider - 1))];
-    }
-    let room = cols.saturating_sub(indent + gap + divider);
-    if name + a + b <= room {
-        return widest;
-    }
-    let name = name.min(room.saturating_sub(a + b).max(room / 3));
-    let room = room - name;
-    let a = a.min(room.saturating_sub(b).max(room / 2));
-    [name, a, b.min(room - a)]
+/// How much of `room`, a line's columns less its gaps, the column header
+/// lines have left of a `│` of their own, over rows with none: the longest
+/// name and the longest side A value side by side. When side B's values
+/// need some of that, the bar moves left, as far as the fullest line's own
+/// name and value allow; past that, as far as leaves a name (at most a
+/// third of the room) and half of the rest, so both sides' values stay on
+/// screen however long the other is.
+fn own_left(listed: &[(String, [String; 2])], room: usize) -> usize {
+    let most = |of: fn(&(String, [String; 2])) -> usize| listed.iter().map(of).max().unwrap_or(0);
+    let name = most(|(what, _)| cells(what));
+    let a = most(|(_, [a, _])| cells(a));
+    let b = most(|(_, [_, b])| cells(b));
+    let fullest = most(|(what, [a, _])| cells(what) + cells(a));
+    let kept = name.min(room / 3);
+    let least = fullest.min(kept + (room - kept) / 2);
+    (name + a).min(room.saturating_sub(b).max(least))
 }
 
 /// The column header for `plan` on a terminal `cols` wide, with the note
@@ -1351,12 +1343,8 @@ mod tests {
                             continue;
                         }
                         barred += 1;
-                        let listed = heads(p);
-                        let widest = |of: fn(&(String, [String; 2])) -> &str| {
-                            listed.iter().map(|l| cells(&printable(of(l)))).max().unwrap()
-                        };
-                        let left = 2 + widest(|l| &l.0) + 2 + widest(|l| &l.1[0]) + 1;
-                        for (line, (name, [a, b])) in lines.iter().zip(&listed) {
+                        for (line, (name, [a, b])) in lines.iter().zip(&heads(p)) {
+                            let left = 2 + cells(name) + 2 + cells(&printable(a)) + 1;
                             assert_eq!(divider(line), divider(&drawn), "{at}: {line:?}");
                             assert!(cells(line) <= cols, "{at}: {line:?}");
                             let (before, after) = line.split_once(" │ ").unwrap();
@@ -1527,11 +1515,10 @@ mod tests {
     /// the table columns widths at all?"): no value is cut to its cell. Over
     /// rows with no `│`, every name and value is shown in full while the
     /// lines fit the terminal, side A's and side B's alike.
-    /// Only past the terminal's edge is anything cut, with `…`: the names
-    /// get what the values leave them but at least a third, and each side
-    /// what the other leaves it but at least half, so two values that
-    /// start alike still read apart. Was: each value cut to its cell's 14
-    /// columns (#354, side A; H7, side B).
+    /// Only when they don't is anything cut, with `…`, and then each side
+    /// keeps about half of the room, so two values that start alike still
+    /// read apart. Was: each value cut to its cell's 14 columns (#354,
+    /// side A; H7, side B).
     #[test]
     fn the_column_header_shows_its_values_in_full() {
         let blue_green = plan([Some("staging-eu-west-blue"), Some("staging-eu-west-green")], 3);
@@ -1566,12 +1553,12 @@ mod tests {
                     .into(),
             ]
         );
-        // The name gives way too, to a third of what the gaps leave.
+        // Too narrow for that: a line's name gives way to its own value.
         assert_eq!(
             own_lines_at(&p, 62),
             [
-                "  env                 staging-eu-west-b… │ staging-eu-west-gr…",
-                "  a-selector-with-a…      fourteen-wide! │ an-option-with-a-l…",
+                "  env               staging-eu-west-blue │ staging-eu-west-gr…",
+                "  a-selector-with-a-lon…  fourteen-wide! │ an-option-with-a-l…",
             ]
         );
         // At every width each line keeps to it, cut to the edge only when
@@ -1590,35 +1577,74 @@ mod tests {
         }
     }
 
-    /// #361: how the room left of the rows' `│` is shared. Only when a
-    /// name and a value don't both fit is one cut: the name first, down to
-    /// a third of the room, then the value. Side B's value is cut at the
-    /// terminal's edge alone.
+    /// #361: how the room left of the rows' `│` is shared, on each line by
+    /// itself. Only when a line's own name and value don't both fit is one
+    /// cut: the name first, down to a third of the room, then the value.
+    /// Side B's value is cut at the terminal's edge alone.
     #[test]
     fn the_column_header_shares_the_room_left_of_the_bar() {
         let long_name = "a-selector-with-a-long-name";
         let blue = "staging-eu-west-blue";
-        let with = |env: &str, name: &str| {
+        let with = |env: &str, name: &str, pick: &str| {
             let mut p = plan([Some(env), Some("staging-eu-west-green")], 3);
-            p.differing = vec![(name.into(), Some("east".into()), Some("west".into()))];
+            p.differing = vec![(name.into(), Some(pick.into()), Some("west".into()))];
             column_lines_at(&p, 58)
         };
         // Side B's value has the 16 columns from the `│` to the edge.
         let env = |a: &str| head_over("env", a, "staging-eu-west…");
-        assert_eq!(with(blue, "region"), [env(blue), head_over("region", "east", "west")]);
-        // A long name, short values: the name in full.
-        assert_eq!(with("v1", long_name), [env("v1"), head_over(long_name, "east", "west")]);
-        // Both long: the value in full, the name cut.
+        assert_eq!(with(blue, "region", "east"), [env(blue), head_over("region", "east", "west")]);
+        // A long name on one line and a long value on another: each line
+        // has the room for its own.
         assert_eq!(
-            with(blue, long_name),
-            [env(blue), head_over("a-selector-wit…", "east", "west")]
+            with(blue, long_name, "east"),
+            [env(blue), head_over(long_name, "east", "west")]
         );
-        // A value with no room for it: the name keeps a third.
-        let cut = format!("{}…", "x".repeat(23));
+        // Both long on one line: the value in full, the name cut.
         assert_eq!(
-            with(&"x".repeat(50), long_name),
-            [env(&cut), head_over("a-selector…", "east", "west")]
+            with(blue, long_name, blue),
+            [env(blue), head_over("a-selector-wit…", blue, "west")]
         );
+        // A value with no room for it: the name keeps a third, or all of a
+        // shorter one.
+        let long = "x".repeat(50);
+        let cut = |kept: usize| format!("{}…", "x".repeat(kept));
+        assert_eq!(
+            with(&long, long_name, &long),
+            [env(&cut(31)), head_over("a-selector…", &cut(23), "west")]
+        );
+    }
+
+    /// #361: over rows with no `│` the lines share one bar of their own,
+    /// and here too a line's name and side A's value are cut only when they
+    /// don't both fit left of it. The bar moves left of where the longest
+    /// name and the longest value would stand side by side before side B's
+    /// value is cut.
+    #[test]
+    fn the_column_headers_own_bar_leaves_no_line_room_unused() {
+        let mut p = plan([Some("staging-eu-west-blue"), Some("staging-eu-west-green")], 3);
+        p.differing = vec![("region".into(), Some("east".into()), Some("west".into()))];
+        assert_eq!(
+            own_lines_at(&p, 54),
+            [
+                "  env     staging-eu-west-blue │ staging-eu-west-green",
+                "  region                  east │ west",
+            ]
+        );
+        assert_eq!(
+            own_lines_at(&p, 51),
+            [
+                "  env  staging-eu-west-blue │ staging-eu-west-green",
+                "  region               east │ west",
+            ]
+        );
+        p.differing[0].0 = "a-selector-with-a-long-name".into();
+        for cols in 20..100 {
+            for line in own_lines_at(&p, cols) {
+                let (before, _) = line.split_once(" │ ").unwrap();
+                let blank = before.trim_start().contains("   ");
+                assert!(!(before.contains('…') && blank), "{cols}: {line:?}");
+            }
+        }
     }
 
     /// Widths are display columns: a wide value is cut by its cells and a

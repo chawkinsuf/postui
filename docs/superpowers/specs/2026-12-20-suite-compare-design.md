@@ -704,7 +704,7 @@ main
   | H4 | Off the screen means it may be off: the screen rows from the top header's first line down, through the lines printed for good and the band about to be drawn, could be more than the terminal's rows less the cursor's line; or the terminal is narrower than a width lines were printed at. A line fitted to the width (a row, a column header line, a band line) is one row. A line under a row that wraps counts the most rows it could take at the width it was printed at: an ASCII character a column, any other two. Once off, it stays off: what scrolled away does not come back when the band shrinks. The count errs early: the copy can come while the top header is still on the screen (review round 4, the dated note under this table) | mine |
   | H5 | A short terminal: the copy's two blank lines give way together first, then its lines from the last, on the lines the band has past a row, `… N more`, its blank line and the bars (#354's rule) | mine |
   | H6 | At the finish the copy goes with the band. Nothing is printed under the rows: the blank line and the totals follow them | mine, from "Just put a header at the top of the table" |
-  | H7 | The column header's `│` is in the screen column of the `│` in the table rows drawn with it, on every line of the header at the top and of the copy. Side A's value is right-aligned up to it, side B's left-aligned after it, and the lines' names are a left-aligned column at the far left, starting in column 2. The bar's place comes from the rows' layout, and nothing in the table's layout is sized or moved by the header. A value is not held to its cell: side A's has all the room left of the bar but its name, side B's all the terminal has right of it. Only where that is too little is anything cut, with `…`: left of the bar the name first, down to a third of the room, then the value. Over rows with no `│` (side B's cells hidden for width) the lines have the same form around a bar of their own. Both sides' values show whatever columns the rows leave out; the `hidden for width` note still says which. The five-line cap and `… N more`, in the names' column, stay | you (#361): "clearly the \| in the header should be aligned with the \| in the table", "the left column should be right aligned and the right column should be left aligned", "but before you align then, the \| has to be lined up", and the names "like a label column", "to the left"; you (#358): "there is no reason to take the columns into account at all for size or pushing anything", "just make the header rows full width"; column 2, the cutting, the form over rows with no `│` and the place of `… N more`: mine. Was: laid out on its own terms, the bar where its own values put it (mine, reversed by #361), and before that side B's value cut to its cell (mine, reversed by #358) |
+  | H7 | The column header's `│` is in the screen column of the `│` in the table rows drawn with it, on every line of the header at the top and of the copy. Side A's value is right-aligned up to it, side B's left-aligned after it, and the lines' names are a left-aligned column at the far left, starting in column 2. The bar's place comes from the rows' layout, and nothing in the table's layout is sized or moved by the header. A value is not held to its cell: side A's has all the room left of the bar but its own line's name, side B's all the terminal has right of it. Only where that is too little is anything cut, with `…`, each line by itself: left of the bar the name first, down to a third of the room, then the value. Over rows with no `│` (side B's cells hidden for width) the lines have the same form, cut the same way, around one bar of their own. Both sides' values show whatever columns the rows leave out; the `hidden for width` note still says which. The five-line cap and `… N more`, in the names' column, stay | you (#361): "clearly the \| in the header should be aligned with the \| in the table", "the left column should be right aligned and the right column should be left aligned", "but before you align then, the \| has to be lined up", and the names "like a label column", "to the left"; you (#358): "there is no reason to take the columns into account at all for size or pushing anything", "just make the header rows full width"; column 2, the cutting, the form over rows with no `│` and the place of `… N more`: mine. Was: laid out on its own terms, the bar where its own values put it (mine, reversed by #361), and before that side B's value cut to its cell (mine, reversed by #358) |
   | H8 | The plain text and the JSON are unchanged: the plain text's label line was already over its rows, and nothing in it scrolls | mine |
 
   - *2026-12-21, #358, the answer to review block 1* (comment 1590 asked
@@ -751,16 +751,21 @@ main
     ```
 
     - **The room left of the bar** (mine) is what the names' indent of two
-      columns and a gap of at least two leave. A name and a value that
-      don't both fit there: the name is cut first, but keeps a third of
-      the room, then the value. The header line has both in full.
+      columns and a gap of at least two leave. Each line shares it out by
+      itself: a long name on one line takes nothing from a long value on
+      another. A line's own name and value that don't both fit there: the
+      name is cut first, but keeps a third of the room, then the value.
+      The header line has both in full.
     - **Side B's value** is cut at the terminal's edge alone.
     - **Rows with no `│`** (mine): on a terminal so narrow that side B's
       cells are hidden there is nothing to line up with. The lines keep
-      the same form, the bar after the longest name and side A value, and
-      a line too wide is shared out as #358 had it: 46 columns wide, the
-      `env` line alone reads `  env  staging-eu-west-b… │
-      staging-eu-west-g…`.
+      the same form around one bar of their own, and share the room left
+      of it the same way. The bar stands after the longest name and the
+      longest side A value side by side. Where side B's values need some
+      of that, it moves left until the fullest line's own name and value
+      just fit, and past that only as far as leaves a name and half of the
+      rest: 46 columns wide, the `env` line alone reads
+      `  env  staging-eu-west-b… │ staging-eu-west-g…`.
     - **When the rows' bar moves.** The rows' layout depends only on the
       run's requests, `--speed` and the terminal's width, all known before
       the header is printed, so nothing that lands later moves the bar.
@@ -838,6 +843,7 @@ main
     `the_column_header_shows_its_values_in_full`,
     `the_column_headers_bar_is_the_rows_bar`,
     `the_column_header_shares_the_room_left_of_the_bar`,
+    `the_column_headers_own_bar_leaves_no_line_room_unused`,
     `the_copys_bar_is_the_rows_bar_through_a_resize`,
     `rows_line_up_at_every_width`,
     `the_column_header_never_moves_the_rows` and
@@ -1275,11 +1281,11 @@ Added with task #358 (§11, H1 to H8), 2026-12-21:
 27. Nothing is printed under the rows at the finish (H6).
 28. Reversed (H7, you). Was: side B's value keeps to its cell, as side
     A's.
-29. Over rows with no `│`, when a column header line doesn't fit the
-    terminal, the names get what the values leave them but at least a
-    third of the room past the gaps, and each side's value what the other
-    leaves it but at least half of the rest, so two values that start
-    alike still read apart (H7).
+29. Over rows with no `│`, when the column header's lines don't fit the
+    terminal, their one bar moves left for side B's values, but no
+    further than the fullest line's name and side A value need, or than
+    leaves a name (at most a third of the room past the gaps) and half of
+    the rest, so two values that start alike still read apart (H7).
 30. Reversed by task #361 (H7, you: "clearly the | in the header should
     be aligned with the | in the table"). Was: the names right-aligned,
     side A's values padded, and the `│` in one column on the header's own
@@ -1292,8 +1298,9 @@ Added with task #361 (§11, H7), 2026-12-21:
 
 32. The names' column starts in display column 2, where the icon of a row
     one level in is, and `… N more` stands in it.
-33. Left of the `│`, a name and a value that don't both fit: the name is
-    cut first, down to a third of the room, then the value.
+33. Left of the `│`, a name and a value on one line that don't both fit:
+    the name is cut first, down to a third of the room, then the value.
+    What the other lines hold doesn't count.
 34. Over rows with no `│` the lines keep the same form around a bar of
     their own.
 35. A terminal made wider mid-run can move the rows' `│` away from the

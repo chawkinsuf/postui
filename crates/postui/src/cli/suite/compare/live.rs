@@ -1204,8 +1204,8 @@ mod tests {
 
     /// #354: on a narrow terminal a column header line keeps to the width
     /// and never wraps. #358, #361: side A's value has the room left of the
-    /// rows' `│`, not its cell alone, and is cut only a column short of
-    /// it; side B's is cut at the edge. At 55 columns both sides' cells still show in the
+    /// rows' `│` but its own line's name, not its cell alone; side B's is
+    /// cut at the edge. At 55 columns both sides' cells still show in the
     /// rows, the names narrowed for them (#356). The list under it fits the
     /// screen: the band has no copy.
     #[test]
@@ -1223,7 +1223,7 @@ mod tests {
         assert_eq!(
             top(&String::from_utf8(live.out.clone()).unwrap()),
             [
-                "  env     staging-eu-west-bl… │ staging-eu-west-green-…",
+                "  env    staging-eu-west-blue │ staging-eu-west-green-…",
                 "  region                 east │ west",
                 "hidden for width: speed",
             ],
