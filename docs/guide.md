@@ -217,7 +217,9 @@ gives that run whatever is picked later in `-i` or in the app. Paste it in
 the same directory: a `-p` or `-o` path is as you typed it. A secret given
 with `--var` is not printed. The command has `--var token="${token:?}"`
 instead, which takes the shell variable `token` and refuses to run without
-it; `--show-secrets` prints the value.
+it; `--show-secrets` prints the value. For `--var-a` and `--var-b` the
+variables are `token_a` and `token_b`. Anything else on the line that holds
+a secret, such as the `-o` path, is left to a shell variable too.
 
 A request fails the suite on a status of 400 or more. To test more than the
 status, give the request file a `[checks]` table: `status` names the

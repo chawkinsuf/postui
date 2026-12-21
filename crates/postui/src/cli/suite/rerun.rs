@@ -10,7 +10,6 @@ use crate::cli::mask::Mask;
 use crate::cli::run::{RunOpts, session};
 use crate::cli::{DEFAULT_TIMEOUT, Global};
 use postui_core::compare::Strictness;
-use postui_core::varmodel::VarMeta;
 use std::path::Path;
 
 /// A run's settings, once the form has given its own.
@@ -25,8 +24,9 @@ pub(in crate::cli) struct Rerun<'a> {
     pub plain: bool,
 }
 
-/// Whether a `NAME=VALUE`'s value is not to be printed.
-type Hide<'a> = &'a dyn Fn(&str, &str) -> bool;
+/// Whether a text is not to be printed: a `NAME=VALUE`'s value, given with
+/// its name, or any other.
+type Hide<'a> = &'a dyn Fn(Option<&str>, &str) -> bool;
 
 impl Rerun<'_> {
     /// The command, starting with `program` (how postui was called). Every
@@ -43,34 +43,38 @@ impl Rerun<'_> {
             None => None,
         };
         let mask = b.as_ref().map_or(a.mask.clone(), |b| Mask::both(&a.mask, &b.mask));
-        // By name as well: the mask passes over a secret too short to mask.
-        let secret = |name: &str| a.context.meta.get(name) == Some(&VarMeta::Secret);
-        Some(self.line(program, &|name, value| {
-            !value.is_empty() && (secret(name) || mask.apply(value) != value)
+        // By declaration as well: the mask passes over a secret too short to
+        // mask. Both sides read the one `variables.toml`.
+        let vars = &a.project.variables().vars;
+        let secret = |name: &str| vars.get(name).is_some_and(|v| v.secret);
+        Some(self.line(program, &|name, text| {
+            !text.is_empty() && (name.is_some_and(secret) || mask.apply(text) != text)
         }))
     }
 
-    /// The command with the values `hide` picks out left out ([`pair`]).
+    /// The command with the texts `hide` picks out left to the shell
+    /// ([`Words::text`]).
     fn line(&self, program: &str, hide: Hide) -> String {
-        let mut words = vec![quote(program), "suite".to_string()];
-        let mut flag = |flag: &str, value: String| words.extend([flag.to_string(), value]);
+        let mut words = Words { words: Vec::new(), variables: Vec::new(), hide };
+        let program = words.text(None, program, "postui");
+        words.words.extend([program, "suite".to_string()]);
         if let Some(project) = &self.g.project {
-            flag("-p", quote(project));
+            words.value("-p", project, "project");
         }
         if let Some(space) = self.space {
-            flag("--space", quote(space));
+            words.value("--space", space, "space");
         }
         if let Some(env) = &self.opts.env {
-            flag("--env", quote(env));
+            words.value("--env", env, "env");
         }
         if let Some(compare) = self.compare {
             // `--against` alone makes it a compare run, and an exact one.
             let against = compare.b.env.as_ref().filter(|env| Some(*env) != self.opts.env.as_ref());
             if let Some(env) = against {
-                flag("--against", quote(env));
+                words.value("--against", env, "against");
             }
             if against.is_none() || compare.strictness != Strictness::Exact {
-                flag("--compare", compare.strictness.as_str().to_string());
+                words.plain("--compare", compare.strictness.as_str());
             }
         }
         // A pick both sides have is one `--select`. A variable is `--var`
@@ -80,29 +84,28 @@ impl Rerun<'_> {
         let one_side = |name: &String| self.compare.is_some_and(|c| c.one_side_vars.contains(name));
         let shared = |select: &(String, String)| b.is_none_or(|b| b.selects.contains(select));
         for select in &a.selects {
-            let name = if shared(select) { "--select" } else { "--select-a" };
-            flag(name, pair(select, hide));
+            words.pair("--select", if shared(select) { "" } else { "a" }, select);
         }
         for select in b.iter().flat_map(|b| &b.selects).filter(|s| !a.selects.contains(s)) {
-            flag("--select-b", pair(select, hide));
+            words.pair("--select", "b", select);
         }
         for var in &a.vars {
-            flag(if one_side(&var.0) { "--var-a" } else { "--var" }, pair(var, hide));
+            words.pair("--var", if one_side(&var.0) { "a" } else { "" }, var);
         }
         for var in b.iter().flat_map(|b| &b.vars).filter(|(name, _)| one_side(name)) {
-            flag("--var-b", pair(var, hide));
+            words.pair("--var", "b", var);
         }
         if self.jobs != 1 {
-            flag("--jobs", self.jobs.to_string());
+            words.plain("--jobs", &self.jobs.to_string());
         }
         if let Some(speed) = self.compare.map(|c| c.speed).filter(|s| *s != Speed::default()) {
-            flag("--speed", speed.as_str().to_string());
+            words.plain("--speed", speed.as_str());
         }
         if a.timeout != Some(DEFAULT_TIMEOUT) {
-            flag("--timeout", a.timeout.map_or(0, |t| t.as_secs()).to_string());
+            words.plain("--timeout", &a.timeout.map_or(0, |t| t.as_secs()).to_string());
         }
         if let Some(output) = self.output {
-            flag("--output", quote(&output.to_string_lossy()));
+            words.value("--output", &output.to_string_lossy(), "output");
         }
         let switches = [
             ("--brief", self.compare.is_some_and(|c| c.brief)),
@@ -110,24 +113,67 @@ impl Rerun<'_> {
             ("--show-secrets", a.show_secrets),
             ("--json", self.g.json),
         ];
-        words.extend(switches.iter().filter(|(_, on)| *on).map(|(name, _)| name.to_string()));
-        words.join(" ")
+        let on = switches.iter().filter(|(_, on)| *on).map(|(name, _)| name.to_string());
+        words.words.extend(on);
+        words.words.join(" ")
     }
 }
 
-/// `NAME=VALUE` as one shell word. A value `hide` picks out is
-/// `"${NAME:?}"` instead: pasted, the shell puts in its own variable of
-/// that name, and refuses to run the command while there is none, where a
-/// masked value would be sent as if it were the secret.
-fn pair((name, value): &(String, String), hide: Hide) -> String {
-    if !hide(name, value) {
-        return format!("{}={}", quote(name), quote(value));
+/// The command's words as they are put together.
+struct Words<'a> {
+    words: Vec<String>,
+    /// The shell variables the words so far read.
+    variables: Vec<String>,
+    hide: Hide<'a>,
+}
+
+impl Words<'_> {
+    /// `flag` and a value of postui's own, a number or a keyword.
+    fn plain(&mut self, flag: &str, value: &str) {
+        self.words.extend([flag.to_string(), value.to_string()]);
     }
-    // A shell variable's name has letters, digits and `_`, no digit first.
-    let word = |c: char| if c.is_ascii_alphanumeric() { c } else { '_' };
-    let first = if name.starts_with(|c: char| c.is_ascii_digit()) { "_" } else { "" };
-    let variable: String = name.chars().map(word).collect();
-    format!("{}=\"${{{first}{variable}:?}}\"", quote(name))
+
+    /// `flag` and `value`, which `variable` stands for when hidden.
+    fn value(&mut self, flag: &str, value: &str, variable: &str) {
+        let value = self.text(None, value, variable);
+        self.words.extend([flag.to_string(), value]);
+    }
+
+    /// `flag`, or its `-a` or `-b` when `side` is one, and `NAME=VALUE`. A
+    /// hidden value's variable is called after the name and the side.
+    fn pair(&mut self, flag: &str, side: &str, (name, value): &(String, String)) {
+        let flag = if side.is_empty() { flag.to_string() } else { format!("{flag}-{side}") };
+        let called = if (self.hide)(None, name) { "value" } else { name };
+        let variable =
+            if side.is_empty() { called.to_string() } else { format!("{called}_{side}") };
+        let shown = self.text(None, name, "name");
+        let value = self.text(Some(name), value, &variable);
+        self.words.extend([flag, format!("{shown}={value}")]);
+    }
+
+    /// `text`, the value of `name` if it has one, quoted. One `hide` picks
+    /// out is `"${variable:?}"` instead: pasted, the shell puts in its own
+    /// variable of that name, and refuses to run the command while there is
+    /// none, where a masked value would be sent as if it were the secret.
+    /// Each hidden text reads a variable of its own: `token`, `token_2`.
+    fn text(&mut self, name: Option<&str>, text: &str, variable: &str) -> String {
+        if !(self.hide)(name, text) {
+            return quote(text);
+        }
+        // A shell variable's name has letters, digits and `_`, no digit first.
+        let word = |c: char| if c.is_ascii_alphanumeric() { c } else { '_' };
+        let first = if variable.starts_with(|c: char| c.is_ascii_digit()) { "_" } else { "" };
+        let base: String = first.chars().chain(variable.chars().map(word)).collect();
+        let mut variable = base.clone();
+        let mut n = 1;
+        while self.variables.contains(&variable) {
+            n += 1;
+            variable = format!("{base}_{n}");
+        }
+        let word = format!("\"${{{variable}:?}}\"");
+        self.variables.push(variable);
+        word
+    }
 }
 
 /// `text` as one shell word: as it is when nothing in it means anything to
@@ -338,9 +384,102 @@ mod tests {
         assert!(!unset.status.success() && unset.stdout.is_empty(), "{unset:?}");
     }
 
-    /// In a project: a `--var` for a declared secret is hidden however
-    /// short, as is a value holding a secret either side's environment has;
-    /// `--show-secrets` prints both.
+    /// Each hidden text has a shell variable of its own: the two sides'
+    /// values of one name, names a shell writes the same, and a name that
+    /// is another's with its side.
+    #[test]
+    fn hidden_values_never_share_a_shell_variable() {
+        let typed = command(&[
+            "--env",
+            "v1",
+            "--against",
+            "v2",
+            "--select-a",
+            "who=S1",
+            "--select-b",
+            "who=S2",
+            "--var",
+            "api-key=S3",
+            "--var",
+            "api_key=S4",
+            "--var",
+            "token_a=S5",
+            "--var-a",
+            "token=S6",
+            "--var-b",
+            "token=S7",
+        ]);
+        let line = line_of(&typed, &|_, text| text.starts_with('S'));
+        assert_eq!(
+            line,
+            "postui suite --env v1 --against v2 --select-a who=\"${who_a:?}\" \
+             --select-b who=\"${who_b:?}\" --var api-key=\"${api_key:?}\" \
+             --var api_key=\"${api_key_2:?}\" --var token_a=\"${token_a:?}\" \
+             --var-a token=\"${token_a_2:?}\" --var-b token=\"${token_b:?}\""
+        );
+        let vars = [
+            ("who_a", "S1"),
+            ("who_b", "S2"),
+            ("api_key", "S3"),
+            ("api_key_2", "S4"),
+            ("token_a", "S5"),
+            ("token_a_2", "S6"),
+            ("token_b", "S7"),
+        ];
+        assert_eq!(settings(&pasted("sh", &line, &vars)), settings(&typed));
+    }
+
+    /// A secret in any other text on the line is hidden the same way, and a
+    /// name that holds one doesn't name the variable.
+    #[test]
+    fn a_secret_in_any_text_is_hidden() {
+        let typed = command(&[
+            "-p",
+            "/s3/p",
+            "--space",
+            "s3",
+            "--env",
+            "s3a",
+            "--against",
+            "s3b",
+            "--select",
+            "s3c=x",
+            "--var",
+            "s3d=s3",
+            "-o",
+            "out/s3.txt",
+        ]);
+        let Command::Suite { g, space, opts, compare, output, jobs, plain, .. } = &typed else {
+            panic!()
+        };
+        let rerun = Rerun {
+            g,
+            space: space.as_deref(),
+            opts,
+            compare: compare.as_deref(),
+            jobs: *jobs,
+            output: output.as_deref(),
+            plain: *plain,
+        };
+        let line = rerun.line("/s3/postui", &|_, text| text.contains("s3"));
+        assert!(!line.contains("s3"), "{line}");
+        let vars = [
+            ("postui", "/s3/postui"),
+            ("project", "/s3/p"),
+            ("space", "s3"),
+            ("env", "s3a"),
+            ("against", "s3b"),
+            ("name", "s3c"),
+            ("name_2", "s3d"),
+            ("value", "s3"),
+            ("output", "out/s3.txt"),
+        ];
+        assert_eq!(settings(&pasted("sh", &line, &vars)), settings(&typed), "{line}");
+    }
+
+    /// In a project: a `--var` or `--var-b` for a declared secret is hidden
+    /// however short, as is a text holding a secret either side's
+    /// environment has; `--show-secrets` prints them.
     #[test]
     fn secrets_are_hidden_unless_shown() {
         let dir = tempfile::tempdir().unwrap();
@@ -356,8 +495,8 @@ mod tests {
         put(".postui/secrets.toml", "[v2]\ntoken = \"hunter22\"\n");
         let root = dir.path().to_str().unwrap();
         let shown = |more: &[&str]| {
-            let args = ["-p", root, "--env", "v1", "--against", "v2", "--var", "pin=12"];
-            let args = [&args[..], &["--var", "auth=Bearer hunter22"], more].concat();
+            let args = ["-p", root, "--env", "v1", "--against", "v2"];
+            let args = [&args[..], more, &["--var", "auth=Bearer hunter22"]].concat();
             let Command::Suite { g, opts, compare, .. } = command(&args) else { panic!() };
             let rerun = Rerun {
                 g: &g,
@@ -365,15 +504,20 @@ mod tests {
                 opts: &opts,
                 compare: compare.as_deref(),
                 jobs: 1,
-                output: None,
+                output: Some(Path::new("out/hunter22.txt")),
                 plain: false,
             };
             rerun.command("postui").unwrap()
         };
-        let line = shown(&[]);
-        assert!(line.ends_with("--var pin=\"${pin:?}\" --var auth=\"${auth:?}\""), "{line}");
-        let line = shown(&["--show-secrets"]);
-        assert!(line.contains("--var pin=12 --var auth='Bearer hunter22'"), "{line}");
+        let line = shown(&["--var", "pin=12"]);
+        let ends = "--var pin=\"${pin:?}\" --var auth=\"${auth:?}\" --output \"${output:?}\"";
+        assert!(line.ends_with(ends), "{line}");
+        let line = shown(&["--var-b", "pin=12"]);
+        assert!(line.contains(" --var-b pin=\"${pin_b:?}\" "), "{line}");
+        let line = shown(&["--var", "pin=12", "--show-secrets"]);
+        let ends = "--var pin=12 --var auth='Bearer hunter22' --output out/hunter22.txt \
+                    --show-secrets";
+        assert!(line.ends_with(ends), "{line}");
     }
 
     /// A side the run can't set up gives no line: the run's error stands
