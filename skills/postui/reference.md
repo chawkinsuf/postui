@@ -346,6 +346,10 @@ postui suite [--env E] [--against E] [--compare exact|shape] [--brief]
   matches anything. A key one side never has differs, and so do different
   kinds (a string against a number, or always a string against sometimes a
   number).
+- When the two status codes start with a different digit (200 and 400), both
+  stop at the status: the headers and body are not compared, and
+  `differences` holds the status entry alone. 200 and 201 are compared in
+  full.
 - `[compare]` (in `project.toml` and request files, added together):
   `skip_headers`, header names, and `skip`, jq paths removed from both JSON
   bodies as jq's `del` removes them:

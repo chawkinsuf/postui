@@ -13,9 +13,11 @@ change the project file format.
   own selections and variables, and says for each request whether the two
   responses match. `exact`, the default, compares the status, the headers
   and the body; `shape` compares the status, the media type and the body's
-  structure, for two services with different data. A request passes only
-  when both sides pass their checks and the responses match. At a terminal
-  both sides' columns fill in as their responses land, with a progress bar
+  structure, for two services with different data. When the two status
+  codes start with a different digit (200 and 400), either one stops at the
+  status and leaves the headers and body out. A request passes only when
+  both sides pass their checks and the responses match. At a terminal both
+  sides' columns fill in as their responses land, with a progress bar
   for each side. A header at the top of the table says which side is
   which: the two environments (or `A` and `B`), each selector whose pick
   differs and each variable only one side was given, five lines at most,

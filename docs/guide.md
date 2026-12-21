@@ -361,6 +361,13 @@ kinds must agree, so a string against a number differs, and so does a field
 that is always a string on one side and sometimes a number on the other.
 Unless both bodies are JSON, `shape` compares nothing in them.
 
+When the two status codes start with a different digit, such as 200 and 400,
+the comparison stops there, for `exact` and `shape` alike: an answer and an
+error have little in common, so nearly everything else would differ too. The
+row says `status`, and the line under it says the headers and body were not
+compared. Codes with the same first digit, such as 200 and 201, are compared
+in full.
+
 A `[compare]` table says what a comparison leaves out:
 
 ```toml

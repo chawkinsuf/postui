@@ -260,6 +260,26 @@ Times are not part of a comparison. (*2026-12-20, #355:* this read "Times
 are never compared". They are now compared for display, §11 and §12, and
 take no part in `match`.)
 
+*2026-12-21, task #364:* when the two status codes start with a different
+digit (200 and 400, 404 and 500), the comparison stops at the status, in
+`exact` and `shape` alike: neither the headers nor the body is compared, and
+no skip path is read. Codes with the same first digit (200 and 201, 400 and
+422) are compared in full, as below. The task asked: "Does it make sense to
+compare the response body when the status code is different? It seems like it
+would add noise, especially in non-brief mode." (you). Where it stops, that the
+headers stop too, and that `--json` follows: mine (approved), 1: A, 2: A,
+3: A. Not picked: stopping whenever the codes differ at all, or never;
+stopping the body only; a JSON that still lists everything. What it costs:
+
+- 404 and 500 error bodies are not compared, and a header that hints at the
+  cause (`www-authenticate` on a 401) is not mentioned.
+- What else differs on such a request is in no output, the JSON included.
+- A skip path that doesn't compile (§8.3) is not reported on such a request;
+  the status fails it already, and `postui check` still reports the path.
+
+`match`, what passes (§7), the totals and the exit status are as they would
+be without this: a different status differs either way.
+
 ### 8.1 `exact`
 
 - **Status:** the two codes are equal.
@@ -369,7 +389,8 @@ check's are:
 
 | Difference | Line |
 |---|---|
-| Status | `status differs: 404 vs 204` |
+| Status, the same first digit | `status differs: 201 vs 200` |
+| Status, a different first digit (#364) | `status differs: 404 vs 204, headers and body not compared` |
 | A header's value | `header cache-control differs: no-store vs max-age=60` |
 | A header on one side | `header etag only on v1` |
 | JSON value, `exact` | `body differs at .items[3].email (and 4 more)` |
@@ -392,6 +413,11 @@ check's are:
   without the lines under them (you: "an option to just keep the simple
   table as the output"). The rules are in
   `2026-12-20-compare-table-only-design.md`.
+- *2026-12-21, task #364:* a row whose status codes start with a different
+  digit reads `differs  status`, with the status line alone for what differs
+  (§8); a side's failed checks and send error still show. The line's
+  `, headers and body not compared` keeps a bare `status` from reading as
+  "the rest matched" (mine). It is the JSON entry's `line` too.
 
 ## 11. The live view
 
@@ -1270,6 +1296,7 @@ the live view; the picker; the docs.
 | C26 | A time column on each row and a line under the totals compare side B's time with side A's: a factor, a difference, both or none by `--speed`, default the factor; `equal` only when exactly equal (#355) | where: mine (approved), 1: A; both forms and the option: you, "A and B, an option for either or both or none i guess"; no band: you, "why not just always show x times slower / fast. if its exactly equal, it could say so."; the default: mine (approved), 1: A; the rest: mine (`2026-12-20-compare-response-time-design.md`) |
 | C27 | A row that differs says how much (`status, 1 header, 5 fields`); `--brief` prints the table only (task #353, `2026-12-20-compare-table-only-design.md`, T1 to T12) | you: "an option to just keep the simple table as the output instead of including the details of why they differ"; the rest as that spec's table says |
 | C28 | On a narrow terminal every compare run's rows line up, one line each, with `--brief` or without: what doesn't fit is left out whole, with a `hidden for width` note, as #353's T11 (task #356, §11). Names shrink to 12 columns of name before the time column is left out (amended 2026-12-20, #356 review round 2; cost: long names cut more often at 80 columns) | the rule for both: mine (approved), "Same as --brief"; you, on #353: "honestly, i might want that even without —brief."; names before the time column: mine (approved), "Names shrink first"; the 12: mine; the lines under a row left whole, the rest of the order and leaving the header line and totals as they are: mine |
+| C29 | Status codes that start with a different digit are the only difference reported: headers and body are not compared, in every output, `exact` and `shape` alike; the status line says so (task #364, §8, §10) | that comparing the bodies there adds noise: you; the different first digit, the headers too, `--json` too: mine (approved), 1: A, 2: A, 3: A; the line's words: mine |
 
 ## 18. `mine` choices, for veto
 
@@ -1401,6 +1428,11 @@ Added with task #361 (§11, H7), 2026-12-21:
 38. A value cut in the middle keeps as much of its end as of its start, the
     odd column going to the start. Names keep the cut at the end. Two
     values that differ only in the middle can read alike when both are cut.
+
+Added with task #364 (§8, §10, C29), 2026-12-21:
+
+39. The status line ends `, headers and body not compared` where the
+    comparison stopped at the status.
 
 ## 19. Left to the builder
 
