@@ -294,20 +294,30 @@ first line of the run names each of them in full, side A left of each `↔`.
 Once the header scrolls off the screen, or resizing the terminal moves the
 rows' `│` away from the header's, a copy with a blank line above and below it
 stays over the rows still to finish.
-The totals end with each side's time over the requests that passed their
-checks on both sides.
+
+The table ends with a total row, each side's time summed under its column:
+
+```
+  total of 5                  1.54 s  │        1.90 s   1.23× slower
+
+  FAIL   6 requests · 4 passed · 2 failed · 2.0 s
+```
+
+Only requests that passed their checks on both sides are counted.
+`total of 5` says how many those are, and it is just `total` when every
+request counts. There is no total row when none does. The time on the last
+line is how long the whole run took.
 
 Between side B's cell and `match`, each row says how side B's time compares
 with side A's: `2.89× slower`, `3.36× faster`, or `equal` when the two are
 the same to the millisecond. `--speed diff` shows the difference instead
 (`+231 ms`), `--speed both` shows the two, and `--speed none` neither. The
 number is green when side B is faster and red when it is slower. A row
-where a side failed its checks gets no comparison. A last line under the
-totals says the same over the whole run (`v2 1.40× slower than v1 overall`)
-and on how many requests side B was slower, faster or equal. Times are only
+where a side failed its checks gets no comparison. The total row says the
+same of the two totals. Times are only
 shown: they never make a request fail. Each side sends a request once, so
 one row's factor carries the network's jitter and can tip the other way on
-the next run with nothing changed; the overall factor is the steadiest
+the next run with nothing changed; the total row's factor is the steadiest
 number a run gives.
 
 On a terminal too narrow for the rows they don't wrap, and their columns
@@ -315,7 +325,7 @@ still line up: how much differs is left out first, then the names are
 shortened, all alike, to about 12 characters, then the time column is
 left out, then the names are shortened further, then side B's column is
 left out, then side A's, and a line under the header says which are
-hidden.
+hidden. The total row leaves out the same columns.
 Past that the end of each row is cut. A row printed stays as it was when
 the terminal is widened later. The lines under a row are printed whole.
 `--plain` and `-o` always have the whole row.

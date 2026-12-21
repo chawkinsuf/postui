@@ -411,9 +411,14 @@ pub(super) fn progress(
         toned(format!(" {done} of {total} · "), Tone::Dim),
         toned(format!("{passed} passed"), Tone::Ok),
         toned(" · ", Tone::Dim),
-        toned(format!("{failed} failed"), Tone::Bad),
+        failed_count(failed),
         toned(format!(" · {}", time(elapsed.as_millis() as u64)), Tone::Dim),
     ]
+}
+
+/// `N failed`: red, or dim when nothing failed (#363).
+fn failed_count(failed: usize) -> Seg {
+    toned(format!("{failed} failed"), if failed == 0 { Tone::Dim } else { Tone::Bad })
 }
 
 /// How the run ended.
@@ -443,7 +448,7 @@ pub(super) fn totals(
         plain(format!("  {total} requests · ")),
         toned(format!("{passed} passed"), Tone::Ok),
         toned(" · ", Tone::Dim),
-        toned(format!("{failed} failed"), Tone::Bad),
+        failed_count(failed),
     ];
     if skipped > 0 {
         row.push(toned(format!(" · {skipped} skipped"), Tone::Dim));
@@ -935,6 +940,19 @@ mod tests {
             paint(&totals(Badge::Ok, 0, 0, 0, 0, Duration::ZERO), false),
             "  OK   0 requests · 0 passed · 0 failed · 0 ms"
         );
+    }
+
+    /// #363: `0 failed` is grey, while the run goes and at its end; any
+    /// other count is red.
+    #[test]
+    fn none_failed_is_not_red() {
+        let second = Duration::from_secs(1);
+        for (failed, shown) in [(0, "\x1b[90m0 failed\x1b[0m"), (2, "\x1b[31m2 failed\x1b[0m")] {
+            let end = paint(&totals(Badge::Ok, 9, 9 - failed, failed, 0, second), true);
+            assert!(end.contains(shown), "{end:?}");
+            let going = paint(&progress(5, 9, 5 - failed, failed, second), true);
+            assert!(going.contains(shown), "{going:?}");
+        }
     }
 
     #[test]

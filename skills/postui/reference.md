@@ -325,11 +325,11 @@ postui suite [--env E] [--against E] [--compare exact|shape] [--brief]
   for display only: they never fail a request. Exit 1 when any request
   failed.
 - `--speed` says how the text shows side B's time against side A's, on
-  each row and in a line under the totals: `factor` (the default, `2.89x
+  each row and in the total row: `factor` (the default, `2.89x
   slower`, `equal` only when the two are the same to the millisecond),
   `diff` (`+231 ms`), `both` or `none`. Only requests that passed their
   checks on both sides are compared. Each side sends a request once, so a
-  row's factor is one sample; the overall one is steadier. The JSON
+  row's factor is one sample; the total row's is steadier. The JSON
   ignores `--speed`.
 - `exact` compares the status, every header (names in any case, a repeated
   header as its values in order) except `date`, `age`, `content-length` and
@@ -372,9 +372,11 @@ postui suite [--env E] [--against E] [--compare exact|shape] [--brief]
   when there was no comparison, the method and slug, and after the slug of
   one that differs how much: `status, 1 header, 5 fields`), each side's
   send error or failed checks (`<side>: …`) and what differs under it,
-  then the totals, each side's time over the requests that passed their
-  checks on both sides, and side B against side A over those (`v2 1.40x
-  slower than v1 overall, slower on 4 requests, faster on 2, equal on 1`).
+  then a total row: each side's time summed over the requests that passed
+  their checks on both sides, the `--speed` columns for the two sums, and,
+  where the rows have the slug, `total`, or `total of N` when only N of the
+  requests count (no such row when none does). The last line is the totals
+  (`6 requests, 4 passed, 2 failed, 2013 ms`, the time the run took).
 - `--brief` prints the rows without the lines under them, a line a
   request. It needs `--against` or `--compare`. The JSON is the same with
   it or without, and is where to read every difference.

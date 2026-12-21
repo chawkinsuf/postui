@@ -27,8 +27,9 @@ change the project file format.
   line above and below it stays over the rows still to finish until the
   run is over. Each row says how
   side B's time compares with side A's (`2.89× slower`), the number green
-  when side B is faster and red when it is slower, and a line under
-  the totals says it over the whole run; `--speed diff` shows the
+  when side B is faster and red when it is slower, and a total row at the
+  foot of the table adds up each side's time, over the requests that
+  passed their checks on both, and compares the two; `--speed diff` shows the
   difference instead (`+231 ms`), `--speed both` the two, `--speed none`
   neither. Times are only shown: they never fail a request. `--plain` and
   `--json` report the
@@ -63,6 +64,8 @@ change the project file format.
 - `postui suite -i` now lists Space above Environment, right below the new
   Compare row, and opens with the cursor on Space. In a compare run, Space
   no longer sits between two rows that hold a value for each side.
+- `0 failed` in `postui suite`'s progress and total lines is now grey
+  instead of red.
 - An empty status check on the request's Checks tab now always reads
   `any code below 400`, without the `run and suite:` it began with while
   the request had no other check.

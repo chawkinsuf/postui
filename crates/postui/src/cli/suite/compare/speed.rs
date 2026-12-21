@@ -6,7 +6,6 @@
 //! pass or the exit status (R7).
 
 use super::super::paint::{Seg, Tone, pad_left, pad_right, plain, seg, time, toned};
-use crate::cli::out::count;
 use serde::Serialize;
 
 /// The factor column's width: the number in 4, `×`, a space, `slower`.
@@ -134,10 +133,24 @@ impl Times {
         if self.a == self.b {
             return vec![plain(pad_right("equal", FACTOR_COL))];
         }
-        vec![
-            seg(format!("{}×", pad_left(&self.ratio(), 4)), self.tone(), 0),
-            toned(format!(" {}", self.word()), Tone::Dim),
-        ]
+        vec![self.number(), toned(format!(" {}", self.word()), Tone::Dim)]
+    }
+
+    /// The factor's number and its `×`, right in 5 columns, coloured.
+    fn number(self) -> Seg {
+        seg(format!("{}×", pad_left(&self.ratio(), 4)), self.tone(), 0)
+    }
+
+    /// The live view's form for two sums and their difference (#363):
+    /// seconds to two decimals, or whole milliseconds when both sums are
+    /// under a second.
+    fn sum_form(self) -> fn(u64) -> String {
+        if self.a.max(self.b) < 1000 { ms } else { secs }
+    }
+
+    /// Each sum as the live view's total row shows it, side A's first.
+    pub(super) fn sums(self) -> [String; 2] {
+        [self.a, self.b].map(self.sum_form())
     }
 
     /// The live view's difference, right in [`DIFF_COL`], in the cells'
@@ -150,6 +163,11 @@ impl Times {
 /// Whole milliseconds, as the plain text's cells give a time.
 fn ms(ms: u64) -> String {
     format!("{ms} ms")
+}
+
+/// Seconds to two decimals.
+fn secs(ms: u64) -> String {
+    format!("{:.2} s", ms as f64 / 1000.0)
 }
 
 /// The live view's column for a row: the two spaces and each form `speed`
@@ -201,49 +219,26 @@ impl FasterCounts {
     }
 }
 
-/// The finish's line under the per-side sums (R12): side B against side A
-/// over the sums `sums`, by what `speed` shows, then how many requests it
-/// was slower, faster and equal on, a count of 0 left out. `None` with
-/// `none`, or with nothing compared. `live` is the live view's form (`×`,
-/// a second to two decimals, ` · `); else the plain text's (`x`, whole
-/// milliseconds, `, `).
-pub(super) fn summary(
-    labels: &[String; 2],
-    sums: Times,
-    counts: FasterCounts,
-    speed: Speed,
-    live: bool,
-) -> Option<String> {
-    let compared = counts.a + counts.b + counts.same;
-    if speed == Speed::Off || compared == 0 {
-        return None;
+/// The live view's time column for the total row (R12, #363): what
+/// [`column`] shows of a row, over the two sums, bold. The difference is in
+/// the sums' form, and runs on past [`DIFF_COL`] when it needs to: nothing
+/// comes after it.
+pub(super) fn total(sums: Times, speed: Speed) -> Vec<Seg> {
+    let mut out = Vec::new();
+    if speed.factor() {
+        out.push(plain("  "));
+        if sums.a == sums.b {
+            let cols = if speed.diff() { FACTOR_COL } else { 0 };
+            out.push(toned(pad_right("equal", cols), Tone::Bold));
+        } else {
+            out.extend([sums.number(), toned(format!(" {}", sums.word()), Tone::Bold)]);
+        }
     }
-    let [a, b] = labels;
-    let overall = if sums.a == sums.b {
-        format!("{b} and {a} equal overall")
-    } else {
-        let mut by = Vec::new();
-        if speed.factor() {
-            by.push(format!("{}{}", sums.ratio(), if live { "×" } else { "x" }));
-        }
-        if speed.diff() {
-            let gap = sums.a.abs_diff(sums.b);
-            by.push(if live { format!("{:.2} s", gap as f64 / 1000.0) } else { ms(gap) });
-        }
-        format!("{b} {} {} than {a} overall", by.join(" and "), sums.word())
-    };
-    let mut parts = vec![overall];
-    // The noun goes on the first count shown.
-    let mut noun = true;
-    for (n, what) in [(counts.a, "slower"), (counts.b, "faster"), (counts.same, "equal")] {
-        if n == 0 {
-            continue;
-        }
-        let n = if noun { count(n, "request") } else { n.to_string() };
-        parts.push(format!("{what} on {n}"));
-        noun = false;
+    if speed.diff() {
+        let diff = pad_left(&sums.diff(sums.sum_form()), DIFF_COL);
+        out.extend([plain("  "), seg(diff, sums.tone().or(Some(Tone::Bold)), 0)]);
     }
-    Some(parts.join(if live { " · " } else { ", " }))
+    out
 }
 
 #[cfg(test)]
@@ -341,64 +336,30 @@ mod tests {
         assert!(plain_columns(pair, Speed::Off).is_empty());
     }
 
-    fn labels() -> [String; 2] {
-        ["v1".into(), "v2".into()]
-    }
-
-    fn counts(a: usize, b: usize, same: usize) -> FasterCounts {
-        FasterCounts { a, b, same }
-    }
-
-    /// R12: the line for each option, live and plain.
+    /// R12, #363: the total row's time column for each option, each way, in
+    /// the rows' columns and with nothing trailing it.
     #[test]
-    fn the_summary_for_each_option() {
-        let sums = t(2534, 3538);
-        let c = counts(4, 2, 1);
-        let line = |speed, live| summary(&labels(), sums, c, speed, live);
-        assert_eq!(
-            line(Speed::Factor, true).unwrap(),
-            "v2 1.40× slower than v1 overall · slower on 4 requests · faster on 2 · equal on 1"
-        );
-        assert_eq!(
-            line(Speed::Diff, true).unwrap(),
-            "v2 1.00 s slower than v1 overall · slower on 4 requests · faster on 2 · equal on 1"
-        );
-        assert_eq!(
-            line(Speed::Both, true).unwrap(),
-            "v2 1.40× and 1.00 s slower than v1 overall · slower on 4 requests · faster on 2 · \
-             equal on 1"
-        );
-        assert_eq!(
-            line(Speed::Both, false).unwrap(),
-            "v2 1.40x and 1004 ms slower than v1 overall, slower on 4 requests, faster on 2, \
-             equal on 1"
-        );
-        assert_eq!(line(Speed::Off, true), None);
+    fn the_totals_column() {
+        let total = |times, speed| paint(&super::total(times, speed), false);
+        assert_eq!(total(t(2534, 3538), Speed::Factor), "  1.40× slower");
+        assert_eq!(total(t(2534, 3538), Speed::Diff), "  +1.00 s");
+        assert_eq!(total(t(2534, 3538), Speed::Both), "  1.40× slower  +1.00 s");
+        assert_eq!(total(t(2534, 3538), Speed::Off), "");
+        assert_eq!(total(t(3000, 100), Speed::Both), "  30.0× faster  -2.90 s");
+        assert_eq!(total(t(500, 500), Speed::Factor), "  equal");
+        assert_eq!(total(t(500, 500), Speed::Both), "  equal            0 ms");
+        assert_eq!(total(t(500, 740), Speed::Diff), "  +240 ms");
+        // Wider than the rows' column: it runs on.
+        assert_eq!(total(t(2000, 200_000), Speed::Diff), "  +198.00 s");
     }
 
-    /// R12: side B faster and equal overall, a count of 0 left out, one
-    /// request, and no line when nothing was compared.
+    /// #363: both sums and their difference in one unit, seconds once
+    /// either sum reaches one.
     #[test]
-    fn the_summary_each_way() {
-        let line = |sums, c, live| summary(&labels(), sums, c, Speed::Factor, live);
-        assert_eq!(
-            line(t(3000, 1000), counts(0, 3, 0), true).unwrap(),
-            "v2 3.00× faster than v1 overall · faster on 3 requests"
-        );
-        assert_eq!(
-            line(t(500, 500), counts(1, 1, 0), true).unwrap(),
-            "v2 and v1 equal overall · slower on 1 request · faster on 1"
-        );
-        assert_eq!(
-            line(t(41, 41), counts(0, 0, 1), false).unwrap(),
-            "v2 and v1 equal overall, equal on 1 request"
-        );
-        assert_eq!(line(t(0, 0), counts(0, 0, 0), true), None);
-        let ab = ["A".to_string(), "B".to_string()];
-        assert_eq!(
-            summary(&ab, t(1000, 1400), counts(1, 0, 0), Speed::Factor, true).unwrap(),
-            "B 1.40× slower than A overall · slower on 1 request"
-        );
+    fn the_sums_share_a_unit() {
+        assert_eq!(t(41, 999).sums(), ["41 ms", "999 ms"]);
+        assert_eq!(t(41, 1000).sums(), ["0.04 s", "1.00 s"]);
+        assert_eq!(t(14_290, 36_150).sums(), ["14.29 s", "36.15 s"]);
     }
 
     #[test]
