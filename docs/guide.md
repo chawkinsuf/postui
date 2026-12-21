@@ -256,9 +256,11 @@ each side shows how far it has got; the screen stays with the slower side.
 A header at the top of the table says which side is which: the two
 environments, or `A` and `B` when both sides use one, then each selector
 whose pick differs and each variable only one side was given (`set` under
-that side, never its value). It has five lines at most and clips a long
-name or value with `…`; the first line of the run names each of them in
-full, side A left of each `↔`. Once the header scrolls off the screen, a
+that side, never its value). It has five lines at most and uses the
+terminal's whole width, so each value shows in full; only a line that would
+run past the edge is cut with `…`, and then each side keeps at least half
+of the room. The first line of the run names each of them in full, side A
+left of each `↔`. Once the header scrolls off the screen, a
 copy with a blank line above and below it stays over the rows still to
 finish.
 The totals end with each side's time over the requests that passed their

@@ -19,7 +19,8 @@ change the project file format.
   for each side. A header at the top of the table says which side is
   which: the two environments (or `A` and `B`), each selector whose pick
   differs and each variable only one side was given, five lines at most,
-  each value cut to its column. Once it scrolls off the screen, a copy
+  each value in full across the terminal's width, cut only at its edge.
+  Once it scrolls off the screen, a copy
   with a blank line above and below it stays over the rows still to
   finish until the run is over. Each row says how
   side B's time compares with side A's (`2.89× slower`), and a line under
