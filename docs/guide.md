@@ -287,11 +287,13 @@ main
 A value can be longer than its side's column. Side A's has the room left of
 the `│`, which follows the request names. When that is too little, the `│`
 and both sides' columns move right, at most ten columns, if the terminal has
-them to spare. Side B's has the room up to the terminal's edge. A value that
-doesn't fit is cut in the middle, its start and end kept
-(`customer-port…staging-blue`). The first line of the run names each of them in full, side A
-left of each `↔`. Once the header scrolls off the screen, a copy with a blank
-line above and below it stays over the rows still to finish.
+them to spare. With `--brief`, the room for how much differs is not spare.
+Side B's has the room up to the terminal's edge. A value that doesn't fit is
+cut in the middle, its start and end kept (`customer-port…staging-blue`). The
+first line of the run names each of them in full, side A left of each `↔`.
+Once the header scrolls off the screen, or resizing the terminal moves the
+rows' `│` away from the header's, a copy with a blank line above and below it
+stays over the rows still to finish.
 The totals end with each side's time over the requests that passed their
 checks on both sides.
 

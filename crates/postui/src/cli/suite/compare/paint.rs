@@ -136,8 +136,8 @@ const NAME_MIN: usize = 12;
 /// ([`Layout::shifted`]).
 const SHIFT_MAX: usize = 10;
 
-/// The width kept after `differs` for how much does, before any of it is
-/// spare for [`Layout::shifted`]: as wide as this one.
+/// The width [`Layout::shifted`] keeps after `differs` with `--brief` for
+/// how much does: as wide as this one.
 const DESCRIPTION: &str = "  status, 10 headers, 10 fields";
 
 /// How the rows are laid out: the rows' lead, how far their cells are moved
@@ -201,13 +201,19 @@ impl Layout {
     /// columns go between the name and side A's cell, so the cell keeps its
     /// gap to the `│` (you: it "should probably stay right aligned").
     ///
-    /// It takes only columns nothing else has a use for: what the rows show
-    /// as they are, a [`DESCRIPTION`] after `differs` with them, and side
-    /// B's longest value in the header all keep their room. So it hides no
-    /// column and shortens no name. All of it is known before the run
-    /// starts; only the terminal's width can change it. None over rows with
-    /// no `│`.
-    pub(super) fn shifted(self, lines: &[(String, [String; 2])], cols: usize) -> Layout {
+    /// What the rows show through `differs` and side B's longest value in
+    /// the header keep their room, so it hides no column and shortens no
+    /// name. With `--brief` a [`DESCRIPTION`] after `differs` keeps its
+    /// room too: it is on no other line. Without, the differences are under
+    /// the row, and the shift can cut the description. All of it is known
+    /// before the run starts; only the terminal's width can change it. None
+    /// over rows with no `│`.
+    pub(super) fn shifted(
+        self,
+        lines: &[(String, [String; 2])],
+        cols: usize,
+        brief: bool,
+    ) -> Layout {
         let Some(bar) = self.bar() else { return self };
         let (listed, _) = listed(lines);
         let [indent, gap, _] = HEAD_GAPS.map(cells);
@@ -215,7 +221,8 @@ impl Layout {
         let b = listed.iter().map(|(_, [_, b])| cells(b)).max().unwrap_or(0);
         // A space each side of the `│`.
         let needed = (indent + a + gap + 1).saturating_sub(bar);
-        let used = (self.lead + self.rest() + cells(DESCRIPTION)).max(bar + 2 + b);
+        let description = if brief { cells(DESCRIPTION) } else { 0 };
+        let used = (self.lead + self.rest() + description).max(bar + 2 + b);
         Layout { shift: needed.min(cols.saturating_sub(used)).min(SHIFT_MAX), ..self }
     }
 
@@ -246,7 +253,7 @@ impl Layout {
 
     /// The display column of the `│` between the two sides' cells, on every
     /// row that has them; `None` when a side's are left out.
-    fn bar(&self) -> Option<usize> {
+    pub(super) fn bar(&self) -> Option<usize> {
         let both = self.sides().count() == 2;
         // The divider's space comes before its `│`.
         both.then(|| self.lead + self.shift + ROW_GAPS + cells(SIDE_GAPS[0]) + CELL_COL + 1)
@@ -343,7 +350,9 @@ fn listed(lines: &[(String, [String; 2])]) -> (Vec<(String, [String; 2])>, usize
 /// A value is not held to its side's cell (#358): side A's has the room left
 /// of the bar but its own line's name, side B's all the terminal has after
 /// it. One that doesn't fit there is cut in the middle, since two
-/// environments often differ only at the end of their names. The room left
+/// environments often differ only at the end of their names. Two that
+/// differ only in the middle can read alike when both are cut; the header
+/// line ([`header`]) has both in full. The room left
 /// of the bar comes from the rows' lead and `layout`'s shift, so with short
 /// request names a side A value too long for both is cut on a wide terminal
 /// too.
@@ -1368,8 +1377,11 @@ mod tests {
                 for speed in Speed::ALL {
                     for cols in 0..160 {
                         let at = format!("{nth} {line:?} {speed:?} {cols}");
-                        let layout = Layout::fit(cols, lead(&list), floor(&list), speed)
-                            .shifted(&heads(p), cols);
+                        let layout = Layout::fit(cols, lead(&list), floor(&list), speed).shifted(
+                            &heads(p),
+                            cols,
+                            false,
+                        );
                         let mut drawn = row(
                             &line,
                             Some(&landed),
@@ -1664,12 +1676,18 @@ mod tests {
     const BLUE: &str = "customer-portal-staging-blue";
 
     /// The layout of a list of `line` on a terminal `cols` wide, under the
-    /// column header of environments `a` and `b`, without the shift and
-    /// with it.
-    fn shifted_at(line: &Line, a: &str, b: &str, speed: Speed, cols: usize) -> [Layout; 2] {
+    /// column header of environments `a` and `b`, with `--brief` or without,
+    /// before the shift and after it.
+    fn shifted_at(
+        line: &Line,
+        [a, b]: [&str; 2],
+        speed: Speed,
+        cols: usize,
+        brief: bool,
+    ) -> [Layout; 2] {
         let list = [line.clone()];
         let before = Layout::fit(cols, lead(&list), floor(&list), speed);
-        let after = before.shifted(&heads(&plan([Some(a), Some(b)], 3)), cols);
+        let after = before.shifted(&heads(&plan([Some(a), Some(b)], 3)), cols, brief);
         [before, after]
     }
 
@@ -1680,71 +1698,98 @@ mod tests {
     #[test]
     fn a_long_side_a_value_moves_the_bar_into_spare_width() {
         let line = request_at(1, "req-00");
-        let shift = |a: &str, cols: usize| {
-            shifted_at(&line, a, "customer-portal-staging-green", Speed::Factor, cols)[1].shift
+        let green = "customer-portal-staging-green";
+        let shift = |a: &str, cols: usize, brief: bool| {
+            shifted_at(&line, [a, green], Speed::Factor, cols, brief)[1].shift
         };
-        // The rows' `│` is in column 34: room for 26 beside `env`.
-        assert_eq!(shift(&"x".repeat(26), 200), 0);
-        assert_eq!(shift(&"x".repeat(27), 200), 1);
-        assert_eq!(shift(BLUE, 200), 2);
-        assert_eq!(shift(&"x".repeat(36), 200), 10);
-        assert_eq!(shift(&"x".repeat(37), 200), 10);
-        // The rows and a description take 104 columns; what is past them is
-        // spare. At 50 the rows have no `│`.
-        for (cols, moved) in [(50, 0), (60, 0), (90, 0), (104, 0), (105, 1), (106, 2), (107, 2)] {
-            assert_eq!(shift(BLUE, cols), moved, "{cols}");
+        for brief in [false, true] {
+            // The rows' `│` is in column 34: room for 26 beside `env`.
+            assert_eq!(shift(&"x".repeat(26), 200, brief), 0);
+            assert_eq!(shift(&"x".repeat(27), 200, brief), 1);
+            assert_eq!(shift(BLUE, 200, brief), 2);
+            assert_eq!(shift(&"x".repeat(36), 200, brief), 10);
+            assert_eq!(shift(&"x".repeat(37), 200, brief), 10);
         }
-        assert_eq!(shift(&"x".repeat(40), 110), 6);
+        // The rows take 73 columns through `differs`; what is past them is
+        // spare. Narrower, the time column is left out and they take 59,
+        // and side B's value reaches to 65. At 50 the rows have no `│`.
+        for (cols, moved) in
+            [(50, 0), (65, 0), (66, 1), (67, 2), (72, 2), (73, 0), (74, 1), (75, 2), (90, 2)]
+        {
+            assert_eq!(shift(BLUE, cols, false), moved, "{cols}");
+        }
+        assert_eq!(shift(&"x".repeat(40), 79, false), 6);
+        // With `--brief` the description after `differs` keeps its room, 31
+        // columns more.
+        for (cols, moved) in [(50, 0), (72, 0), (90, 0), (104, 0), (105, 1), (106, 2), (107, 2)] {
+            assert_eq!(shift(BLUE, cols, true), moved, "{cols}");
+        }
+        assert_eq!(shift(&"x".repeat(40), 110, true), 6);
         // `both` has a wider time column, so less to spare.
-        let both = |cols| shifted_at(&line, BLUE, "v2", Speed::Both, cols)[1].shift;
+        let both = |cols| shifted_at(&line, [BLUE, "v2"], Speed::Both, cols, true)[1].shift;
         assert_eq!([both(106), both(150)], [0, 2]);
         // Side B's value keeps its room: here it needs 101 columns from the
         // `│` on, more than the rows do.
-        let long_b = |cols| shifted_at(&line, BLUE, &"y".repeat(99), Speed::Off, cols)[1].shift;
-        assert_eq!([135, 136, 137, 200].map(long_b), [0, 1, 2, 2]);
+        let long = "y".repeat(99);
+        for brief in [false, true] {
+            let long_b = |cols| shifted_at(&line, [BLUE, &long], Speed::Off, cols, brief)[1].shift;
+            assert_eq!([135, 136, 137, 200].map(long_b), [0, 1, 2, 2]);
+        }
         // A line past the cap is not shown and has no say.
         let mut p = plan([Some("v1"), Some("v2")], 3);
         p.differing =
             (0..5).map(|n| (format!("sel-{n}"), Some("a".into()), Some("b".into()))).collect();
         p.differing[4].1 = Some("x".repeat(40));
-        assert_eq!(Layout::whole(14, Speed::Off).shifted(&heads(&p), 200).shift, 0);
+        assert_eq!(Layout::whole(14, Speed::Off).shifted(&heads(&p), 200, false).shift, 0);
         // A run with no request has no column header.
-        assert_eq!(Layout::whole(14, Speed::Off).shifted(&[], 200).shift, 0);
+        assert_eq!(Layout::whole(14, Speed::Off).shifted(&[], 200, false).shift, 0);
     }
 
     /// #361: at every width the shift hides no column and shortens no
-    /// name, a row still fits the terminal with a [`DESCRIPTION`] after
-    /// `differs` wherever it did without the shift, and side B's value is
+    /// name, a row it moved fits the terminal through `differs`, with
+    /// `--brief` a [`DESCRIPTION`] after it too, and side B's value is
     /// shown as it was.
     #[test]
     fn the_shift_takes_only_spare_width() {
-        let mut done = result([sent(200, 80), sent(200, 310)], Some(&["body differs at .v"]));
-        done.comparison.as_mut().unwrap().summary = DESCRIPTION.trim_start().into();
-        let cells = landed(&done);
-        let p = plan([Some(BLUE), Some("customer-portal-staging-green")], 3);
-        let mut moved = 0;
-        for line in [request_at(1, "req-00"), request_at(3, "x"), request("a rather long name")] {
-            for speed in Speed::ALL {
-                for cols in 0..160 {
-                    let at = format!("{line:?} {speed:?} {cols}");
-                    let [before, after] =
-                        shifted_at(&line, BLUE, "customer-portal-staging-green", speed, cols);
-                    assert_eq!(Layout { shift: 0, ..after }, before, "{at}");
-                    if after.shift == 0 {
-                        continue;
+        let green = "customer-portal-staging-green";
+        let p = plan([Some(BLUE), Some(green)], 3);
+        for brief in [false, true] {
+            let mut done = result([sent(200, 80), sent(200, 310)], Some(&["body differs at .v"]));
+            let kept = if brief { DESCRIPTION.trim_start() } else { "" };
+            done.comparison.as_mut().unwrap().summary = kept.into();
+            let cells = landed(&done);
+            let mut moved = 0;
+            for line in [request_at(1, "req-00"), request_at(3, "x"), request("a rather long name")]
+            {
+                for speed in Speed::ALL {
+                    for cols in 0..160 {
+                        let at = format!("{brief} {line:?} {speed:?} {cols}");
+                        let [before, after] = shifted_at(&line, [BLUE, green], speed, cols, brief);
+                        assert_eq!(Layout { shift: 0, ..after }, before, "{at}");
+                        if after.shift == 0 {
+                            continue;
+                        }
+                        moved += 1;
+                        let drawn = |layout| {
+                            width(&row(
+                                &line,
+                                Some(&cells),
+                                Some(&done),
+                                false,
+                                layout,
+                                Instant::now(),
+                                0,
+                            ))
+                        };
+                        assert_eq!(drawn(after), drawn(before) + after.shift, "{at}");
+                        assert!(drawn(after) <= cols, "{at}");
+                        let b = |layout| text(&columns(&p, layout, cols)[0][4..]);
+                        assert_eq!(b(after), b(before), "{at}");
                     }
-                    moved += 1;
-                    let drawn = |layout| {
-                        row(&line, Some(&cells), Some(&done), false, layout, Instant::now(), 0)
-                    };
-                    assert_eq!(width(&drawn(after)), width(&drawn(before)) + after.shift, "{at}");
-                    assert!(width(&drawn(after)) <= cols, "{at}");
-                    let b = |layout| text(&columns(&p, layout, cols)[0][4..]);
-                    assert_eq!(b(after), b(before), "{at}");
                 }
             }
+            assert!(moved > 100, "{brief} {moved}");
         }
-        assert!(moved > 100, "{moved}");
     }
 
     /// #361 (you: the cell "should probably stay right aligned if it
@@ -1782,11 +1827,11 @@ mod tests {
         let line = request_at(1, "req-00");
         let green = "customer-portal-staging-green";
         let head = |a: &str, cols: usize| {
-            let layout = shifted_at(&line, a, green, Speed::Factor, cols)[1];
+            let layout = shifted_at(&line, [a, green], Speed::Factor, cols, false)[1];
             text(&columns(&plan([Some(a), Some(green)], 3), layout, cols)[0])
         };
-        assert_eq!(head(BLUE, 110), format!("  env  {BLUE} │ {green}"));
-        assert_eq!(head(BLUE, 90), format!("  env  customer-port…staging-blue │ {green}"));
+        assert_eq!(head(BLUE, 90), format!("  env  {BLUE} │ {green}"));
+        assert_eq!(head(BLUE, 73), format!("  env  customer-port…staging-blue │ {green}"));
         assert_eq!(
             head(&format!("{BLUE}-in-eu-west-1"), 200),
             format!("  env  customer-portal-st…blue-in-eu-west-1 │ {green}")

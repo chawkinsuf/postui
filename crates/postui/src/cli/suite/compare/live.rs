@@ -52,8 +52,9 @@ pub(in crate::cli) struct CompareLive<W: Write> {
     below_head: usize,
     /// The widest the terminal has been since `begin`, in columns.
     widest: usize,
-    /// The column header at the top may have scrolled off the screen: a
-    /// copy heads the band for the rest of the run. It is never cleared.
+    /// The column header at the top may have scrolled off the screen, or its
+    /// `│` is not in the rows' column any more: a copy heads the band for
+    /// the rest of the run. It is never cleared.
     head_off: bool,
     /// What the rows' time column shows (#355).
     speed: Speed,
@@ -164,7 +165,7 @@ impl<W: Write> CompareLive<W> {
     /// value in the column header, which takes its `│`'s column from here
     /// ([`Layout::shifted`], #361).
     fn layout(&self, cols: usize) -> Layout {
-        Layout::fit(cols, self.lead, self.floor, self.speed).shifted(&self.heads, cols)
+        Layout::fit(cols, self.lead, self.floor, self.speed).shifted(&self.heads, cols, self.brief)
     }
 
     /// The column header's lines on a terminal `cols` wide, over rows of
@@ -191,7 +192,8 @@ impl<W: Write> CompareLive<W> {
     /// at the top of the table may be off the screen (#358, H4): once the
     /// rows from its first line through the band could be more than the
     /// terminal holds over the cursor's line, or the terminal is narrower
-    /// than a width lines were printed at. Where on the screen the run
+    /// than a width lines were printed at. It has one too once a wider
+    /// terminal has moved the rows' `│` (#361). Where on the screen the run
     /// began doesn't change that: until the output reaches the bottom
     /// nothing has scrolled, and after it the header's row is the screen's
     /// height less that count. The view can't see how a terminal draws, so
@@ -203,13 +205,15 @@ impl<W: Write> CompareLive<W> {
         let now = Instant::now();
         let (cols, rows) = (self.size)();
         let (cols, rows) = (usize::from(cols), usize::from(rows));
+        let layout = self.layout(cols);
         // Narrower than a width something was printed at, the terminal may
-        // have wrapped those lines onto more rows than were counted.
-        if cols < self.widest {
+        // have wrapped those lines onto more rows than were counted. Wider,
+        // it can have the rows' `│` in another column than the header at
+        // the top has it (#361).
+        if cols < self.widest || layout.bar() != self.layout(self.widest).bar() {
             self.head_off = true;
         }
         self.widest = self.widest.max(cols);
-        let layout = self.layout(cols);
         for at in self.board.take_final() {
             let mut segs = self.row(at, layout, now);
             let cut = width(&segs) > cols;
@@ -993,7 +997,8 @@ mod tests {
     /// #358 (H4), review round 4: a terminal made narrower mid-run may
     /// wrap what was printed at the wider width onto more rows, which the
     /// count can't know, so the copy comes at the next redraw. Made wider,
-    /// nothing printed takes more rows than it did, and the count stands.
+    /// nothing printed takes more rows than it did, and the count stands;
+    /// here the rows' `│` keeps its column too.
     #[test]
     fn a_narrower_terminal_brings_the_copy() {
         use std::cell::Cell;
@@ -1657,12 +1662,14 @@ mod tests {
     /// without width to spare the rows' layout is the same with a column
     /// header of long values as with short ones, with `--brief` or without
     /// (#356). With it, the rows' cells move right by what side A's value
-    /// needs, here 5 columns, and nothing else changes.
+    /// needs, here 5 columns, and nothing else changes. `--brief` has less
+    /// to spare: a row's description is on no other line.
     #[test]
     fn the_column_header_moves_the_rows_only_into_spare_width() {
-        for brief in [false, true] {
-            for (cols, moved) in [(56, 0), (60, 0), (70, 0), (80, 0), (104, 0), (106, 2), (120, 5)]
-            {
+        let full = [(56, 0), (60, 0), (73, 0), (75, 2), (80, 5), (120, 5)];
+        let brief = [(56, 0), (60, 0), (80, 0), (104, 0), (106, 2), (120, 5)];
+        for (brief, widths) in [(false, full), (true, brief)] {
+            for (cols, moved) in widths {
                 let mut out = Vec::new();
                 let mut short = live(&mut out, false, cols, 24);
                 short.begin(&ComparePlan { brief, ..plan(3, 1) });
@@ -1685,6 +1692,78 @@ mod tests {
                 assert_eq!(long_row, format!("{name}{}{cells}", " ".repeat(moved)), "{cols}");
                 let head = paint(&long.columns(layout, width)[0], false);
                 assert_eq!(divider(&head), divider(&long_row), "{brief} {cols}");
+            }
+        }
+    }
+
+    /// #361: without `--brief` the shift may take a description's room:
+    /// what the row leaves out is under it. With `--brief` nothing is, and
+    /// the description keeps what room it had.
+    #[test]
+    fn a_shift_cuts_only_a_description_said_under_its_row() {
+        let run = |brief: bool| {
+            let mut plan = ComparePlan { brief, ..plan(1, 1) };
+            let names = ["customer-portal-staging-blue", "customer-portal-staging-green"];
+            plan.envs = names.map(|name| Some(name.to_string()));
+            plan.labels = names.map(str::to_string);
+            run_plan(&plan, 90, vec![differing(0)]).0
+        };
+        let row = |gap: &str, end: &str| {
+            format!(
+                "  ✗ GET    req-00{gap}  ✓ 200  120 ms  │ ✓ 200  120 ms   equal         differs  {end}"
+            )
+        };
+        let mut full = vec!["main".to_string(), row("  ", "status, 1 he…")];
+        full.extend(differing_under(1));
+        assert_eq!(run(false), full);
+        assert_eq!(run(true), ["main".to_string(), row("", "status, 1 head…")]);
+    }
+
+    /// #361: a terminal made wider mid-run can move the rows' `│`: into
+    /// width the shift takes, with names that have room again, or with side
+    /// B's cells back. The copy then comes, with its `│` in the rows'
+    /// column, and stays. While the `│` keeps its column no copy comes.
+    #[test]
+    fn a_wider_terminal_that_moves_the_bar_brings_the_copy() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+        for (brief, from, to, bars) in [
+            (true, 100, 120, [Some(34), Some(36)]),
+            (false, 73, 120, [Some(34), Some(36)]),
+            (false, 57, 65, [Some(32), Some(34)]),
+            (false, 50, 73, [None, Some(34)]),
+            (false, 75, 120, [Some(36), Some(36)]),
+            (true, 80, 104, [Some(34), Some(34)]),
+        ] {
+            let at = format!("{brief} {from} to {to}");
+            let mut plan = ComparePlan { brief, ..plan(6, 1) };
+            let names = ["customer-portal-staging-blue", "customer-portal-staging-green"];
+            plan.envs = names.map(|name| Some(name.to_string()));
+            plan.labels = names.map(str::to_string);
+            let size = Rc::new(Cell::new((from, 24)));
+            let shared = Rc::clone(&size);
+            let mut out = Vec::new();
+            let mut live = CompareLive::new(&mut out, false, Box::new(move || shared.get()));
+            live.begin(&plan);
+            live.tick();
+            let row_bar = |live: &CompareLive<&mut Vec<u8>>| {
+                let band = band_lines(live);
+                let row = band.iter().find(|line| line.contains(" GET ")).unwrap();
+                column_of(row, "│")
+            };
+            assert_eq!((row_bar(&live), live.head_off), (bars[0], false), "{at}");
+            size.set((to, 24));
+            // Later redraws at the new width change nothing.
+            for _ in 0..2 {
+                live.tick();
+                assert_eq!(row_bar(&live), bars[1], "{at}");
+                assert_eq!(live.head_off, bars[0] != bars[1], "{at}");
+                let band = band_lines(&live);
+                let copy = band.iter().find(|line| line.starts_with("  env  "));
+                assert_eq!(copy.is_some(), live.head_off, "{at}: {band:#?}");
+                if let Some(copy) = copy {
+                    assert_eq!(column_of(copy, "│"), bars[1], "{at}: {band:#?}");
+                }
             }
         }
     }
