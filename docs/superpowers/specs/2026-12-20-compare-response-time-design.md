@@ -203,6 +203,15 @@ of sending each request several times stays.
   #353's `paint::Layout::fit`, whose first column to go is this one, the
   same rule as `band_speed`'s. `band_speed` is gone, and a row printed for
   good on a terminal too narrow for the column leaves it out too.
+  *Amended 2026-12-20, #356 review round 2 (mine (approved), asked in
+  chat, the user's option "Names shrink first"):* leaving the column out
+  before any name was shortened lost it from every row, printed for good
+  too, on an ordinary 80-column terminal once names were about 15
+  characters or more. Now the names give way first, but only to 12
+  columns of name past the widest indent and method
+  (`compare/paint.rs` `NAME_MIN`); the column goes only then, and the
+  names take back its room. With `--brief` or without. Cost, accepted:
+  long names are cut on an 80-column terminal more often.
 
 ## 5. Beside the other compare branches
 

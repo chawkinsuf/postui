@@ -614,9 +614,10 @@ main
   with `--brief` or without:** every compare run's rows are laid out as
   #353's T11 lays out `--brief`'s (`paint::Layout::fit`), in the band and
   printed for good alike. On a terminal too narrow for the rows, the
-  description gives way first, ending in `…`; then the time column is
-  left out; then the names narrow, every row's alike, to the widest
-  indent and method; then side B's cells and then side A's are left out,
+  description gives way first, ending in `…`; then the names narrow,
+  every row's alike, to 12 columns of name past the widest indent and
+  method; then the time column is left out; then the names narrow to the
+  widest indent and method; then side B's cells and then side A's are left out,
   the names taking back the room; and the column header ends in
   `hidden for width: …`. Each row is one line, its cells under the
   column header's at every width. Before, a band row's name was cut by
@@ -634,6 +635,16 @@ main
     before. They are text, not columns, and are where what a narrow row
     left out of its description is said in full.
   - **The order** (mine): the same as `--brief`'s, one rule for both.
+    *Amended 2026-12-20, #356 review round 2* (mine (approved), asked in
+    chat, the user's option "Names shrink first"): the time column used
+    to go before any name was shortened, so on an ordinary 80-column
+    terminal every row lost `2.89× slower` once names were about 15
+    characters or more, rows printed for good included, where before
+    #356 those had kept it. Now the names shrink first, to 12 columns of
+    name past the floor (`paint::NAME_MIN`), and the time column goes
+    only then, its room going back to the names; the order above. The
+    note names only whole columns, as before. The cost, accepted: long
+    names are cut on an 80-column terminal more often.
   - **The header line and the totals** still wrap on a narrow terminal
     (mine): the header line has in full what the column header clips
     (#354, "leave the full header at the top"), and fitting either is not
@@ -979,7 +990,7 @@ the live view; the picker; the docs.
 | C25 | A column header over the two sides' cells says which side has which settings (#354) | you: "add a header to the columns when the suite compare is running so it's more clear which side is which settings"; at most a few lines ("set a limit for how many rows we show as a table header. Maybe 3 or 5?"), long names clipped ("just use an ellipsis if it's too long"), the header line unchanged ("leave the full header at the top even if it might repeat something in the table headers"): you; its lines, five as the limit, its place at the head of the band and the plain text's label line: mine |
 | C26 | A time column on each row and a line under the totals compare side B's time with side A's: a factor, a difference, both or none by `--speed`, default the factor; `equal` only when exactly equal (#355) | where: mine (approved), 1: A; both forms and the option: you, "A and B, an option for either or both or none i guess"; no band: you, "why not just always show x times slower / fast. if its exactly equal, it could say so."; the default: mine (approved), 1: A; the rest: mine (`2026-12-20-compare-response-time-design.md`) |
 | C27 | A row that differs says how much (`status, 1 header, 5 fields`); `--brief` prints the table only (task #353, `2026-12-20-compare-table-only-design.md`, T1 to T12) | you: "an option to just keep the simple table as the output instead of including the details of why they differ"; the rest as that spec's table says |
-| C28 | On a narrow terminal every compare run's rows line up, one line each, with `--brief` or without: what doesn't fit is left out whole, with a `hidden for width` note, as #353's T11 (task #356, §11) | the rule for both: mine (approved), "Same as --brief"; you, on #353: "honestly, i might want that even without —brief."; the lines under a row left whole, the order and leaving the header line and totals as they are: mine |
+| C28 | On a narrow terminal every compare run's rows line up, one line each, with `--brief` or without: what doesn't fit is left out whole, with a `hidden for width` note, as #353's T11 (task #356, §11). Names shrink to 12 columns of name before the time column is left out (amended 2026-12-20, #356 review round 2; cost: long names cut more often at 80 columns) | the rule for both: mine (approved), "Same as --brief"; you, on #353: "honestly, i might want that even without —brief."; names before the time column: mine (approved), "Names shrink first"; the 12: mine; the lines under a row left whole, the rest of the order and leaving the header line and totals as they are: mine |
 
 ## 18. `mine` choices, for veto
 

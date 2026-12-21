@@ -120,10 +120,16 @@ pub(super) enum Column {
 /// method are not here: they go last, cut at the edge.
 pub(super) const GIVE_WAY: [Column; 3] = [Column::Time, Column::Side(1), Column::Side(0)];
 
-/// How many of [`GIVE_WAY`], from its start, go while the names are still
-/// whole: the time column goes before a name is shortened; the sides'
-/// cells only once the names are at their floor.
+/// How many of [`GIVE_WAY`], from its start, go while the names are at
+/// [`NAME_MIN`] or wider: the time column goes once the names are down to
+/// it; the sides' cells only once the names are at their floor.
 const BEFORE_NAMES: usize = 1;
+
+/// The columns of name a row keeps, at the widest indent and method,
+/// before the time column is left out (#356 round 2): 11 characters and
+/// `…`, room for a short name like `Create user` whole. At 80 columns the
+/// factor column stays while no request is more than a folder deep.
+const NAME_MIN: usize = 12;
 
 /// How the rows and the column header are laid out: the rows' lead, what
 /// the time column shows, and which columns are left out. The lead alone
@@ -148,19 +154,22 @@ impl Layout {
     /// The layout on a terminal `cols` wide, for rows whose [`lead`] is
     /// `lead` and [`floor`] is `floor`, the time column as `speed` says: the
     /// band's and the rows printed for good, with `--brief` or without
-    /// (task #353, T11; #356). The time column is left out first, when a
-    /// row with it and its whole name doesn't fit. Then the lead narrows to
-    /// what the terminal leaves after the rest of a row through `differs`,
-    /// but never below `floor`. When even `floor` doesn't fit, the next
-    /// column of [`GIVE_WAY`] is left out, and the lead takes back the room
-    /// it leaves, up to `lead`. With every column left out and still too
+    /// (task #353, T11; #356). The lead narrows to what the terminal leaves
+    /// after the rest of a row through `differs`. The time column is left
+    /// out only when a row with it doesn't fit at [`NAME_MIN`] columns of
+    /// name past `floor` (#356 round 2), and the lead then takes back the
+    /// room it leaves. Then the lead narrows again, but never below
+    /// `floor`. When even `floor` doesn't fit, the next column of
+    /// [`GIVE_WAY`] is left out, and the lead takes back the room it
+    /// leaves, up to `lead`. With every column left out and still too
     /// narrow, the lead is `floor`, and [`fit`] cuts each row at the edge.
     pub(super) fn fit(cols: usize, lead: usize, floor: usize, speed: Speed) -> Layout {
         let mut layout = Layout { lead: floor, speed, hidden: 0 };
+        let shortest = lead.min(floor + NAME_MIN);
         // At `none` the time column has no width: nothing to leave out.
         while layout.hidden < BEFORE_NAMES
             && layout.speed() != Speed::Off
-            && cols < layout.rest() + lead
+            && cols < layout.rest() + shortest
         {
             layout.hidden += 1;
         }
@@ -851,11 +860,13 @@ mod tests {
         assert_eq!(text(&note), "hidden for width: v…");
     }
 
-    /// Task #353 (T11): `Layout::fit` leaves out the time column (#355)
-    /// before a name is shortened, then narrows the lead to what the
-    /// terminal leaves, never below the floor; past it leaves out the
-    /// sides' cells one at a time, the lead taking back the room each
-    /// leaves; and past every column it holds the floor.
+    /// Task #353 (T11): `Layout::fit` narrows the lead to what the terminal
+    /// leaves; leaves out the time column (#355) only once the names are
+    /// down to [`NAME_MIN`] past the floor (#356 round 2), the lead taking
+    /// back the room it leaves; then narrows the lead again, never below
+    /// the floor; past it leaves out the sides' cells one at a time, the
+    /// lead taking back the room each leaves; and past every column it
+    /// holds the floor.
     #[test]
     fn a_layout_fits_the_terminal() {
         // Names up to 30 wide, the deepest row's indent and method 12.
@@ -874,13 +885,19 @@ mod tests {
         // Narrower than the floor and `differs`: the floor, cut at the edge.
         assert_eq!(fit(20), hiding(12, 3));
         assert_eq!(fit(0), hiding(12, 3));
-        // With the factor column, 14 wide: it goes as soon as the whole
-        // names don't fit with it.
+        // With the factor column, 14 wide: the names shrink first, to
+        // `NAME_MIN` past the floor, then it goes and they have room again.
         let factor = |cols: usize| Layout::fit(cols, lead, floor, Speed::Factor);
         assert_eq!(factor(89), timed(30, 0, Speed::Factor));
-        assert_eq!(factor(88), timed(30, 1, Speed::Factor));
+        assert_eq!(factor(88), timed(29, 0, Speed::Factor));
+        assert_eq!(factor(83), timed(floor + NAME_MIN, 0, Speed::Factor));
+        assert_eq!(factor(82), timed(30, 1, Speed::Factor));
         assert_eq!(factor(57), timed(12, 1, Speed::Factor));
         assert_eq!(factor(56), timed(28, 2, Speed::Factor));
+        // Names no wider than that: the time column goes before any is cut.
+        let short = |cols: usize| Layout::fit(cols, 20, floor, Speed::Factor);
+        assert_eq!(short(79), timed(20, 0, Speed::Factor));
+        assert_eq!(short(78), timed(20, 1, Speed::Factor));
         for speed in Speed::ALL {
             for cols in 0..140 {
                 let layout = Layout::fit(cols, lead, floor, speed);
@@ -889,9 +906,13 @@ mod tests {
                 if cols >= floor + timed(0, GIVE_WAY.len(), speed).rest() {
                     assert!(layout.lead + layout.rest() <= cols, "{cols}");
                 }
-                // The names are shortened only once the time column is gone.
-                if layout.lead < lead {
+                // The names are shortened past `NAME_MIN` only once the
+                // time column is gone, and it goes only then.
+                if layout.lead < floor + NAME_MIN {
                     assert!(!layout.shows(Column::Time) || speed == Speed::Off, "{cols}");
+                }
+                if speed != Speed::Off && !layout.shows(Column::Time) {
+                    assert!(cols < floor + NAME_MIN + timed(0, 0, speed).rest(), "{cols}");
                 }
                 // No side left out that the floor had room for.
                 if layout.hidden > BEFORE_NAMES {

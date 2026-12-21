@@ -144,8 +144,8 @@ impl<W: Write> CompareLive<W> {
     /// How the rows and the column header are laid out on a terminal `cols`
     /// wide, the band's and the rows printed for good alike, with `--brief`
     /// or without ([`Layout::fit`]): on one too narrow the rows still line
-    /// up, under the header, the time column (#355) the first to go (task
-    /// #353, T11; #356).
+    /// up, under the header, the time column (#355) the first column to go
+    /// once the names are shortened to a minimum (task #353, T11; #356).
     fn layout(&self, cols: usize) -> Layout {
         Layout::fit(cols, self.lead, self.floor, self.speed)
     }
@@ -853,7 +853,8 @@ mod tests {
     }
 
     /// #355, #356: on a terminal too narrow for a row with the time column,
-    /// the rows leave it out and keep their name and `match`, in the band
+    /// rows with names this short leave it out and keep their name and
+    /// `match`, in the band
     /// and printed for good alike. The width that holds it is a row's that
     /// ends in `differs`, two columns wider than one that ends in `match`.
     #[test]
@@ -873,6 +874,44 @@ mod tests {
             assert!(band.iter().any(|line| line == shown), "{cols}: {band:#?}");
             land(&mut live, Side::B, 0);
             assert_eq!(live.finals[2], shown, "{cols}");
+        }
+    }
+
+    /// #356 round 2: on an 80-column terminal, requests a folder deep with
+    /// names of 15 to 20 characters keep the time column and have their
+    /// names cut with `…` instead; a name that fits stays whole, and no
+    /// note says anything is hidden. With `--brief` or without.
+    #[test]
+    fn long_names_shrink_before_the_time_column_goes() {
+        let names =
+            ["Update user profile", "Delete user account", "List orders", "Get user by email"];
+        for brief in [false, true] {
+            let mut plan = ComparePlan { brief, ..plan(names.len(), 1) };
+            for (line, name) in plan.lines.iter_mut().skip(1).zip(names) {
+                if let Line::Request { name: text, .. } = line {
+                    *text = name.into();
+                }
+            }
+            let results = (0..names.len()).map(matched).collect();
+            let (finals, text) = run_plan(&plan, 80, results);
+            let row = |name: &str| {
+                format!(
+                    "  ✓ GET    {name:<13}  ✓ 200  120 ms  │ ✓ 200  120 ms   equal         match"
+                )
+            };
+            assert_eq!(
+                finals,
+                [
+                    "main".to_string(),
+                    row("Update user…"),
+                    row("Delete user…"),
+                    row("List orders"),
+                    row("Get user by…"),
+                ],
+                "{brief}"
+            );
+            let end = last_band(text.as_bytes());
+            assert!(!end.contains("hidden for width"), "{brief}: {end:?}");
         }
     }
 
@@ -1293,7 +1332,8 @@ mod tests {
     /// terminal; side A's cells, the `│` and side B's cells, the time
     /// column, and `match`/`differs`, are each in one column on every row
     /// that has them; the column header the finish prints stands over
-    /// them; the time column goes before any name is shortened; and the
+    /// them; with names this short the time column goes before any is
+    /// shortened (#356 round 2: longer ones are shortened first); and the
     /// note is there exactly when a column is left out, naming it. Without
     /// `--brief` (#356) the rows and the column header are the same at
     /// every width, and each row that differs has its lines under it,
@@ -1347,7 +1387,8 @@ mod tests {
                 }
                 let time = equal.or(zero);
                 let timed = speed != Speed::Off;
-                // Every name whole while the time column is drawn.
+                // Every name, this short, whole while the time column is
+                // drawn.
                 if time.is_some() {
                     assert!(rows.iter().all(|row| row.contains("req-0")), "{at}: {finals:#?}");
                 }
@@ -1371,8 +1412,9 @@ mod tests {
                 }
             }
         }
-        // The time column goes first: a column short of what a row with it
-        // and its whole name needs, the names are whole and it is gone.
+        // With names this short the time column goes first: a column short
+        // of what a row with it and its whole name needs, the names are
+        // whole and it is gone.
         let (factor, results) = deep_run_at(Speed::Factor);
         let (finals, _) = run_plan(&factor, 77, results.clone());
         assert_eq!(

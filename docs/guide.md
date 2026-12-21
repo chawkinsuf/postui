@@ -275,9 +275,11 @@ the next run with nothing changed; the overall factor is the steadiest
 number a run gives.
 
 On a terminal too narrow for the rows they don't wrap, and their columns
-still line up: how much differs is left out first, then the time column,
-then the names are shortened, all alike, then side B's column is left
-out, then side A's, and a line under the header says which are hidden.
+still line up: how much differs is left out first, then the names are
+shortened, all alike, to about 12 characters, then the time column is
+left out, then the names are shortened further, then side B's column is
+left out, then side A's, and a line under the header says which are
+hidden.
 Past that the end of each row is cut. A row printed stays as it was when
 the terminal is widened later. The lines under a row are printed whole.
 `--plain` and `-o` always have the whole row.
