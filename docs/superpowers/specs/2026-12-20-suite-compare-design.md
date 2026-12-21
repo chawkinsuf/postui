@@ -723,7 +723,9 @@ main
     at its top, in the scrollback.
   - **Tests:** `the_column_header_is_at_the_top_of_the_table` (H1, H2,
     H6), `a_copy_heads_the_band_once_the_top_one_scrolls_off` (H3, H4),
-    `lines_under_rows_count_the_rows_they_wrap_to` (H4),
+    `lines_under_rows_count_the_rows_they_wrap_to` and
+    `screen_rows_wrap_as_a_terminal_does` (H4, a wide character on a
+    row's last column going to the next row),
     `a_short_terminal_shows_the_copy_it_has_lines_for` (H5),
     `the_column_header_clips_to_its_columns` (H7).
 

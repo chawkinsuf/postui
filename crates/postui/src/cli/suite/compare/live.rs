@@ -19,7 +19,7 @@ use super::paint::{
     Layout, bar, floor, head_lines, header, heads, lead, row, side_totals, speed_totals, under,
 };
 use super::{ComparePlan, CompareReport, CompareResult, CompareWatch, Reported, Speed, at};
-use crate::ui::cells;
+use crate::ui::{cells, graphemes};
 use crossterm::cursor::{Hide, Show};
 use crossterm::queue;
 use postui_core::compare::Side;
@@ -206,10 +206,11 @@ impl<W: Write> CompareLive<W> {
                 lines.extend(under.into_iter().map(|line| vec![line]));
             }
             for segs in lines {
-                self.below_head += screen_rows(width(&segs), cols);
+                let text = paint(&segs, false);
+                self.below_head += screen_rows(&text, cols);
                 put(&mut buf, &paint(&segs, self.color));
                 #[cfg(test)]
-                self.finals.push(paint(&segs, false));
+                self.finals.push(text);
             }
         }
         self.drawn = match end {
@@ -312,10 +313,20 @@ impl<W: Write> CompareLive<W> {
     }
 }
 
-/// The screen rows a line `width` columns wide takes on a terminal `cols`
-/// wide, where it wraps: one at least, for an empty line.
-fn screen_rows(width: usize, cols: usize) -> usize {
-    width.div_ceil(cols.max(1)).max(1)
+/// The screen rows `text`, unpainted, takes on a terminal `cols` wide,
+/// where it wraps: one at least, for an empty line. A grapheme that doesn't
+/// fit in what is left of a row starts the next, as a terminal puts a wide
+/// one that would straddle the last column.
+fn screen_rows(text: &str, cols: usize) -> usize {
+    let (mut rows, mut col) = (1, 0);
+    for (_, _, w) in graphemes(text) {
+        if col > 0 && col + w > cols {
+            rows += 1;
+            col = 0;
+        }
+        col += w;
+    }
+    rows
 }
 
 impl<W: Write> CompareWatch for CompareLive<W> {
@@ -604,8 +615,8 @@ mod tests {
     /// trailing blanks. The run starts on the screen's top line, or under
     /// earlier output on its last (`at_bottom`). Only what the view writes
     /// is known: lines, carriage returns, line moves and clears, and the
-    /// cursor codes; every character is one column wide, as the views'
-    /// lines in these tests are.
+    /// cursor codes; each character is as wide as [`cells`] says, a wide
+    /// one with no room left on its line going on the next.
     fn screen(out: &[u8], cols: usize, rows: usize, at_bottom: bool) -> Vec<String> {
         let text = String::from_utf8(out.to_vec()).unwrap();
         let earlier = |_| if at_bottom { "earlier output".chars().collect() } else { Vec::new() };
@@ -648,20 +659,27 @@ mod tests {
                 }
                 c => {
                     // A character past the last column goes on the next line.
-                    if col == cols {
+                    let w = cells(&c.to_string());
+                    if col + w > cols {
                         feed(&mut lines, &mut row);
                         col = 0;
                     }
                     let line = &mut lines[row];
-                    line.resize(line.len().max(col + 1), ' ');
+                    line.resize(line.len().max(col + w), ' ');
                     line[col] = c;
-                    col += 1;
+                    // The second column of a wide one holds nothing.
+                    for cell in &mut line[col + 1..col + w] {
+                        *cell = '\0';
+                    }
+                    col += w;
                 }
             }
         }
         lines
             .into_iter()
-            .map(|line| line.into_iter().collect::<String>().trim_end().into())
+            .map(|line| {
+                line.into_iter().filter(|c| *c != '\0').collect::<String>().trim_end().into()
+            })
             .collect()
     }
 
@@ -785,50 +803,85 @@ mod tests {
 
     /// #358 (H4): a line under a row too wide for the terminal wraps, and
     /// counts the screen rows it takes, so the copy comes when the header
-    /// at the top is pushed off, not rows later.
+    /// at the top is pushed off, not rows later. A wide character on a
+    /// row's last column goes to the next, so it can take a row more than
+    /// its width says.
     #[test]
     fn lines_under_rows_count_the_rows_they_wrap_to() {
-        let long = |index: usize| {
-            let line =
-                format!("body differs at .items[{index}].a.long.path.to.a.field (and 4 more)");
-            let differences = vec![ShownDifference {
-                kind: "body",
-                at: None,
-                a: None,
-                b: None,
-                line: line.clone(),
-            }];
-            let shown =
-                Shown { differences, more: 4, lines: vec![line], summary: "5 fields".into() };
-            CompareResult { comparison: Some(shown), ..matched(index) }
-        };
-        // Six requests on 16 rows: the list fits with room to spare, and
-        // the lines under the rows push the header at the top off part way
-        // through. Counted as one screen row each, they would leave the
-        // screen with no header for a few steps before the copy came.
         let (cols, rows) = (60, 16);
-        let mut out = Vec::new();
-        let mut live = live(&mut out, false, cols, rows);
-        live.begin(&ComparePlan { speed: Speed::Off, ..plan(6, 1) });
-        let header = top(&String::from_utf8(live.out.clone()).unwrap())[0].clone();
-        assert!(header.contains('│'), "{header:?}");
-        let mut copies = Vec::new();
-        for index in 0..6 {
-            for side in [Side::A, Side::B] {
-                live.started(side, index);
-                live.tick();
-                copies.push(header_once(&live, &header, cols, rows));
-                live.landed(side, index, &ok(index));
+        // Under a row one level in, a line starts 6 columns in.
+        let long = |index: usize| {
+            format!("body differs at .items[{index}].a.long.path.to.a.field (and 4 more)")
+        };
+        let wide = |index: usize| {
+            let at = format!("body differs at .items[{index}].");
+            format!("{at}{}名{}", "a".repeat(cols - 1 - 6 - cells(&at)), "b".repeat(59))
+        };
+        let lines: [&dyn Fn(usize) -> String; 2] = [&long, &wide];
+        for (case, text) in lines.into_iter().enumerate() {
+            let differing = |index: usize| {
+                let line = text(index);
+                let differences = vec![ShownDifference {
+                    kind: "body",
+                    at: None,
+                    a: None,
+                    b: None,
+                    line: line.clone(),
+                }];
+                let shown =
+                    Shown { differences, more: 4, lines: vec![line], summary: "5 fields".into() };
+                CompareResult { comparison: Some(shown), ..matched(index) }
+            };
+            // Six requests on 16 rows: the list fits with room to spare,
+            // and the lines under the rows push the header at the top off
+            // part way through. Counted as fewer screen rows than they
+            // take, they would leave the screen with no header for a few
+            // steps before the copy came.
+            let mut out = Vec::new();
+            let mut live = live(&mut out, false, cols as u16, rows);
+            live.begin(&ComparePlan { speed: Speed::Off, ..plan(6, 1) });
+            let header = top(&String::from_utf8(live.out.clone()).unwrap())[0].clone();
+            assert!(header.contains('│'), "{header:?}");
+            let mut copies = Vec::new();
+            for index in 0..6 {
+                for side in [Side::A, Side::B] {
+                    live.started(side, index);
+                    live.tick();
+                    copies.push(header_once(&live, &header, cols as u16, rows));
+                    live.landed(side, index, &ok(index));
+                }
+                live.finished(index, &differing(index));
+                copies.push(header_once(&live, &header, cols as u16, rows));
             }
-            live.finished(index, &long(index));
-            copies.push(header_once(&live, &header, cols, rows));
+            assert!(!copies[0] && *copies.last().unwrap(), "{case}: {copies:?}");
+            let under: Vec<&String> =
+                live.finals.iter().filter(|line| line.starts_with("      body")).collect();
+            assert_eq!(under.len(), 6, "{case}: {:#?}", live.finals);
+            // The long line takes two of the screen's rows; the wide one is
+            // two rows wide, and takes three.
+            let taken = [2, 3][case];
+            for line in under {
+                assert!(cells(line) > cols && cells(line) <= cols * 2, "{case}: {line:?}");
+                assert_eq!(screen_rows(line, cols), taken, "{case}: {line:?}");
+            }
         }
-        assert!(!copies[0] && *copies.last().unwrap(), "{copies:?}");
-        // Each line under a row took two of the screen's rows.
-        let under: Vec<&String> =
-            live.finals.iter().filter(|line| line.starts_with("      body")).collect();
-        assert_eq!(under.len(), 6, "{:#?}", live.finals);
-        assert!(under.iter().all(|line| cells(line) > 60), "{under:#?}");
+    }
+
+    /// #358 (H4): the screen rows a line takes, as a terminal wraps it.
+    #[test]
+    fn screen_rows_wrap_as_a_terminal_does() {
+        for (text, cols, taken) in [
+            ("", 10, 1),
+            ("abcdefghij", 10, 1),
+            ("abcdefghijk", 10, 2),
+            // A wide one on the last column goes to the next row.
+            ("abcdefghi名", 10, 2),
+            ("abcdefgh名", 10, 1),
+            ("abcdefghi名abcdefgh", 10, 2),
+            ("abcdefghi名abcdefghi", 10, 3),
+        ] {
+            assert_eq!(screen_rows(text, cols), taken, "{text:?} at {cols}");
+        }
     }
 
     /// #358: the column header at the top is cut to the terminal's width,
