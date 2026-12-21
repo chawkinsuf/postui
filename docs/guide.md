@@ -253,12 +253,16 @@ for the other. At a terminal, each row shows both sides' mark, status and
 time, then `match` or `differs`. A row that differs says how much
 (`status, 1 header, 5 fields`) and has what differs under it. A bar for
 each side shows how far it has got; the screen stays with the slower side.
-A header over the rows still to finish says which side is which: the two
+A header at the top of the table says which side is which: the two
 environments, or `A` and `B` when both sides use one, then each selector
 whose pick differs and each variable only one side was given (`set` under
-that side, never its value). It has five lines at most and clips a long
-name with `…`; the first line of the run names each of them in full, side
-A left of each `↔`. When the run is over the header stays under the rows.
+that side, never its value). It has five lines at most and uses the
+terminal's whole width, so each value shows in full; only a line that would
+run past the edge is cut with `…`, and then each side keeps at least half
+of the room. The first line of the run names each of them in full, side A
+left of each `↔`. Once the header scrolls off the screen, a
+copy with a blank line above and below it stays over the rows still to
+finish.
 The totals end with each side's time over the requests that passed their
 checks on both sides.
 

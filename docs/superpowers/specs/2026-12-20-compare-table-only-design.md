@@ -271,7 +271,9 @@ rows without `--brief`, is #356's, not this task's. So with `--brief`
   but the note (mine).
 - When a column is left out, the column header ends in a dim line
   `hidden for width: v2` (or `v1, v2`), the side labels of the cells left
-  out, in the band and in the header the finish prints (mine). A
+  out, in the band and in the header the finish prints (mine; since task
+  #358 the header is at the top of the table, with a copy at the head of
+  the band once that one has scrolled off, and the finish prints none). A
   description cut or left out, and names shortened, are not counted: a
   row still has them, or `differs` says there is more. On a terminal too
   short for the whole column header the note is its last line, so it goes

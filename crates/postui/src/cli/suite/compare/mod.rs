@@ -960,7 +960,7 @@ mod tests {
             self.differing = plan.differing.clone();
             self.one_side_vars = plan.one_side_vars.clone();
             let layout = paint::Layout::whole(paint::lead(&plan.lines), plan.speed);
-            let columns = paint::columns(plan, layout);
+            let columns = paint::columns(plan, layout, 200);
             let head = std::iter::once(paint::header(plan)).chain(columns);
             self.head = head.map(|line| super::super::paint::paint(&line, false)).collect();
             self.events.push("begin".into());
@@ -1518,7 +1518,7 @@ mod tests {
             [
                 "postui suite  env Prod ↔ Prod  space all  compare exact · 1 requests · one at a \
                  time each side",
-                "          env  Prod           │ Prod",
+                "env  Prod │ Prod",
             ]
         );
         let mut watch = Recorder::default();
@@ -1528,7 +1528,7 @@ mod tests {
             [
                 "postui suite  env Prod  space all  compare exact · 1 requests · one at a time \
                  each side",
-                "         side  A              │ B",
+                "side  A │ B",
             ]
         );
     }

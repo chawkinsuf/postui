@@ -235,7 +235,9 @@ each without changing it.
   column at every depth). The time column has no header line of its own;
   side B's value in a column header line already runs on past side B's
   cell, over where the time column is, and the words `slower` / `faster`
-  say what the column is. With both cells in one column the time column
+  say what the column is. (*Since task #358* side B's value keeps to its
+  cell, so nothing in the column header is over the time column; the
+  words still say what it is.) With both cells in one column the time column
   lines up at every depth too. #354's plain text gets a line of side
   labels over each side's status and time; the time columns get no label.
 - **#350** (`suite -i` remembers its last settings in
