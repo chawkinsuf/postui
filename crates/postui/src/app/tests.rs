@@ -32195,8 +32195,8 @@ fn rest_tips(app: &mut App) {
 /// The pointer's tip waits out its own dwell, longer than the caret's
 /// (#233): none on the frame the pointer arrives, none after the caret's
 /// 200 ms, and the token's once the pointer has rested 500 ms. Moving to
-/// another token starts the wait again, and leaving the token closes the
-/// tip on the next frame, before any tick.
+/// another token starts the wait again, while the first token's tip stays
+/// up for its grace (#360).
 #[test]
 fn a_resting_pointer_raises_its_tip_only_after_its_dwell() {
     let (mut app, _dir, _out) = tooltip_app("base_url");
@@ -32215,15 +32215,146 @@ fn a_resting_pointer_raises_its_tip_only_after_its_dwell() {
     app.pointer_dwell.backdate(std::time::Duration::from_millis(300));
     assert!(app.update(Action::Tick), "the tick that finishes the dwell redraws");
     assert_eq!(app.var_token_tip().map(|t| t.name), Some("base_url".into()));
+    render_once(&mut app);
 
     app.handle_mouse(moved(second.x + 1, second.y));
     render_once(&mut app);
-    assert_eq!(app.var_token_tip(), None, "another token is a new wait");
+    assert_eq!(app.var_token_tip().map(|t| t.name), Some("base_url".into()), "a new wait");
     rest_tips(&mut app);
     assert_eq!(app.var_token_tip().map(|t| t.name), Some("other".into()));
+}
 
-    app.handle_mouse(moved(second.x, second.y + 5));
-    assert_eq!(app.var_token_tip(), None, "off the token, the tip goes at once");
+/// Moves the lingering tip's grace on by `ms`, without sleeping (#360).
+fn backdate_linger(app: &mut App, ms: u64) {
+    app.tip_linger.as_mut().expect("a lingering tip").1 -= std::time::Duration::from_millis(ms);
+}
+
+/// The mouse going from a token to its tip's buttons crosses the row
+/// beside the token first, over whatever is there, another token
+/// included. The tip stays up for that and holds once reached (#360).
+#[test]
+fn a_brief_move_beside_the_token_on_the_way_to_the_tip_keeps_it() {
+    let (mut app, _dir, _out) = tooltip_app("base_url");
+    app.editor.url = crate::components::line_input::LineInput::new("{{base_url}}/{{other}}/x");
+    hover_token(&mut app, "base_url");
+    let tip = app.var_token_tip().expect("the rested tip");
+    let panel = app.hits.rect_of(&Hit::TipPanel("base_url".into())).unwrap();
+    let other = app.hits.rect_of(&Hit::VarToken("other".into())).unwrap();
+    assert!(other.x < panel.right() && other.bottom() == panel.y, "beside and above");
+
+    for (x, y) in [(tip.anchor.right(), tip.anchor.y), (other.x + 1, other.y)] {
+        app.handle_mouse(moved(x, y));
+        render_once(&mut app);
+        app.resync_hover();
+        app.update(Action::Tick);
+        assert_eq!(app.var_token_tip(), Some(tip.clone()), "still up at {x},{y}");
+    }
+    app.handle_mouse(moved(other.x + 1, panel.y));
+    render_once(&mut app);
+    app.run_out_tip_dwells();
+    render_once(&mut app);
+    assert_eq!(app.var_token_tip(), Some(tip), "held on the panel, for good");
+}
+
+/// Off the token and back on it within the grace, the tip stays up with
+/// no new wait, and the next leave has the whole grace again (#360).
+#[test]
+fn a_pointer_back_on_the_token_within_the_grace_keeps_the_tip() {
+    let (mut app, _dir, _out) = tooltip_app("base_url");
+    hover_token(&mut app, "base_url");
+    let tip = app.var_token_tip().expect("the rested tip");
+    let (on, off) = ((tip.anchor.x + 1, tip.anchor.y), (tip.anchor.right() + 2, tip.anchor.y));
+    for _ in 0..2 {
+        app.handle_mouse(moved(off.0, off.1));
+        render_once(&mut app);
+        backdate_linger(&mut app, 300);
+        app.handle_mouse(moved(on.0, on.1));
+        render_once(&mut app);
+        app.update(Action::Tick);
+        assert_eq!(app.var_token_tip(), Some(tip.clone()));
+    }
+    assert!(app.tip_linger.is_none(), "back on it, nothing is running out");
+}
+
+/// A pointer that stays off the tip and its token closes it once the
+/// grace is over: on the tick when the mouse is still, on its next move
+/// when it isn't (#360).
+#[test]
+fn the_tip_closes_once_the_pointer_has_been_off_it_for_the_grace() {
+    for still in [true, false] {
+        let (mut app, _dir, _out) = tooltip_app("base_url");
+        hover_token(&mut app, "base_url");
+        let token = app.var_token_tip().expect("the rested tip").anchor;
+        app.handle_mouse(moved(token.right() + 2, token.y));
+        render_once(&mut app);
+        backdate_linger(&mut app, 300);
+        app.handle_mouse(moved(token.right() + 3, token.y));
+        assert!(app.var_token_tip().is_some(), "moving on doesn't close it early");
+        // 600 ms since it left, not since it last moved.
+        backdate_linger(&mut app, 300);
+        let redraw = if still {
+            app.update(Action::Tick)
+        } else {
+            app.handle_mouse(moved(token.right() + 4, token.y))
+        };
+        assert!(redraw, "the close repaints");
+        assert_eq!(app.var_token_tip(), None);
+    }
+}
+
+/// The grace is for a moving mouse: a click, the wheel, a key, a paste or
+/// a dialog closes a tip the pointer is off at once, as before (#360).
+#[test]
+fn anything_but_a_move_ends_the_grace_at_once() {
+    type Act = fn(&mut App, u16, u16) -> bool;
+    let acts: [(&str, Act); 5] = [
+        ("click", |app, x, y| app.handle_mouse(left_down(x, y))),
+        ("wheel", |app, x, y| app.handle_mouse(scroll_down(x, y))),
+        ("key", |app, _, _| app.handle_key(KeyEvent::new(KeyCode::F(12), KeyModifiers::NONE))),
+        ("paste", |app, _, _| app.handle_paste("")),
+        ("dialog", |app, _, _| app.update(Action::OpenPalette)),
+    ];
+    for (what, act) in acts {
+        let (mut app, _dir, _out) = tooltip_app("base_url");
+        hover_token(&mut app, "base_url");
+        let token = app.var_token_tip().expect("the rested tip").anchor;
+        let (x, y) = (token.right() + 2, token.y);
+        app.handle_mouse(moved(x, y));
+        render_once(&mut app);
+        assert!(app.var_token_tip().is_some(), "{what}: lingering");
+        assert!(act(&mut app, x, y), "{what}: repaints");
+        assert_eq!(app.var_token_tip(), None, "{what}");
+        render_once(&mut app);
+        app.modals.pop();
+        render_once(&mut app);
+        assert_eq!(app.var_token_tip(), None, "{what}: and stays closed");
+    }
+}
+
+/// A press that is itself the first word of the pointer leaving (a
+/// terminal that reports no motion) starts no grace (#360).
+#[test]
+fn a_press_off_the_token_with_no_move_before_it_closes_the_tip() {
+    let (mut app, _dir, _out) = tooltip_app("base_url");
+    hover_token(&mut app, "base_url");
+    let token = app.var_token_tip().expect("the rested tip").anchor;
+    app.handle_mouse(left_down(token.right() + 2, token.y));
+    assert_eq!(app.var_token_tip(), None);
+}
+
+/// A lingering tip still belongs to its drawn token: when the token
+/// moves, the tip closes with it (#360).
+#[test]
+fn a_lingering_tip_closes_when_its_token_moves() {
+    let (mut app, _dir, _out) = tooltip_app("base_url");
+    hover_token(&mut app, "base_url");
+    let token = app.var_token_tip().expect("the rested tip").anchor;
+    app.handle_mouse(moved(token.right() + 2, token.y));
+    render_once(&mut app);
+    assert!(app.var_token_tip().is_some());
+    app.editor.url = crate::components::line_input::LineInput::new("x{{base_url}}/x");
+    render_once(&mut app);
+    assert_eq!(app.var_token_tip(), None);
 }
 
 /// The pointer can go from a token to its tip's panel and back without
@@ -32243,18 +32374,21 @@ fn a_pointer_back_from_the_tip_onto_its_token_keeps_the_tip() {
     assert_eq!(app.var_token_tip().map(|t| t.anchor), Some(token), "still up, no new wait");
 }
 
-/// A pointer that leaves its token and comes back between two ticks
-/// waits again: the wait follows the mouse events, not the tick alone
-/// (#233).
+/// A pointer that leaves its token before the tip opens and comes back
+/// between two ticks waits again: the wait follows the mouse events, not
+/// the tick alone (#233), and only a tip that was up has a grace (#360).
 #[test]
 fn a_pointer_off_and_back_between_ticks_waits_again() {
     let (mut app, _dir, _out) = tooltip_app("base_url");
-    hover_token(&mut app, "base_url");
-    let token = app.var_token_tip().expect("the rested tip").anchor;
+    render_once(&mut app);
+    let token = app.hits.rect_of(&Hit::VarToken("base_url".into())).unwrap();
+    app.handle_mouse(moved(token.x + 1, token.y));
+    app.pointer_dwell.backdate(std::time::Duration::from_millis(400));
     app.handle_mouse(moved(token.x, token.y + 8));
     render_once(&mut app);
     app.handle_mouse(moved(token.x + 1, token.y));
-    render_once(&mut app);
+    app.pointer_dwell.backdate(std::time::Duration::from_millis(400));
+    app.update(Action::Tick);
     assert_eq!(app.var_token_tip(), None, "back on the token is a new wait");
 }
 
@@ -32875,7 +33009,8 @@ fn tooltip_stays_while_the_pointer_is_over_it_and_drops_when_it_leaves() {
     );
     render_once(&mut app);
     app.handle_mouse(moved(panel.right() + 3, panel.bottom() + 3));
-    assert!(app.var_token_tip().is_none(), "leaving both drops it");
+    rest_tips(&mut app);
+    assert!(app.var_token_tip().is_none(), "resting off both drops it");
 }
 
 #[test]
@@ -32935,7 +33070,7 @@ fn tooltip_reveal_shows_the_secret_until_the_tip_moves_on() {
     click_hit(&mut app, Hit::TipReveal("api_key".into()));
     assert!(tooltip_text(&mut app).contains("sk-super-secret"));
     app.handle_mouse(moved(119, 39));
-    render_once(&mut app);
+    rest_tips(&mut app);
     assert!(app.var_token_tip().is_none());
     hover_token(&mut app, "api_key");
     let text = tooltip_text(&mut app);

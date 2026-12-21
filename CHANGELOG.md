@@ -64,6 +64,10 @@ change the project file format.
 
 ### Fixed
 
+- A variable's tooltip no longer closes the moment the mouse slips off it
+  and its `{{token}}`, such as across the row beside the token on the way
+  to the tooltip's buttons. It stays up for half a second, and moving back
+  onto either keeps it open. A click, the wheel or a key closes it at once.
 - In the response pane and the variable tooltip, a mouse selection pressed
   past the end of a line and dragged down onto the start of the next line
   selects nothing, as the body editor does. It used to select the line's

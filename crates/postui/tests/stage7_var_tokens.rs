@@ -165,9 +165,9 @@ fn hovering_a_token_shows_its_value_and_scope_and_leaving_drops_the_tooltip() {
     assert!(frame.contains("http://qa.test"), "the tooltip shows the value: {frame}");
     assert!(frame.contains("base_url  qa"), "...and the scope it came from: {frame}");
 
-    // Moving off the token drops it on the very next motion event.
+    // Resting off the token drops it once its grace is over (#360).
     let away = app.hits.rect_of(&Hit::UrlBar).unwrap();
-    app.handle_mouse(moved(away.right() - 1, away.y));
+    rest_at(&mut app, away.right() - 1, away.y);
     assert!(app.var_token_tip().is_none(), "no lingering tooltip");
     let frame = dump(&mut app);
     assert!(!frame.contains("base_url  qa"), "tooltip is gone: {frame}");
