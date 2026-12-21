@@ -5,9 +5,9 @@
 //! app has saved; a setting at the command line's own default is left out.
 //! It is one line whatever the values hold, quoted for a POSIX shell.
 
-use super::compare::{CompareOpts, Speed};
-use crate::cli::mask::Mask;
-use crate::cli::run::{RunOpts, session};
+use super::compare::{self, CompareOpts, Speed};
+use super::set_up;
+use crate::cli::run::RunOpts;
 use crate::cli::{DEFAULT_TIMEOUT, Global};
 use postui_core::compare::Strictness;
 use std::path::Path;
@@ -29,26 +29,27 @@ pub(in crate::cli) struct Rerun<'a> {
 type Hide<'a> = &'a dyn Fn(Option<&str>, &str) -> bool;
 
 impl Rerun<'_> {
-    /// The command, starting with `program` (how postui was called). Every
-    /// printed secret is masked unless `--show-secrets`, and a `--var` can
-    /// give one, so each side's session says which values those are. `None`
-    /// when a side can't be set up: the run says why in its place.
+    /// The command, starting with `program` (how postui was called). `None`
+    /// when the run can't start: it is set up here as the run sets itself
+    /// up, and the run says why in the command's place. Every printed secret
+    /// is masked unless `--show-secrets`, and a `--var` can give one, so the
+    /// mask of that set-up says which texts to hide.
     pub(in crate::cli) fn command(&self, program: &str) -> Option<String> {
-        if self.opts.show_secrets {
-            return Some(self.line(program, &|_, _| false));
-        }
-        let a = session(self.g, self.opts).ok()?;
-        let b = match self.compare {
-            Some(compare) => Some(session(self.g, &compare.b).ok()?),
-            None => None,
+        let s = match self.compare {
+            Some(compare) => {
+                let ([a, _], _) = compare::set_up(self.g, self.space, self.opts, compare).ok()?;
+                a
+            }
+            None => set_up(self.g, self.space, self.opts).ok()?.0,
         };
-        let mask = b.as_ref().map_or(a.mask.clone(), |b| Mask::both(&a.mask, &b.mask));
         // By declaration as well: the mask passes over a secret too short to
         // mask. Both sides read the one `variables.toml`.
-        let vars = &a.project.variables().vars;
+        let vars = &s.project.variables().vars;
         let secret = |name: &str| vars.get(name).is_some_and(|v| v.secret);
         Some(self.line(program, &|name, text| {
-            !text.is_empty() && (name.is_some_and(secret) || mask.apply(text) != text)
+            !self.opts.show_secrets
+                && !text.is_empty()
+                && (name.is_some_and(secret) || s.mask.apply(text) != text)
         }))
     }
 
@@ -56,7 +57,7 @@ impl Rerun<'_> {
     /// ([`Words::text`]).
     fn line(&self, program: &str, hide: Hide) -> String {
         let mut words = Words { words: Vec::new(), variables: Vec::new(), hide };
-        let program = words.text(None, program, "postui");
+        let program = words.text(None, program, "program");
         words.words.extend([program, "suite".to_string()]);
         if let Some(project) = &self.g.project {
             words.value("-p", project, "project");
@@ -152,18 +153,19 @@ impl Words<'_> {
     }
 
     /// `text`, the value of `name` if it has one, quoted. One `hide` picks
-    /// out is `"${variable:?}"` instead: pasted, the shell puts in its own
+    /// out is `"${postui_variable:?}"` instead: pasted, the shell puts in its
     /// variable of that name, and refuses to run the command while there is
     /// none, where a masked value would be sent as if it were the secret.
-    /// Each hidden text reads a variable of its own: `token`, `token_2`.
+    /// The prefix keeps a secret called `USER` or `PATH` from reading the
+    /// shell's own variable, which is always set. Each hidden text reads one
+    /// of its own: `postui_token`, `postui_token_2`.
     fn text(&mut self, name: Option<&str>, text: &str, variable: &str) -> String {
         if !(self.hide)(name, text) {
             return quote(text);
         }
-        // A shell variable's name has letters, digits and `_`, no digit first.
+        // A shell variable's name has letters, digits and `_`.
         let word = |c: char| if c.is_ascii_alphanumeric() { c } else { '_' };
-        let first = if variable.starts_with(|c: char| c.is_ascii_digit()) { "_" } else { "" };
-        let base: String = first.chars().chain(variable.chars().map(word)).collect();
+        let base: String = "postui_".chars().chain(variable.chars().map(word)).collect();
         let mut variable = base.clone();
         let mut n = 1;
         while self.variables.contains(&variable) {
@@ -372,16 +374,35 @@ mod tests {
         let line = line_of(&typed, &|_, value| value == "s3cret");
         assert_eq!(
             line,
-            "postui suite --var api-key=\"${api_key:?}\" --var 2fa=\"${_2fa:?}\" --var m=1"
+            "postui suite --var api-key=\"${postui_api_key:?}\" --var 2fa=\"${postui_2fa:?}\" \
+             --var m=1"
         );
-        let vars = [("api_key", "s3cret"), ("_2fa", "s3cret")];
+        let vars = [("postui_api_key", "s3cret"), ("postui_2fa", "s3cret")];
         assert_eq!(settings(&pasted("sh", &line, &vars)), settings(&typed));
-        let unset = std::process::Command::new("sh")
+        assert!(refused(&line), "{line}");
+    }
+
+    /// Whether `sh`, with none of the line's variables set, refuses `line`.
+    fn refused(line: &str) -> bool {
+        let out = std::process::Command::new("sh")
             .args(["-c", &format!("again() {{ echo ran; }}\nagain {line}")])
-            .env_remove("api_key")
+            .env("USER", "login")
             .output()
             .unwrap();
-        assert!(!unset.status.success() && unset.stdout.is_empty(), "{unset:?}");
+        !out.status.success() && out.stdout.is_empty()
+    }
+
+    /// A secret called as a variable every shell has set is still asked for:
+    /// the shell's own value is not sent in its place.
+    #[test]
+    fn a_hidden_value_never_reads_the_shells_own_variable() {
+        for name in ["USER", "PATH", "HOME", "PWD"] {
+            let typed = command(&["--var", &format!("{name}=s3cret")]);
+            let line = line_of(&typed, &|_, value| value == "s3cret");
+            assert!(refused(&line), "{line}");
+            let vars = [(&*format!("postui_{name}"), "s3cret")];
+            assert_eq!(settings(&pasted("sh", &line, &vars)), settings(&typed));
+        }
     }
 
     /// Each hidden text has a shell variable of its own: the two sides'
@@ -412,19 +433,19 @@ mod tests {
         let line = line_of(&typed, &|_, text| text.starts_with('S'));
         assert_eq!(
             line,
-            "postui suite --env v1 --against v2 --select-a who=\"${who_a:?}\" \
-             --select-b who=\"${who_b:?}\" --var api-key=\"${api_key:?}\" \
-             --var api_key=\"${api_key_2:?}\" --var token_a=\"${token_a:?}\" \
-             --var-a token=\"${token_a_2:?}\" --var-b token=\"${token_b:?}\""
+            "postui suite --env v1 --against v2 --select-a who=\"${postui_who_a:?}\" \
+             --select-b who=\"${postui_who_b:?}\" --var api-key=\"${postui_api_key:?}\" \
+             --var api_key=\"${postui_api_key_2:?}\" --var token_a=\"${postui_token_a:?}\" \
+             --var-a token=\"${postui_token_a_2:?}\" --var-b token=\"${postui_token_b:?}\""
         );
         let vars = [
-            ("who_a", "S1"),
-            ("who_b", "S2"),
-            ("api_key", "S3"),
-            ("api_key_2", "S4"),
-            ("token_a", "S5"),
-            ("token_a_2", "S6"),
-            ("token_b", "S7"),
+            ("postui_who_a", "S1"),
+            ("postui_who_b", "S2"),
+            ("postui_api_key", "S3"),
+            ("postui_api_key_2", "S4"),
+            ("postui_token_a", "S5"),
+            ("postui_token_a_2", "S6"),
+            ("postui_token_b", "S7"),
         ];
         assert_eq!(settings(&pasted("sh", &line, &vars)), settings(&typed));
     }
@@ -464,15 +485,15 @@ mod tests {
         let line = rerun.line("/s3/postui", &|_, text| text.contains("s3"));
         assert!(!line.contains("s3"), "{line}");
         let vars = [
-            ("postui", "/s3/postui"),
-            ("project", "/s3/p"),
-            ("space", "s3"),
-            ("env", "s3a"),
-            ("against", "s3b"),
-            ("name", "s3c"),
-            ("name_2", "s3d"),
-            ("value", "s3"),
-            ("output", "out/s3.txt"),
+            ("postui_program", "/s3/postui"),
+            ("postui_project", "/s3/p"),
+            ("postui_space", "s3"),
+            ("postui_env", "s3a"),
+            ("postui_against", "s3b"),
+            ("postui_name", "s3c"),
+            ("postui_name_2", "s3d"),
+            ("postui_value", "s3"),
+            ("postui_output", "out/s3.txt"),
         ];
         assert_eq!(settings(&pasted("sh", &line, &vars)), settings(&typed), "{line}");
     }
@@ -510,32 +531,56 @@ mod tests {
             rerun.command("postui").unwrap()
         };
         let line = shown(&["--var", "pin=12"]);
-        let ends = "--var pin=\"${pin:?}\" --var auth=\"${auth:?}\" --output \"${output:?}\"";
+        let ends = "--var pin=\"${postui_pin:?}\" --var auth=\"${postui_auth:?}\" \
+                    --output \"${postui_output:?}\"";
         assert!(line.ends_with(ends), "{line}");
         let line = shown(&["--var-b", "pin=12"]);
-        assert!(line.contains(" --var-b pin=\"${pin_b:?}\" "), "{line}");
+        assert!(line.contains(" --var-b pin=\"${postui_pin_b:?}\" "), "{line}");
         let line = shown(&["--var", "pin=12", "--show-secrets"]);
         let ends = "--var pin=12 --var auth='Bearer hunter22' --output out/hunter22.txt \
                     --show-secrets";
         assert!(line.ends_with(ends), "{line}");
     }
 
-    /// A side the run can't set up gives no line: the run's error stands
-    /// alone.
+    /// A run that can't start gives no line, whichever side or check stops
+    /// it and with `--show-secrets` or without: the run's error stands alone.
     #[test]
     fn no_line_for_a_run_that_cannot_start() {
         let dir = tempfile::tempdir().unwrap();
-        let g = Global { project: Some(dir.path().to_str().unwrap().into()), json: false };
-        let Command::Suite { opts, .. } = command(&[]) else { panic!() };
-        let rerun = Rerun {
-            g: &g,
-            space: None,
-            opts: &opts,
-            compare: None,
-            jobs: 1,
-            output: None,
-            plain: false,
+        let put = |rel: &str, text: &str| {
+            let path = dir.path().join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
         };
-        assert_eq!(rerun.command("postui"), None);
+        put(
+            "project.toml",
+            "name = \"T\"\nspaces = [\"main\"]\nenvironments = [\"v1\", \"bad\"]\n",
+        );
+        put("variables.toml", "[token]\n");
+        put("environments/v1.toml", "");
+        put("environments/bad.toml", "nope = [");
+        let root = dir.path().to_str().unwrap();
+        let shown = |args: &[&str]| {
+            let args = [&["-p", root], args].concat();
+            let Command::Suite { g, space, opts, compare, .. } = command(&args) else { panic!() };
+            let (space, compare) = (space.as_deref(), compare.as_deref());
+            let (jobs, output, plain) = (1, None, false);
+            Rerun { g: &g, space, opts: &opts, compare, jobs, output, plain }.command("postui")
+        };
+        let stopped: &[&[&str]] = &[
+            &["--env", "bad"],
+            &["--env", "v1", "--against", "bad"],
+            &["--env", "v1", "--var", "tokne=x"],
+            &["--env", "v1", "--compare", "exact", "--var-a", "tokne=x"],
+            &["--env", "v1", "--compare", "exact", "--var-b", "tokne=x"],
+            &["--env", "v1", "--space", "gone"],
+            &["--env", "v1", "--compare", "exact", "--space", "gone"],
+        ];
+        for args in stopped {
+            assert_eq!(shown(args), None, "{args:?}");
+            assert_eq!(shown(&[args, &["--show-secrets"][..]].concat()), None, "{args:?}");
+        }
+        assert!(shown(&["--env", "v1", "--var", "token=x"]).is_some());
+        assert!(shown(&["--env", "v1", "--compare", "exact", "--var-b", "token=x"]).is_some());
     }
 }

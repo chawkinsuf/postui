@@ -2793,6 +2793,12 @@ mod tests {
         use crate::cli::Command;
         let dir = tempfile::tempdir().unwrap();
         let g = shop_after_a_compare_run(dir.path());
+        // The names the `--var`s below give, or the run would refuse them.
+        std::fs::write(
+            dir.path().join("requests/admin/c.toml"),
+            "method = \"GET\"\nurl = \"http://x\"\n\n[variables]\nv = \"0\"\nw = \"0\"\n",
+        )
+        .unwrap();
         let sorted = |run: &RunOpts| {
             let mut run = run.clone();
             run.selects.sort();
