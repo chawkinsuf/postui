@@ -300,7 +300,8 @@ checks on both sides.
 Between side B's cell and `match`, each row says how side B's time compares
 with side A's: `2.89× slower`, `3.36× faster`, or `equal` when the two are
 the same to the millisecond. `--speed diff` shows the difference instead
-(`+231 ms`), `--speed both` shows the two, and `--speed none` neither. A row
+(`+231 ms`), `--speed both` shows the two, and `--speed none` neither. The
+number is green when side B is faster and red when it is slower. A row
 where a side failed its checks gets no comparison. A last line under the
 totals says the same over the whole run (`v2 1.40× slower than v1 overall`)
 and on how many requests side B was slower, faster or equal. Times are only

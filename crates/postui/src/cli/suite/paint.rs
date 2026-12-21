@@ -22,6 +22,9 @@ pub(super) enum Tone {
     Ok,
     Redirect,
     Bad,
+    /// A compare row's time numbers, side B the faster or the slower.
+    Faster,
+    Slower,
     NotSent,
     Spin,
     Method(Method),
@@ -84,6 +87,8 @@ pub(super) fn sgr(tone: Tone) -> &'static str {
         Tone::Ok => "32",
         Tone::Redirect => "33",
         Tone::Bad => "31",
+        Tone::Faster => "1;32",
+        Tone::Slower => "1;31",
         Tone::NotSent => "35",
         Tone::Spin => "34",
         Tone::Method(Method::Get) => "32",

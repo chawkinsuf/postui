@@ -5,7 +5,7 @@
 //! `--speed` says which of them show (R2). Nothing here decides a match, a
 //! pass or the exit status (R7).
 
-use super::super::paint::{pad_left, pad_right, time};
+use super::super::paint::{Seg, Tone, pad_left, pad_right, plain, seg, time, toned};
 use crate::cli::out::count;
 use serde::Serialize;
 
@@ -118,19 +118,32 @@ impl Times {
         format!("{sign}{}", form(self.a.abs_diff(self.b)))
     }
 
-    /// The live view's factor, [`FACTOR_COL`] wide: the number right in 4
-    /// columns, wider only past 9999× (spec §4).
-    fn factor_cell(self) -> String {
-        if self.a == self.b {
-            return pad_right("equal", FACTOR_COL);
+    /// The colour of the live view's numbers: green when side B is faster,
+    /// red when it is slower, none when the times are equal (R13).
+    fn tone(self) -> Option<Tone> {
+        match self.faster() {
+            Faster::A => Some(Tone::Slower),
+            Faster::B => Some(Tone::Faster),
+            Faster::Same => None,
         }
-        format!("{}× {}", pad_left(&self.ratio(), 4), self.word())
+    }
+
+    /// The live view's factor, [`FACTOR_COL`] wide: the number right in 4
+    /// columns, wider only past 9999× (spec §4), then the word, dim.
+    fn factor_cell(self) -> Vec<Seg> {
+        if self.a == self.b {
+            return vec![plain(pad_right("equal", FACTOR_COL))];
+        }
+        vec![
+            seg(format!("{}×", pad_left(&self.ratio(), 4)), self.tone(), 0),
+            toned(format!(" {}", self.word()), Tone::Dim),
+        ]
     }
 
     /// The live view's difference, right in [`DIFF_COL`], in the cells'
     /// time form (`+1.2 s`).
-    fn diff_cell(self) -> String {
-        pad_left(&self.diff(time), DIFF_COL)
+    fn diff_cell(self) -> Vec<Seg> {
+        vec![seg(pad_left(&self.diff(time), DIFF_COL), self.tone(), 0)]
     }
 }
 
@@ -141,15 +154,16 @@ fn ms(ms: u64) -> String {
 
 /// The live view's column for a row: the two spaces and each form `speed`
 /// shows, blank to the same width when the row is not compared (R8).
-pub(super) fn column(times: Option<Times>, speed: Speed) -> String {
-    let mut out = String::new();
+pub(super) fn column(times: Option<Times>, speed: Speed) -> Vec<Seg> {
+    let blank = |cols: usize| vec![plain(" ".repeat(cols))];
+    let mut out = Vec::new();
     if speed.factor() {
-        let text = times.map_or_else(String::new, Times::factor_cell);
-        out.push_str(&format!("  {}", pad_right(&text, FACTOR_COL)));
+        out.push(plain("  "));
+        out.extend(times.map_or_else(|| blank(FACTOR_COL), Times::factor_cell));
     }
     if speed.diff() {
-        let text = times.map_or_else(String::new, Times::diff_cell);
-        out.push_str(&format!("  {}", pad_right(&text, DIFF_COL)));
+        out.push(plain("  "));
+        out.extend(times.map_or_else(|| blank(DIFF_COL), Times::diff_cell));
     }
     out
 }
@@ -234,6 +248,7 @@ pub(super) fn summary(
 
 #[cfg(test)]
 mod tests {
+    use super::super::super::paint::paint;
     use super::*;
     use crate::ui::cells;
 
@@ -294,6 +309,7 @@ mod tests {
     /// and a factor past 9999× takes the columns it needs.
     #[test]
     fn the_live_column() {
+        let column = |times, speed| paint(&super::column(times, speed), false);
         let pair = Some(t(122, 353));
         assert_eq!(column(pair, Speed::Factor), "  2.89× slower");
         assert_eq!(column(Some(t(41, 41)), Speed::Factor), "  equal       ");

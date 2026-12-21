@@ -12,7 +12,7 @@ use super::super::super::checks::total_failed;
 use super::super::outline::Line;
 use super::super::paint::{
     METHOD_COL, NAME_CAP, NUM_COL, SPINNER, STATUS_COL, Seg, Tone, clip, clip_middle, line_row,
-    pad_left, pad_right, plain, printable, seg, status_tone, time, toned,
+    pad_left, pad_right, plain, printable, seg, status_tone, time, toned, width,
 };
 use super::board::Cell;
 use super::speed::{self, Speed};
@@ -266,7 +266,7 @@ impl Layout {
     fn rest(&self) -> usize {
         let sides: usize =
             self.sides().enumerate().map(|(nth, _)| cells(SIDE_GAPS[nth]) + CELL_COL).sum();
-        let time = cells(&speed::column(None, self.speed()));
+        let time = width(&speed::column(None, self.speed()));
         ROW_GAPS + sides + time + "  differs".len()
     }
 }
@@ -573,9 +573,8 @@ pub(super) fn row(
         }
     };
     if !tail.is_empty() {
-        // No colour: a slower side fails nothing (R13).
         let times = done.and_then(CompareResult::times).filter(|_| !skipped);
-        row.push(plain(speed::column(times, layout.speed())));
+        row.extend(speed::column(times, layout.speed()));
         row.extend(tail);
     }
     row
@@ -664,7 +663,7 @@ mod tests {
     use super::super::super::super::checks::{checked, over};
     use super::super::super::super::mask::Mask;
     use super::super::super::SuiteResult;
-    use super::super::super::paint::{fit, paint, width};
+    use super::super::super::paint::{fit, paint};
     use super::super::{Shown, ShownDifference};
     use super::*;
     use postui_core::checks::Timing;
@@ -1200,15 +1199,76 @@ mod tests {
         );
     }
 
-    /// #355, R13: the column has no colour: a slower side fails nothing.
+    /// What a finished `x` row draws between side B's cell and `match` or
+    /// `differs`, with its colours.
+    fn painted_column(done: &CompareResult, speed: Speed) -> String {
+        let layout = Layout::whole(11, speed);
+        let r =
+            row(&request("x"), Some(&landed(done)), Some(done), false, layout, Instant::now(), 0);
+        let painted = paint(&r, true);
+        // Side B's time is the last thing before the column with an escape
+        // code; its cell ends in one space.
+        let (_, after) = painted.split_once(" │ ").unwrap();
+        let start = after.find(" ms\x1b[0m ").unwrap() + " ms\x1b[0m ".len();
+        let end = after.find("  \x1b[32mmatch").or(after.find("  \x1b[31mdiffers")).unwrap();
+        after[start..end].to_string()
+    }
+
+    /// R13 (#362, you: "the number can be green and red for faster and
+    /// slower"): the factor's number and the difference are bold, green
+    /// when side B is faster and red when it is slower, whether the row
+    /// matches or not; the word is dim. `equal`, and a row not compared,
+    /// have no colour.
     #[test]
-    fn the_time_column_has_no_colour() {
+    fn the_time_columns_numbers_are_green_faster_and_red_slower() {
+        for lines in [&[][..], &["body differs at .v"][..]] {
+            let column = |a, b, speed| {
+                painted_column(&result([sent(200, a), sent(200, b)], Some(lines)), speed)
+            };
+            assert_eq!(
+                column(122, 353, Speed::Both),
+                "  \x1b[1;31m2.89×\x1b[0m\x1b[90m slower\x1b[0m  \x1b[1;31m+231 ms\x1b[0m"
+            );
+            assert_eq!(
+                column(642, 191, Speed::Both),
+                "  \x1b[1;32m3.36×\x1b[0m\x1b[90m faster\x1b[0m  \x1b[1;32m-451 ms\x1b[0m"
+            );
+            assert_eq!(column(122, 353, Speed::Diff), "  \x1b[1;31m+231 ms\x1b[0m");
+            assert_eq!(column(41, 41, Speed::Both), "  equal            0 ms");
+            assert_eq!(column(122, 353, Speed::Off), "");
+        }
+        let mut failed = sent(404, 35);
+        failed.checks = checked(&[200], &[], 404, "");
+        let blank = result([failed, sent(200, 90)], Some(&["status differs"]));
+        assert_eq!(painted_column(&blank, Speed::Both), " ".repeat(23));
+    }
+
+    /// #362: a row cut anywhere in the time column closes every escape code
+    /// it opens, and shows what the same row cut without colour does.
+    #[test]
+    fn a_cut_time_column_closes_its_colours() {
         let done = result([sent(200, 122), sent(200, 353)], Some(&[]));
         let cells = landed(&done);
         let both = Layout::whole(11, Speed::Both);
-        let r = row(&request("x"), Some(&cells), Some(&done), false, both, Instant::now(), 0);
-        let column = r.iter().find(|s| text(std::slice::from_ref(*s)).contains("slower")).unwrap();
-        assert_eq!(column.tone, None);
+        let full = row(&request("x"), Some(&cells), Some(&done), false, both, Instant::now(), 0);
+        for cols in 0..=width(&full) {
+            let mut cut = full.clone();
+            fit(&mut cut, cols);
+            let mut shown = String::new();
+            let painted = paint(&cut, true);
+            let mut rest = painted.as_str();
+            while let Some((before, code)) = rest.split_once("\x1b[") {
+                shown.push_str(before);
+                let (_, styled) = code.split_once('m').unwrap();
+                let (styled, after) = styled.split_once("\x1b[0m").unwrap();
+                assert!(!styled.is_empty() && !styled.contains('\x1b'), "{cols}: {painted:?}");
+                shown.push_str(styled);
+                rest = after;
+            }
+            shown.push_str(rest);
+            assert_eq!(shown, text(&cut), "{cols}");
+            assert_eq!(crate::ui::cells(&shown), cols, "{cols}");
+        }
     }
 
     #[test]
