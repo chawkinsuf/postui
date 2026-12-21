@@ -223,7 +223,8 @@ impl<W: Write> CompareLive<W> {
             for (n, segs) in lines.into_iter().enumerate() {
                 let text = paint(&segs, false);
                 // The row is fitted to the width: one screen row, as the
-                // band counts each of its lines. A line under it wraps.
+                // band counts each of its lines (spec §11, H4, the review
+                // round 5 note). A line under it wraps.
                 self.below_head += if n == 0 { 1 } else { screen_rows(&text, cols) };
                 put(&mut buf, &paint(&segs, self.color));
                 #[cfg(test)]
@@ -642,8 +643,8 @@ mod tests {
     /// is known: lines, carriage returns, line moves and clears, and the
     /// cursor codes; each character is as wide as [`cells`] says, a wide
     /// one with no room left on its line going on the next, one of no
-    /// width left out. So it draws by the character, as tmux does: a ZWJ
-    /// family of three is six columns.
+    /// width left out. So it draws by the character: a ZWJ family of three
+    /// is six columns.
     fn screen(out: &[u8], cols: usize, rows: usize, at_bottom: bool) -> Vec<String> {
         let text = String::from_utf8(out.to_vec()).unwrap();
         let earlier = |_| if at_bottom { "earlier output".chars().collect() } else { Vec::new() };
@@ -935,7 +936,7 @@ mod tests {
 
     /// #358 (H4), review round 4: a line under a row full of ZWJ families,
     /// which this crate measures two columns each and a terminal that
-    /// draws by the character (tmux, an older one) six. The count is at
+    /// draws by the character six. The count is at
     /// least the rows the terminal takes, so the header at the top never
     /// leaves the screen before the copy comes; the copy may come early.
     #[test]

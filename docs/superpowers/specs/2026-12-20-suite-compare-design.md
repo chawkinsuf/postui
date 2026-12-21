@@ -759,8 +759,8 @@ main
   - *2026-12-21, #358 review round 4: the count errs early, never late.*
     Rounds 1, 2 and 4 each found a line the count took as fewer screen
     rows than the terminal gave it (a wide character on the last column,
-    a tab, a ZWJ family that tmux and older terminals draw by the
-    character, and lines printed before the terminal was made narrower,
+    a tab, a ZWJ family on a terminal that draws by the character, and
+    lines printed before the terminal was made narrower,
     which Ghostty, kitty and iTerm2 wrap again). Too few rows counted
     means the top header leaves the screen with no copy yet, which H3
     exists to prevent. The view can't see how a terminal draws or wraps
@@ -776,6 +776,14 @@ main
       band line) counts one row, as the band's redraw does when it moves
       back up over the band: a terminal that drew those wider would break
       the band first.
+    - *Review round 5* asked for those to be counted as a line under a row
+      is. Kept (mine). tmux 3.4 draws a ZWJ family, an emoji with VS16 or
+      a skin tone, and a flag two columns wide, as `cells` measures them.
+      On a terminal that draws a ZWJ family by the character, the band's
+      redraw, the same on main, leaves a line behind at each redraw, and
+      those lines push the top header off whatever the count says. And
+      a row cut to the width, with a `✓` or `│` in it, would count two
+      rows: the copy would come early in a plain ASCII run.
 
     Cost: the copy can come while the header at the top is still on the
     screen, so for a while both show: a run whose lines under the rows
