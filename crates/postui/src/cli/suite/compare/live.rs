@@ -8,8 +8,8 @@
 //! stays with the slower side while the faster one runs ahead. A column
 //! header saying which side has which settings is printed once at the top
 //! of the table, and once it has scrolled off the screen a copy heads the
-//! band, a blank line each side of it (#358). It is laid out on its own,
-//! the terminal's full width, not over the rows' cells.
+//! band, a blank line each side of it (#358). Its `│` is in the column of the
+//! rows' drawn with it (#361).
 
 use super::super::SuiteResult;
 use super::super::live::{FileNote, after_totals, put, wipe};
@@ -160,13 +160,13 @@ impl<W: Write> CompareLive<W> {
     /// ([`Layout::fit`]): on one too narrow the rows still line up, the
     /// time column (#355) the first column to go once the names are
     /// shortened to a minimum (task #353, T11; #356). The column header
-    /// has no say in it (#358).
+    /// has no say in it (#358); it takes its `│`'s column from it (#361).
     fn layout(&self, cols: usize) -> Layout {
         Layout::fit(cols, self.lead, self.floor, self.speed)
     }
 
-    /// The column header's lines on a terminal `cols` wide, its note for
-    /// rows of `layout`; a line still to be cut at the edge when even the
+    /// The column header's lines on a terminal `cols` wide, over rows of
+    /// `layout`; a line still to be cut at the edge when even the
     /// gaps don't fit.
     fn columns(&self, layout: Layout, cols: usize) -> Vec<Vec<Seg>> {
         head_lines(&self.heads, layout, &self.labels, cols)
@@ -616,9 +616,17 @@ mod tests {
         cells(&text[..text.find('│').unwrap_or_else(|| panic!("no │ in {text:?}"))])
     }
 
-    /// The column header of [`plan`]'s run: `v1` and `v2`, laid out on its
-    /// own, not over the rows' cells (#358).
-    const HEADER: &str = "env  v1 │ v2";
+    /// The column header of [`plan`]'s run: `v1` and `v2`, its `│` in the
+    /// rows' column (#361).
+    const HEADER: &str = "  env                          v1 │ v2";
+
+    /// The same over rows with no `│`, side B's cells left out.
+    const OWN_HEADER: &str = "  env  v1 │ v2";
+
+    /// [`HEADER`] for rows whose lead is `lead`.
+    fn header_over(lead: usize) -> String {
+        format!("  env{:>1$} │ v2", "v1", lead + 14)
+    }
 
     /// The lines of the band last drawn.
     fn band_lines(live: &CompareLive<&mut Vec<u8>>) -> Vec<String> {
@@ -1043,7 +1051,7 @@ mod tests {
     /// #358: the column header at the top is cut to the terminal's width,
     /// as a band line is: it never wraps. At 16 columns both sides' cells
     /// are left out of the rows (#356), and the note says so; the column
-    /// header's own line still has both values. The finish prints no
+    /// header line still has both values, around its own `│`. The finish prints no
     /// column header.
     #[test]
     fn the_top_column_header_is_cut_to_the_width() {
@@ -1053,7 +1061,7 @@ mod tests {
         let results = drive(&mut live, 1, 0, &mut |_| {});
         live.finish(&report(results, false, Vec::new()), FileNote::None);
         let text = String::from_utf8(live.out.clone()).unwrap();
-        assert_eq!(top(&text), [HEADER, "hidden for widt…"]);
+        assert_eq!(top(&text), [OWN_HEADER, "hidden for widt…"]);
         let end = last_band(live.out);
         assert!(end.starts_with("\r\n  OK "), "{end:?}");
     }
@@ -1117,7 +1125,7 @@ mod tests {
                     .collect();
                 assert_eq!(shown.len(), head, "{rows}: {band:#?}");
                 // What shows is its first lines, the side labels first.
-                let first = shown.first().is_some_and(|line| *line == "   env  v1 │ v2");
+                let first = shown.first().is_some_and(|line| *line == HEADER);
                 assert_eq!(first, head > 0, "{rows}: {band:#?}");
                 // The band's own blank line is over the bars: with no row
                 // left to draw, it may be the first.
@@ -1152,8 +1160,8 @@ mod tests {
     }
 
     /// #354: requests in folders at different depths have their cells in
-    /// one column, in the band and printed for good. The column header is
-    /// laid out on its own (#358): the rows' lead doesn't move it.
+    /// one column, in the band and printed for good, and the column
+    /// header's `│` is in the rows' column (#361).
     #[test]
     fn rows_at_every_depth_have_their_cells_in_one_column() {
         let mut out = Vec::new();
@@ -1174,7 +1182,8 @@ mod tests {
             request(3, 2),
         ];
         live.begin(&plan);
-        assert_eq!(top(&String::from_utf8(live.out.clone()).unwrap()), [HEADER]);
+        let head = top(&String::from_utf8(live.out.clone()).unwrap());
+        assert_eq!(head, [header_over(18)]);
         let mut band_rows = Vec::new();
         let results = drive(&mut live, 3, 1, &mut |live| {
             for line in last_band(live.out).split("\r\n").filter(|line| line.contains('│')) {
@@ -1186,6 +1195,7 @@ mod tests {
         let rows: Vec<&String> = live.finals.iter().filter(|line| line.contains('│')).collect();
         assert_eq!(rows.len(), 3, "{:#?}", live.finals);
         let column = divider(rows[0]);
+        assert_eq!(divider(&head[0]), column);
         for row in rows {
             assert_eq!(divider(row), column, "{row:?}");
         }
@@ -1193,9 +1203,9 @@ mod tests {
     }
 
     /// #354: on a narrow terminal a column header line keeps to the width
-    /// and never wraps. #358: it has the terminal's whole width, not the
-    /// rows' cells, so side A's value is in full and only side B's, past
-    /// the edge, is cut. At 55 columns both sides' cells still show in the
+    /// and never wraps. #358, #361: side A's value has the room left of the
+    /// rows' `│`, not its cell alone, and is cut only a column short of
+    /// it; side B's is cut at the edge. At 55 columns both sides' cells still show in the
     /// rows, the names narrowed for them (#356). The list under it fits the
     /// screen: the band has no copy.
     #[test]
@@ -1213,13 +1223,65 @@ mod tests {
         assert_eq!(
             top(&String::from_utf8(live.out.clone()).unwrap()),
             [
-                "   env  staging-eu-west-blue │ staging-eu-west-green-c…",
-                "region  east                 │ west",
+                "  env     staging-eu-west-bl… │ staging-eu-west-green-…",
+                "  region                 east │ west",
                 "hidden for width: speed",
             ],
         );
         let band = band_lines(&live);
         assert!(band[0].starts_with("  · GET "), "{band:#?}");
+        assert_eq!(divider(&band[0]), 30, "{band:#?}");
+    }
+
+    /// #361: every line of the column header, at the top and in the copy
+    /// alike, has its `│` in the display column of the rows' drawn with it,
+    /// for short, long and wide names. A terminal resized mid-run moves the
+    /// rows' `│`, and the copy's with it.
+    #[test]
+    fn the_copys_bar_is_the_rows_bar_through_a_resize() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+        for envs in [
+            ["v1", "v2"],
+            ["staging-eu-west-blue", "staging-eu-west-green"],
+            ["日本語の環境テスト", "環境"],
+        ] {
+            let mut plan = plan_with_picks(30);
+            plan.envs = envs.map(|name| Some(name.to_string()));
+            plan.labels = envs.map(str::to_string);
+            for line in &mut plan.lines {
+                if let Line::Request { index, name, .. } = line {
+                    *name = format!("要求 a long name {index:02}");
+                }
+            }
+            let size = Rc::new(Cell::new((100, 24)));
+            let shared = Rc::clone(&size);
+            let mut out = Vec::new();
+            let mut live = CompareLive::new(&mut out, false, Box::new(move || shared.get()));
+            live.begin(&plan);
+            let head = top(&String::from_utf8(live.out.clone()).unwrap());
+            assert_eq!(head.len(), 3, "{head:#?}");
+            let mut bars = Vec::new();
+            for cols in [100, 62, 56, 100] {
+                size.set((cols, 24));
+                live.tick();
+                assert!(live.head_off, "{envs:?} {cols}");
+                let band = band_lines(&live);
+                let barred: Vec<&String> = band.iter().filter(|line| line.contains('│')).collect();
+                let count = |what: &str| barred.iter().filter(|line| line.contains(what)).count();
+                let counts = [" env  ", " region  ", " tier  "].map(count);
+                assert_eq!(counts, [1, 1, 1], "{band:#?}");
+                assert!(count(" GET ") > 3, "{band:#?}");
+                for line in &barred {
+                    assert_eq!(divider(line), divider(barred[0]), "{envs:?} {cols}: {band:#?}");
+                }
+                bars.push(divider(barred[0]));
+            }
+            assert!(bars[0] > bars[1] && bars[1] > bars[2] && bars[3] == bars[0], "{bars:?}");
+            for line in &head {
+                assert_eq!(divider(line), bars[0], "{envs:?}: {head:#?}");
+            }
+        }
     }
 
     /// Review Focus 5: side A has landed all 40, side B none; the band is
@@ -1588,13 +1650,12 @@ mod tests {
     }
 
     /// #358 (you: "there is no reason to take the columns into account at
-    /// all for size or pushing anything"): the column header is the same
-    /// line whatever the rows' narrowed lead (task #353, T11), with
-    /// `--brief` or without (#356), and the rows' layout is the same with a
-    /// column header of long values as with short ones: nothing in it
-    /// sizes or pushes the table's columns.
+    /// all for size or pushing anything"): the rows' layout is the same with
+    /// a column header of long values as with short ones, with `--brief` or
+    /// without (#356): nothing in it sizes or pushes the table's columns.
+    /// Its `│` is put in the rows' column (#361), never the other way.
     #[test]
-    fn the_column_header_and_the_rows_are_laid_out_apart() {
+    fn the_column_header_never_moves_the_rows() {
         for brief in [false, true] {
             for cols in [56, 60, 70, 80, 120] {
                 let mut out = Vec::new();
@@ -1603,8 +1664,8 @@ mod tests {
                 let width = usize::from(cols);
                 let layout = short.layout(width);
                 let head = short.columns(layout, width);
-                assert_eq!(paint(&head[0], false), HEADER, "{brief} {cols}");
                 let row = paint(&short.row(1, layout, Instant::now()), false);
+                assert_eq!(divider(&paint(&head[0], false)), divider(&row), "{brief} {cols}");
                 // Long values on both sides: the rows don't change.
                 let mut out = Vec::new();
                 let mut long = live(&mut out, false, cols, 24);
@@ -1616,6 +1677,8 @@ mod tests {
                 assert_eq!(long.layout(width), layout, "{brief} {cols}");
                 let long_row = paint(&long.row(1, layout, Instant::now()), false);
                 assert_eq!(long_row, row, "{brief} {cols}");
+                let head = paint(&long.columns(layout, width)[0], false);
+                assert_eq!(divider(&head), divider(&row), "{brief} {cols}");
             }
         }
     }
@@ -1687,7 +1750,7 @@ mod tests {
                 "  !        req-03  main/req-03.toml: TOML parse e…",
             ]
         );
-        assert_eq!(top(&text), [HEADER, "hidden for width: v2"]);
+        assert_eq!(top(&text), [OWN_HEADER, "hidden for width: v2"]);
         let (finals, _) = run_of(true, 40, troubled());
         assert_eq!(
             finals[1..],
@@ -1782,9 +1845,10 @@ mod tests {
     /// for each time column (#355): each is one line no wider than the
     /// terminal; side A's cells, the `│` and side B's cells, the time
     /// column, and `match`/`differs`, are each in one column on every row
-    /// that has them; the column header at the top of the table (#358)
-    /// is its own line at every width; with names this short the time column goes before any is
-    /// shortened (#356 round 2: longer ones are shortened first); and the
+    /// that has them; the `│` of the column header at the top of the table
+    /// is in the rows' column too (#361), or its own when they have none;
+    /// with names this short the time column goes before any is shortened
+    /// (#356 round 2: longer ones are shortened first); and the
     /// note is there exactly when a column is left out, naming it. Without
     /// `--brief` (#356) the rows and the column header are the same at
     /// every width, and each row that differs has its lines under it,
@@ -1853,8 +1917,10 @@ mod tests {
                     let speed_named = note.ends_with("speed");
                     assert_eq!(speed_named, timed && time.is_none(), "{at}: {note:?}");
                 }
-                // Its own line whatever the rows leave out (#358).
-                assert_eq!(head[0], HEADER, "{at}: {head:#?}");
+                match divider {
+                    Some(bar) => assert_eq!(column_of(&head[0], "│"), Some(bar), "{at}: {head:#?}"),
+                    None => assert_eq!(head[0], OWN_HEADER, "{at}: {head:#?}"),
+                }
                 assert_eq!(head.len(), 1 + usize::from(note.is_some()), "{at}: {head:#?}");
             }
         }
@@ -1872,7 +1938,7 @@ mod tests {
             finals[1],
             "  ✗ GET    req-00      ✓ 200  120 ms  │ ✓ 200  120 ms   differs  status, 1…"
         );
-        assert_eq!(top(&text), [HEADER, "hidden for width: speed"]);
+        assert_eq!(top(&text), [header_over(18).as_str(), "hidden for width: speed"]);
         // At the floor: neither the deepest row nor the `OPTIONS` row has a
         // name left, and both sides' cells still line up.
         let (plan, results) = deep_run();
@@ -1902,12 +1968,12 @@ mod tests {
                 "      ✗ GET    req-03  ✓ 200  120 ms   differs  status,…",
             ]
         );
-        assert_eq!(top(&text), [HEADER, "hidden for width: v2"]);
+        assert_eq!(top(&text), [OWN_HEADER, "hidden for width: v2"]);
         // Neither side's cells in the rows: the column header has both
         // values all the same, and the note.
         let (finals, text) = run_plan(&plan, 30, results.clone());
         assert_eq!(finals[1], "  ✗ GET    req-00      differs");
-        assert_eq!(top(&text), [HEADER, "hidden for width: v1, v2"]);
+        assert_eq!(top(&text), [OWN_HEADER, "hidden for width: v1, v2"]);
         // Too narrow even for that: every row cut at its edge, at the floor.
         let (finals, _) = run_plan(&plan, 20, results);
         assert_eq!(finals[1], "  ✗ GET    req…  dif");

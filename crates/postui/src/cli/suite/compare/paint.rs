@@ -3,9 +3,9 @@
 //! styled segments (suite compare spec 2026-12-20 §11). A row is the
 //! ordinary view's icon, method and name, then each side's cell and whether
 //! the two match, and after `differs` how much does (task #353); the cells
-//! start in one column on every row. The column header is lines of its
-//! own, laid out apart from the rows (#358). No row shows a URL: there are
-//! two. Nothing here touches a terminal.
+//! start in one column on every row. The column header has its `│` in the
+//! rows' column and never moves theirs (#358, #361). No row shows a URL:
+//! there are two. Nothing here touches a terminal.
 
 use super::super::super::checks::total_failed;
 use super::super::outline::Line;
@@ -132,10 +132,10 @@ const BEFORE_NAMES: usize = 1;
 const NAME_MIN: usize = 12;
 
 /// How the rows are laid out: the rows' lead, what the time column shows,
-/// and which columns are left out. The column header takes only the last,
-/// for its note ([`head_lines`]). The lead alone
-/// sets each name's width, so whatever a row's end, every row's cells
-/// start in one column.
+/// and which columns are left out. The column header takes the place of its
+/// `│` and its note from it ([`head_lines`]). The lead alone sets each
+/// name's width, so whatever a row's end, every row's cells start in one
+/// column.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) struct Layout {
     pub lead: usize,
@@ -206,6 +206,14 @@ impl Layout {
             .filter(|column| *column != Column::Time || self.speed != Speed::Off)
     }
 
+    /// The display column of the `│` between the two sides' cells, on every
+    /// row that has them; `None` when a side's are left out.
+    fn bar(&self) -> Option<usize> {
+        let both = self.sides().count() == 2;
+        // The divider's space comes before its `│`.
+        both.then(|| self.lead + ROW_GAPS + cells(SIDE_GAPS[0]) + CELL_COL + 1)
+    }
+
     /// What [`row`] draws besides its lead, through `differs`, the widest a
     /// row gets before its description: the icon with a space after it, the
     /// space after the method, each side's cells shown with the gap before
@@ -214,9 +222,13 @@ impl Layout {
         let sides: usize =
             self.sides().enumerate().map(|(nth, _)| cells(SIDE_GAPS[nth]) + CELL_COL).sum();
         let time = cells(&speed::column(None, self.speed()));
-        1 + 1 + 1 + sides + time + "  differs".len()
+        ROW_GAPS + sides + time + "  differs".len()
     }
 }
+
+/// The columns [`row`] draws before its cells besides the lead: the icon,
+/// the space after it and the one after the method.
+const ROW_GAPS: usize = 3;
 
 /// The gap before the first side's cells a row shows, and before the
 /// second's.
@@ -262,27 +274,31 @@ pub(super) fn heads(plan: &ComparePlan) -> Vec<(String, [String; 2])> {
     lines
 }
 
-/// The gap between a column header line's name and side A's value, and
-/// the divider between the two values.
-const HEAD_GAPS: [&str; 2] = ["  ", " │ "];
+/// What a column header line has before its name, which puts the names
+/// where a row's icon is one level in; the gap between a name and side A's
+/// value, at its least; and the divider between the two values.
+const HEAD_GAPS: [&str; 3] = ["  ", "  ", " │ "];
 
 /// The column header of `lines` ([`heads`]) on a terminal `cols` wide:
 /// each line's name on the left, then side A's value, `│` and side B's. At
 /// most [`HEAD_CAP`] lines: with more to list, the last counts the ones
 /// left out, which the header line ([`header`]) has.
 ///
-/// The column header is lines of its own (#358, you: "there is no reason
-/// to take the columns into account at all for size or pushing anything.
-/// just make the header rows full width"): it is laid out on its own terms,
-/// not over the rows' cells, and nothing in it sizes or moves the table's
-/// columns. The names are right-aligned to the widest, and side A's values
-/// padded to the widest, so the `│` is in one column on all its lines.
-/// Every value is shown in full when the lines fit the terminal; only
-/// when they don't is anything cut, with `…` ([`head_widths`]).
+/// The `│` comes first (#361, you: "clearly the | in the header should be
+/// aligned with the | in the table"): it is in the column of the rows' `│`
+/// as `layout` draws them, and the names and values are fitted around it.
+/// Side A's values are right-aligned up to it, side B's left-aligned after
+/// it, and the names left-aligned in a column of their own at the far left.
+/// It goes one way: the header takes the bar's place from the rows, and
+/// nothing in it sizes or moves the table's columns (#358). So a value is
+/// not held to its side's cell: side A's has the room left of the bar,
+/// side B's all the terminal has after it, and one is cut, with `…`, only
+/// when that is too little ([`head_widths`]).
 ///
-/// Both sides' values show whatever the rows' `layout` leaves out: the
-/// layout gives only the note, the last line, which says which of the
-/// rows' columns are left out, by the sides' `labels`. None with no
+/// Over rows with no `│`, side B's cells left out for width, the lines have
+/// the same form around a `│` of their own. Both sides' values show
+/// whatever `layout` leaves out; the note, the last line, says which of
+/// the rows' columns are left out, by the sides' `labels`. None with no
 /// `lines`: a run with no request.
 pub(super) fn head_lines(
     lines: &[(String, [String; 2])],
@@ -307,6 +323,7 @@ pub(super) fn head_lines(
     };
     let [name_col, a_col, b_col] = head_widths(
         cols,
+        layout.bar(),
         [widest(|line| &line.0), widest(|line| &line.1[0]), widest(|line| &line.1[1])],
     );
     let mut head: Vec<Vec<Seg>> = listed
@@ -316,16 +333,19 @@ pub(super) fn head_lines(
             // The first line is the side labels.
             let tone = (at == 0).then_some(Tone::Bold);
             vec![
-                toned(pad_left(&clip(what, name_col), name_col), Tone::Dim),
-                plain(HEAD_GAPS[0]),
-                seg(pad_right(&clip(a, a_col), a_col), tone, 0),
-                toned(HEAD_GAPS[1], Tone::Dim),
+                toned(
+                    format!("{}{}", HEAD_GAPS[0], pad_right(&clip(what, name_col), name_col)),
+                    Tone::Dim,
+                ),
+                plain(HEAD_GAPS[1]),
+                seg(pad_left(&clip(a, a_col), a_col), tone, 0),
+                toned(HEAD_GAPS[2], Tone::Dim),
                 seg(clip(b, b_col), tone, 1),
             ]
         })
         .collect();
     if more > 0 {
-        head.push(vec![toned(pad_left(&format!("… {more} more"), name_col), Tone::Dim)]);
+        head.push(vec![toned(format!("{}… {more} more", HEAD_GAPS[0]), Tone::Dim)]);
     }
     let left_out: Vec<String> = layout
         .left_out()
@@ -345,15 +365,27 @@ pub(super) fn head_lines(
 }
 
 /// The widths a column header line's name, side A's value and side B's
-/// get on a terminal `cols` wide, when the widest of each is `widest`:
-/// each in full when the line fits (#358). When it doesn't, the names and
-/// the values share what the gaps leave: the names get what the values
-/// leave them but at least a third of it, and of the rest each side gets
-/// what the other leaves it but at least half, so both sides' values stay
-/// on screen however long the other is.
-fn head_widths(cols: usize, widest: [usize; 3]) -> [usize; 3] {
+/// get on a terminal `cols` wide, when the widest of each is `widest`, over
+/// rows with their `│` in column `bar`. Left of it the name column takes
+/// what side A's values leave, so they end at the bar; when both don't fit
+/// there, the names give way first, but keep at least a third of the room.
+/// Side B's values have what is right of it.
+///
+/// With no `bar` the line has its own: each is in full when the line fits
+/// (#358). When it doesn't, the names get what the values leave them but at
+/// least a third of the room, and of the rest each side gets what the other
+/// leaves it but at least half, so both sides' values stay on screen
+/// however long the other is.
+fn head_widths(cols: usize, bar: Option<usize>, widest: [usize; 3]) -> [usize; 3] {
     let [name, a, b] = widest;
-    let room = cols.saturating_sub(HEAD_GAPS.iter().map(|gap| cells(gap)).sum());
+    let [indent, gap, divider] = HEAD_GAPS.map(cells);
+    if let Some(bar) = bar {
+        // The divider's space before the `│` is left of `bar`.
+        let room = bar.saturating_sub(indent + gap + 1);
+        let a = a.min(room - name.min(room.saturating_sub(a).max(room / 3)));
+        return [room - a, a, b.min(cols.saturating_sub(bar + divider - 1))];
+    }
+    let room = cols.saturating_sub(indent + gap + divider);
     if name + a + b <= room {
         return widest;
     }
@@ -875,11 +907,15 @@ mod tests {
         let head = |hidden: usize, speed: Speed| -> Vec<String> {
             columns(&p, timed(20, hidden, speed), 80).iter().map(|line| text(line)).collect()
         };
-        let env = "env  v1 │ v2";
-        assert_eq!(head(0, Speed::Factor), [env]);
-        assert_eq!(head(1, Speed::Factor), [env, "hidden for width: speed"]);
+        // The `│` in the rows' column while they have one (#361).
+        let line = head_over("env", "v1", "v2");
+        assert_eq!(divider(&line), divider(both_sides));
+        assert_eq!(head(0, Speed::Factor), [line.as_str()]);
+        assert_eq!(head(1, Speed::Factor), [line.as_str(), "hidden for width: speed"]);
         // At `none` there is no time column to say is hidden.
-        assert_eq!(head(1, Speed::Off), [env]);
+        assert_eq!(head(1, Speed::Off), [line.as_str()]);
+        // No `│` in the rows: the line's own.
+        let env = "  env  v1 │ v2";
         assert_eq!(head(2, Speed::Factor), [env, "hidden for width: v2, speed"]);
         assert_eq!(head(2, Speed::Off), [env, "hidden for width: v2"]);
         assert_eq!(head(3, Speed::Off), [env, "hidden for width: v1, v2"]);
@@ -1227,9 +1263,25 @@ mod tests {
         );
     }
 
-    /// The column header's lines as text, on a terminal `cols` wide.
+    /// The column header's lines as text, on a terminal `cols` wide, over
+    /// rows with both sides' cells, their `│` in column 40.
     fn column_lines_at(plan: &ComparePlan, cols: usize) -> Vec<String> {
         columns(plan, whole(20), cols).iter().map(|line| text(line)).collect()
+    }
+
+    /// [`column_lines_at`] over rows without side B's cells, which have no
+    /// `│`: the lines around their own, without the note.
+    fn own_lines_at(plan: &ComparePlan, cols: usize) -> Vec<String> {
+        let mut lines = columns(plan, hiding(20, 2), cols);
+        lines.pop();
+        lines.iter().map(|line| text(line)).collect()
+    }
+
+    /// A line of [`column_lines`]: the name from column 2, side A's value
+    /// ending a space before the `│` in 40, side B's starting a space
+    /// after.
+    fn head_over(name: &str, a: &str, b: &str) -> String {
+        format!("  {name}{a:>0$} │ {b}", 37 - cells(name))
     }
 
     /// [`column_lines_at`] on a terminal wide enough for every line.
@@ -1241,36 +1293,94 @@ mod tests {
     #[test]
     fn the_column_header_names_two_environments() {
         let lines = column_lines(&plan([Some("v1"), Some("v2")], 3));
-        assert_eq!(lines, ["env  v1 │ v2"]);
+        assert_eq!(lines, ["  env                                v1 │ v2"]);
     }
 
-    /// #358 (you: "there is no reason to take the columns into account at
-    /// all for size or pushing anything. just make the header rows full
-    /// width"): the column header is the same whatever the rows' lead and
-    /// whatever columns they leave out, but for its note.
+    /// #361 (you: "clearly the | in the header should be aligned with the |
+    /// in the table"; "before you align then, the | has to be lined up"; "the
+    /// left column should be right aligned and the right column should be
+    /// left aligned"; the names "to the left", "like a label column"): on every terminal the `│` of
+    /// each column header line is in the display column of the rows' `│`,
+    /// for short values, long ones, wide characters and long names,
+    /// whatever the rows' names and depth, with side A's value ending a
+    /// space before it, side B's starting a space after, and the name
+    /// starting in column 2. Side A's value
+    /// and the name are whole while they fit left of the `│`, and side B's
+    /// while it fits the terminal. Over rows without a `│` the lines have
+    /// their own, whatever the rows' lead.
     #[test]
-    fn the_column_header_is_not_laid_out_by_the_rows() {
-        let mut p = plan([Some("staging-eu-west-blue"), Some("staging-eu-west-green")], 3);
-        p.differing = vec![("region".into(), Some("east".into()), Some("west".into()))];
-        let lines = |layout: Layout| -> Vec<String> {
-            let lines = columns(&p, layout, 100).iter().map(|line| text(line)).collect::<Vec<_>>();
-            lines.into_iter().filter(|line| !line.starts_with("hidden for width")).collect()
-        };
-        let head = [
-            "   env  staging-eu-west-blue │ staging-eu-west-green",
-            "region  east                 │ west",
-        ];
-        for lead in [0, 9, 14, 40] {
-            for hidden in 0..=GIVE_WAY.len() {
+    fn the_column_headers_bar_is_the_rows_bar() {
+        let mut short = plan([Some("v1"), Some("v2")], 3);
+        short.differing = vec![("region".into(), Some("east".into()), Some("west".into()))];
+        let mut long = plan([Some("staging-eu-west-blue"), Some("staging-eu-west-green")], 3);
+        long.differing = short.differing.clone();
+        let mut wide = plan([Some("日本語の環境テスト"), Some("環境")], 3);
+        wide.differing = vec![("セレクタ".into(), Some("a\tb".into()), Some("東".into()))];
+        let mut longest = plan([Some("v1"), Some("v2")], 3);
+        longest.envs = ["a", "b"].map(|side| Some(side.repeat(70)));
+        longest.labels = ["a", "b"].map(|side| side.repeat(70));
+        longest.differing =
+            vec![("a-selector-with-a-long-name".into(), Some("x".into()), Some("y".into()))];
+        let done = result([sent(200, 80), sent(200, 310)], Some(&[]));
+        let landed = landed(&done);
+        let mut barred = 0;
+        for (nth, p) in [short, long, wide, longest].iter().enumerate() {
+            for line in [request_at(0, "x"), request("Get user"), request("日本語の要求の名前です")]
+            {
+                let list = [line.clone()];
                 for speed in Speed::ALL {
-                    assert_eq!(
-                        lines(timed(lead, hidden, speed)),
-                        head,
-                        "{lead} {hidden} {speed:?}"
-                    );
+                    for cols in 0..160 {
+                        let at = format!("{nth} {line:?} {speed:?} {cols}");
+                        let layout = Layout::fit(cols, lead(&list), floor(&list), speed);
+                        let mut drawn = row(
+                            &line,
+                            Some(&landed),
+                            Some(&done),
+                            false,
+                            layout,
+                            Instant::now(),
+                            0,
+                        );
+                        fit(&mut drawn, cols);
+                        let drawn = text(&drawn);
+                        let head = columns(p, layout, cols);
+                        let lines: Vec<String> = head.iter().take(2).map(|l| text(l)).collect();
+                        if !drawn.contains('│') {
+                            let own = columns(p, hiding(0, 3), cols);
+                            assert_eq!(lines, [text(&own[0]), text(&own[1])], "{at}");
+                            continue;
+                        }
+                        barred += 1;
+                        let listed = heads(p);
+                        let widest = |of: fn(&(String, [String; 2])) -> &str| {
+                            listed.iter().map(|l| cells(&printable(of(l)))).max().unwrap()
+                        };
+                        let left = 2 + widest(|l| &l.0) + 2 + widest(|l| &l.1[0]) + 1;
+                        for (line, (name, [a, b])) in lines.iter().zip(&listed) {
+                            assert_eq!(divider(line), divider(&drawn), "{at}: {line:?}");
+                            assert!(cells(line) <= cols, "{at}: {line:?}");
+                            let (before, after) = line.split_once(" │ ").unwrap();
+                            assert_eq!(before.trim_end(), before, "{at}: {line:?}");
+                            assert_eq!(after.trim(), after, "{at}: {line:?}");
+                            let indent = before.len() - before.trim_start().len();
+                            assert_eq!(indent, 2, "{at}: {line:?}");
+                            // Cut only where it has to be.
+                            if left <= divider(&drawn) {
+                                assert!(before.trim_start().starts_with(name), "{at}: {line:?}");
+                                assert!(
+                                    before.ends_with(&format!("  {}", printable(a))),
+                                    "{at}: {line:?}"
+                                );
+                            }
+                            if divider(&drawn) + 2 + cells(b) <= cols {
+                                assert_eq!(after, b, "{at}: {line:?}");
+                            }
+                        }
+                    }
                 }
             }
         }
+        assert!(barred > 1000, "{barred}");
     }
 
     /// #354: one environment on both sides: the sides are `A` and `B`, then
@@ -1286,16 +1396,27 @@ mod tests {
         p.one_side_vars = vec![("model".into(), [true, false]), ("token".into(), [true, true])];
         // A pick both sides share is the header line's, not a column's.
         p.changed = vec![("customer".into(), "globex".into())];
-        // The names right-aligned, side A's values padded to the widest: the
-        // `│` in one column on every line.
+        // The names and side B's values left-aligned, side A's
+        // right-aligned: the `│` in one column on every line.
+        assert_eq!(
+            own_lines_at(&p, 200),
+            [
+                "  side            A │ B",
+                "  region       east │ west",
+                "  tier       (none) │ gold",
+                "  var model     set │ –",
+                "  var token     set │ set",
+            ]
+        );
+        // The same around the rows' `│`.
         assert_eq!(
             column_lines(&p),
             [
-                "     side  A      │ B",
-                "   region  east   │ west",
-                "     tier  (none) │ gold",
-                "var model  set    │ –",
-                "var token  set    │ set",
+                head_over("side", "A", "B"),
+                head_over("region", "east", "west"),
+                head_over("tier", "(none)", "gold"),
+                head_over("var model", "set", "–"),
+                head_over("var token", "set", "set"),
             ]
         );
         // Two environments: their line is the sides', and the rest follow.
@@ -1304,7 +1425,11 @@ mod tests {
         p.one_side_vars = vec![("model".into(), [false, true])];
         assert_eq!(
             column_lines(&p),
-            ["      env  v1   │ v2", "   region  east │ west", "var model  –    │ set"]
+            [
+                head_over("env", "v1", "v2"),
+                head_over("region", "east", "west"),
+                head_over("var model", "–", "set"),
+            ]
         );
     }
 
@@ -1314,7 +1439,7 @@ mod tests {
     fn the_column_header_with_an_environment_on_one_side() {
         assert_eq!(
             column_lines(&plan([None, Some("v2")], 1)),
-            ["side  A      │ B", " env  (none) │ v2"]
+            [head_over("side", "A", "B"), head_over("env", "(none)", "v2")]
         );
     }
 
@@ -1331,7 +1456,7 @@ mod tests {
             "postui suite  env Prod ↔ Prod  space all  compare exact · 40 requests · 3 at a time \
              each side"
         );
-        assert_eq!(column_lines(&p), ["env  Prod │ Prod"]);
+        assert_eq!(column_lines(&p), [head_over("env", "Prod", "Prod")]);
     }
 
     /// #354: the column header has five lines at most. With more to list,
@@ -1344,26 +1469,32 @@ mod tests {
         p.differing = (1..=4).map(pick).collect();
         assert_eq!(
             column_lines(&p),
-            ["  env  v1 │ v2", "sel-1  a  │ b", "sel-2  a  │ b", "sel-3  a  │ b", "sel-4  a  │ b",]
+            [
+                head_over("env", "v1", "v2"),
+                head_over("sel-1", "a", "b"),
+                head_over("sel-2", "a", "b"),
+                head_over("sel-3", "a", "b"),
+                head_over("sel-4", "a", "b"),
+            ]
         );
         // One more: the first four, and the two they leave out counted.
         p.one_side_vars = vec![("model".into(), [true, false])];
         let lines = column_lines(&p);
         assert_eq!(lines.len(), 5);
-        assert_eq!(lines[3], "sel-3  a  │ b");
-        // Its end is where the names end, or past it when it is wider.
-        assert_eq!(lines[4], "… 2 more");
+        assert_eq!(lines[3], head_over("sel-3", "a", "b"));
+        // Where the names start.
+        assert_eq!(lines[4], "  … 2 more");
         let head = text(&header(&p));
         for said in ["sel-4 a ↔ b", "var model"] {
             assert!(head.contains(said), "{said}: {head}");
         }
         p.differing[0].0 = "a-longer-selector".into();
-        assert_eq!(column_lines(&p)[4], pad_left("… 2 more", cells("a-longer-selector")));
+        assert_eq!(own_lines_at(&p, 200)[4], "  … 2 more");
         // Many more: still five.
         p.differing = (1..=20).map(pick).collect();
         let lines = column_lines(&p);
         assert_eq!(lines.len(), 5);
-        assert_eq!(lines[4], "… 18 more");
+        assert_eq!(lines[4], "  … 18 more");
         // The count line is dim, as the names are.
         assert_eq!(columns(&p, whole(20), 200)[4][0].tone, Some(Tone::Dim));
     }
@@ -1393,8 +1524,9 @@ mod tests {
 
     /// #358 (you: "the problem was the left side was not showing enough
     /// characters. this is on a line all of its own, why are we looking at
-    /// the table columns widths at all?"): every name and value is shown in
-    /// full while the lines fit the terminal, side A's and side B's alike.
+    /// the table columns widths at all?"): no value is cut to its cell. Over
+    /// rows with no `│`, every name and value is shown in full while the
+    /// lines fit the terminal, side A's and side B's alike.
     /// Only past the terminal's edge is anything cut, with `…`: the names
     /// get what the values leave them but at least a third, and each side
     /// what the other leaves it but at least half, so two values that
@@ -1403,24 +1535,22 @@ mod tests {
     #[test]
     fn the_column_header_shows_its_values_in_full() {
         let blue_green = plan([Some("staging-eu-west-blue"), Some("staging-eu-west-green")], 3);
+        let own_lines = |p: &ComparePlan| own_lines_at(p, 200);
+        assert_eq!(own_lines(&blue_green), ["  env  staging-eu-west-blue │ staging-eu-west-green"]);
+        // 51 columns are the whole line.
+        assert_eq!(own_lines_at(&blue_green, 51), own_lines(&blue_green));
         assert_eq!(
-            column_lines(&blue_green),
-            ["env  staging-eu-west-blue │ staging-eu-west-green"]
-        );
-        // 49 columns are the whole line.
-        assert_eq!(column_lines_at(&blue_green, 49), column_lines(&blue_green));
-        assert_eq!(
-            column_lines_at(&blue_green, 48),
-            ["env  staging-eu-west-blue │ staging-eu-west-gre…"]
+            own_lines_at(&blue_green, 50),
+            ["  env  staging-eu-west-blue │ staging-eu-west-gre…"]
         );
         // Both too long: each side gets half of what is left.
         assert_eq!(
-            column_lines_at(&blue_green, 44),
-            ["env  staging-eu-west-b… │ staging-eu-west-g…"]
+            own_lines_at(&blue_green, 46),
+            ["  env  staging-eu-west-b… │ staging-eu-west-g…"]
         );
         // A short side keeps its value; the long one has the rest.
         let long = plan([Some("v1"), Some("a-very-long-environment-name-for-side-b")], 3);
-        assert_eq!(column_lines_at(&long, 30), ["env  v1 │ a-very-long-environ…"]);
+        assert_eq!(own_lines_at(&long, 32), ["  env  v1 │ a-very-long-environ…"]);
 
         let mut p = blue_green;
         p.differing = vec![(
@@ -1429,29 +1559,29 @@ mod tests {
             Some("an-option-with-a-long-name".into()),
         )];
         assert_eq!(
-            column_lines(&p),
+            own_lines(&p),
             [
-                format!("{}env  staging-eu-west-blue │ staging-eu-west-green", " ".repeat(24)),
-                "a-selector-with-a-long-name  fourteen-wide!       │ an-option-with-a-long-name"
+                format!("  env{}  staging-eu-west-blue │ staging-eu-west-green", " ".repeat(24)),
+                "  a-selector-with-a-long-name        fourteen-wide! │ an-option-with-a-long-name"
                     .into(),
             ]
         );
         // The name gives way too, to a third of what the gaps leave.
         assert_eq!(
-            column_lines_at(&p, 60),
+            own_lines_at(&p, 62),
             [
-                "               env  staging-eu-west-b… │ staging-eu-west-gr…",
-                "a-selector-with-a…  fourteen-wide!     │ an-option-with-a-l…",
+                "  env                 staging-eu-west-b… │ staging-eu-west-gr…",
+                "  a-selector-with-a…      fourteen-wide! │ an-option-with-a-l…",
             ]
         );
         // At every width each line keeps to it, cut to the edge only when
         // even the gaps don't fit, and the `│` is in one column.
         for cols in 0..100 {
-            let lines = columns(&p, whole(20), cols);
-            let at = |line: &Vec<Seg>| cells(&text(line)[..text(line).find('│').unwrap()]);
-            assert_eq!(at(&lines[0]), at(&lines[1]), "{cols}");
+            let mut lines = columns(&p, hiding(20, 2), cols);
+            lines.pop();
+            assert_eq!(divider(&text(&lines[0])), divider(&text(&lines[1])), "{cols}");
             for mut line in lines {
-                if cols >= 5 {
+                if cols >= 7 {
                     assert!(width(&line) <= cols, "{cols}: {:?}", text(&line));
                 }
                 fit(&mut line, cols);
@@ -1460,22 +1590,53 @@ mod tests {
         }
     }
 
+    /// #361: how the room left of the rows' `│` is shared. Only when a
+    /// name and a value don't both fit is one cut: the name first, down to
+    /// a third of the room, then the value. Side B's value is cut at the
+    /// terminal's edge alone.
+    #[test]
+    fn the_column_header_shares_the_room_left_of_the_bar() {
+        let long_name = "a-selector-with-a-long-name";
+        let blue = "staging-eu-west-blue";
+        let with = |env: &str, name: &str| {
+            let mut p = plan([Some(env), Some("staging-eu-west-green")], 3);
+            p.differing = vec![(name.into(), Some("east".into()), Some("west".into()))];
+            column_lines_at(&p, 58)
+        };
+        // Side B's value has the 16 columns from the `│` to the edge.
+        let env = |a: &str| head_over("env", a, "staging-eu-west…");
+        assert_eq!(with(blue, "region"), [env(blue), head_over("region", "east", "west")]);
+        // A long name, short values: the name in full.
+        assert_eq!(with("v1", long_name), [env("v1"), head_over(long_name, "east", "west")]);
+        // Both long: the value in full, the name cut.
+        assert_eq!(
+            with(blue, long_name),
+            [env(blue), head_over("a-selector-wit…", "east", "west")]
+        );
+        // A value with no room for it: the name keeps a third.
+        let cut = format!("{}…", "x".repeat(23));
+        assert_eq!(
+            with(&"x".repeat(50), long_name),
+            [env(&cut), head_over("a-selector…", "east", "west")]
+        );
+    }
+
     /// Widths are display columns: a wide value is cut by its cells and a
     /// control character shows as the `?` it is measured as, so the `│`
     /// stays in one column on every line.
     #[test]
     fn the_column_header_measures_display_width() {
         let p = plan([Some("日本語の環境テスト"), Some("a\tb")], 3);
-        assert_eq!(column_lines(&p), ["env  日本語の環境テスト │ a?b"]);
-        assert_eq!(column_lines_at(&p, 20), ["env  日本語の… │ a?b"]);
+        assert_eq!(own_lines_at(&p, 200), ["  env  日本語の環境テスト │ a?b"]);
+        assert_eq!(own_lines_at(&p, 22), ["  env  日本語の… │ a?b"]);
         let mut p = plan([Some("a\tb"), Some("v2")], 3);
         p.differing = vec![("日本語のセレクタ名前です長い".into(), Some("x".into()), None)];
-        let lines = column_lines(&p);
+        let lines = own_lines_at(&p, 200);
         assert_eq!(
             lines,
             [
-                format!("{}env  a?b │ v2", " ".repeat(25)),
-                "日本語のセレクタ名前です長い  x   │ (none)".into(),
+                format!("  env{}  a?b │ v2", " ".repeat(25)),
+                "  日本語のセレクタ名前です長い    x │ (none)".into(),
             ]
         );
         assert_eq!(divider(&lines[0]), divider(&lines[1]));
