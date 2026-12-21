@@ -96,8 +96,9 @@ impl Comparison {
 /// Compares side A's response `a` with side B's `b` (spec §8). Times are
 /// never compared. The differences come in this order: the status, the
 /// headers (in `a`'s order, then those only `b` has), then the skip
-/// entries that failed, or else the body's. Removing the skip paths is
-/// bound by `limit` on each side.
+/// entries that failed, or else the body's. Status codes of two classes
+/// ([`status_ends_it`]) are the only difference given. Removing the skip
+/// paths is bound by `limit` on each side.
 pub fn compare(
     strictness: Strictness,
     a: &Response,
@@ -109,6 +110,9 @@ pub fn compare(
     if a.status != b.status {
         found.push(Difference::Status { a: a.status, b: b.status });
     }
+    if status_ends_it(a.status, b.status) {
+        return Comparison { differences: found.kept, ..Comparison::default() };
+    }
     match strictness {
         Strictness::Exact => exact_headers(a, b, skips, &mut found),
         Strictness::Shape => media_type(a, b, skips, &mut found),
@@ -118,6 +122,13 @@ pub fn compare(
     let more_headers = found.more;
     body(strictness, a.body, b.body, skips, limit, &mut found);
     Comparison { differences: found.kept, more: found.more, more_headers }
+}
+
+/// Whether two status codes start with a different digit (task #364). One
+/// response is then the answer and the other an error, say, so their headers
+/// and bodies would differ nearly everywhere and are not compared.
+fn status_ends_it(a: u16, b: u16) -> bool {
+    a / 100 != b / 100
 }
 
 /// One side's headers by lower-case name, each with its values in order,
@@ -314,7 +325,11 @@ impl Difference {
             Side::B => labels[1],
         };
         match self {
-            Difference::Status { a, b } => format!("status differs: {a} vs {b}"),
+            Difference::Status { a, b } => {
+                let rest =
+                    if status_ends_it(*a, *b) { ", headers and body not compared" } else { "" };
+                format!("status differs: {a} vs {b}{rest}")
+            }
             Difference::Header { name, a: Some(a), b: Some(b) } => {
                 format!("header {} differs: {} vs {}", v(name), v(a), v(b))
             }
@@ -624,6 +639,44 @@ mod tests {
         );
     }
 
+    /// Task #364: status codes with different first digits are the only
+    /// difference reported, the headers, the body and the skip paths unread;
+    /// codes with the same first digit are compared in full.
+    #[test]
+    fn a_different_first_digit_stops_at_the_status() {
+        let (ha, hb) = (
+            headers(&[("content-type", "application/json"), ("etag", "1")]),
+            headers(&[("content-type", "text/html")]),
+        );
+        let (user, error) = (r#"{"id":1}"#, r#"{"id":"x","error":"bad"}"#);
+        for strictness in [Strictness::Exact, Strictness::Shape] {
+            for (a, b) in [(200, 400), (400, 200), (404, 500), (199, 200), (302, 200)] {
+                for skips in [none(), paths(&[".x["])] {
+                    let (ra, rb) = (resp(a, &ha, user), resp(b, &hb, error));
+                    let c = compare(strictness, &ra, &rb, &skips, LIMIT);
+                    assert_eq!(c.differences, [Status { a, b }], "{strictness:?}");
+                    assert_eq!((c.more, c.more_headers), (0, 0));
+                    assert_eq!(summary(&c), "status");
+                    assert_eq!(
+                        under_lines(&c, ["v1", "v2"], &|s| s.to_string()),
+                        [format!("status differs: {a} vs {b}, headers and body not compared")]
+                    );
+                }
+            }
+            for (a, b) in [(200, 201), (400, 422), (500, 599)] {
+                let c =
+                    compare(strictness, &resp(a, &ha, user), &resp(b, &hb, error), &none(), LIMIT);
+                let headers =
+                    if strictness == Strictness::Exact { "2 headers" } else { "1 header" };
+                assert_eq!(summary(&c), format!("status, {headers}, 2 fields"), "{a} {b}");
+                assert_eq!(
+                    under_lines(&c, ["v1", "v2"], &|s| s.to_string())[0],
+                    format!("status differs: {a} vs {b}")
+                );
+            }
+        }
+    }
+
     #[test]
     fn the_built_in_and_listed_headers_are_skipped() {
         assert_eq!(
@@ -752,10 +805,10 @@ mod tests {
     #[test]
     fn a_skip_that_does_not_compile_fails_the_comparison() {
         let no = headers(&[]);
-        let (a, b) = (resp(200, &no, r#"{"t":1}"#), resp(500, &no, r#"{"t":2}"#));
+        let (a, b) = (resp(200, &no, r#"{"t":1}"#), resp(201, &no, r#"{"t":2}"#));
         let found = diffs(Strictness::Exact, &a, &b, &paths(&[".x["]));
         assert_eq!(found.len(), 2, "{found:?}");
-        assert_eq!(found[0], Status { a: 200, b: 500 });
+        assert_eq!(found[0], Status { a: 200, b: 201 });
         assert!(
             matches!(&found[1], Skip { entry, stopped_ms: None, .. } if entry == ".x["),
             "{found:?}"
@@ -790,7 +843,11 @@ mod tests {
         let plain = |s: &str| s.to_string();
         let line = |d: Difference| d.line(["v1", "v2"], &plain);
         let at = |s: &str| s.to_string();
-        assert_eq!(line(Status { a: 404, b: 204 }), "status differs: 404 vs 204");
+        assert_eq!(line(Status { a: 201, b: 200 }), "status differs: 201 vs 200");
+        assert_eq!(
+            line(Status { a: 404, b: 204 }),
+            "status differs: 404 vs 204, headers and body not compared"
+        );
         assert_eq!(
             line(header("cache-control", Some("no-store"), Some("max-age=60"))),
             "header cache-control differs: no-store vs max-age=60"
@@ -876,7 +933,7 @@ mod tests {
 
     #[test]
     fn under_lines_give_one_line_a_kind_with_a_count() {
-        let mut differences = vec![Status { a: 404, b: 204 }];
+        let mut differences = vec![Status { a: 200, b: 204 }];
         for name in ["x-a", "x-b", "x-c"] {
             differences.push(header(name, Some("1"), Some("2")));
         }
@@ -888,7 +945,7 @@ mod tests {
         assert_eq!(
             under_lines(&c, ["v1", "v2"], &|s| s.to_string()),
             [
-                "status differs: 404 vs 204",
+                "status differs: 200 vs 204",
                 "header x-a differs: 1 vs 2 (and 2 more)",
                 "body differs at .items[0] (and 6 more)",
             ]
@@ -908,11 +965,11 @@ mod tests {
         let (a, b): (Vec<_>, Vec<_>) = (0..120)
             .map(|n| ((format!("x-{n}"), b"1".to_vec()), (format!("x-{n}"), b"2".to_vec())))
             .unzip();
-        let c = compare(Strictness::Exact, &resp(200, &a, ""), &resp(500, &b, ""), &none(), LIMIT);
+        let c = compare(Strictness::Exact, &resp(200, &a, ""), &resp(201, &b, ""), &none(), LIMIT);
         assert_eq!((c.differences.len(), c.more), (100, 21));
         assert_eq!(
             under_lines(&c, ["v1", "v2"], &|s| s.to_string()),
-            ["status differs: 200 vs 500", "header x-0 differs: 1 vs 2 (and 119 more)"]
+            ["status differs: 200 vs 201", "header x-0 differs: 1 vs 2 (and 119 more)"]
         );
         assert!(Comparison::default().is_match());
         assert!(under_lines(&Comparison::default(), ["v1", "v2"], &|s| s.to_string()).is_empty());
@@ -960,7 +1017,7 @@ mod tests {
     /// them, each count the one its line under the row gives.
     #[test]
     fn a_summary_counts_as_the_lines_under_the_row_do() {
-        let mut differences = vec![Status { a: 404, b: 204 }];
+        let mut differences = vec![Status { a: 200, b: 204 }];
         for name in ["x-a", "x-b", "x-c"] {
             differences.push(header(name, Some("1"), Some("2")));
         }
@@ -994,7 +1051,7 @@ mod tests {
                 .unzip()
         };
         let (a, b) = wide(120);
-        let c = compare(Strictness::Exact, &resp(200, &a, ""), &resp(500, &b, ""), &none(), LIMIT);
+        let c = compare(Strictness::Exact, &resp(200, &a, ""), &resp(201, &b, ""), &none(), LIMIT);
         assert_eq!(summary(&c), "status, 120 headers");
 
         // The headers fill the cap and the body differs too: none of the
@@ -1006,7 +1063,7 @@ mod tests {
         let (a, b) = wide(150);
         let (ba, bb) = (fields(0), fields(1));
         let c =
-            compare(Strictness::Exact, &resp(200, &a, &ba), &resp(500, &b, &bb), &none(), LIMIT);
+            compare(Strictness::Exact, &resp(200, &a, &ba), &resp(201, &b, &bb), &none(), LIMIT);
         assert_eq!((c.differences.len(), c.more, c.more_headers), (100, 101, 51));
         assert_eq!(summary(&c), "status, 150 headers, 50 more");
         // The line under the row still takes them all, as it names no kind.
