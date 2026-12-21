@@ -175,8 +175,17 @@ impl App {
         let regated = self.reraise_startup_config_gate();
         let asked = self.raise_keymap_choice();
         // The pointer may have left its token, or come back to it: the
-        // tooltip's wait restarts here, not at the next tick (#233).
-        let tipped = self.track_tip_dwells(std::time::Instant::now());
+        // tooltip's wait restarts here, not at the next tick (#233). A bare
+        // move off the tip leaves it up for a moment; any other event ends
+        // that (#360).
+        let now = std::time::Instant::now();
+        let mut tipped = false;
+        if m.kind == MouseEventKind::Moved {
+            self.linger_left_tip(now);
+        } else {
+            tipped = self.end_tip_linger();
+        }
+        tipped |= self.track_tip_dwells(now);
         changed || ended || noted || regated || asked || disarmed || tipped || unselected || handed
     }
 

@@ -59,6 +59,14 @@ const CARET_TIP_DWELL: Duration = Duration::from_millis(200);
 /// caret there, whose own dwell raises the tip (#135).
 const POINTER_TIP_DWELL: Duration = Duration::from_millis(500);
 
+/// How long the tooltip stays up once the pointer has moved off both its
+/// token and its panel (task #360). The panel is wider than its token and
+/// its pills sit at its right end, so the way to them often crosses the
+/// row beside the token. A time, not a larger area around the two: that
+/// would keep the tip up for as long as the pointer stays beside the
+/// token.
+const POINTER_TIP_GRACE: Duration = Duration::from_millis(500);
+
 /// One thing that must stay put for a while before it counts: the token
 /// the caret rests in, or the drawn token the pointer rests on. The
 /// variable tooltip opens once its dwell is done, so a caret or pointer
@@ -97,6 +105,13 @@ impl<T: PartialEq> Dwell<T> {
             }
             _ => false,
         }
+    }
+
+    /// Puts `t` at rest with its dwell already done: the tooltip was up
+    /// all along, so coming back to it is no new wait.
+    fn resume(&mut self, t: T, now: Instant) {
+        self.on = Some((t, now));
+        self.done = true;
     }
 
     /// What has rested past its dwell, if anything.
@@ -457,6 +472,10 @@ pub struct App {
     /// The drawn token (name and rect) the pointer is resting on; its
     /// tooltip appears once it has rested [`POINTER_TIP_DWELL`] (#233).
     pointer_dwell: Dwell<TokenTip>,
+    /// The tip the pointer has just moved off, and when: it stays up for
+    /// [`POINTER_TIP_GRACE`], so the pointer can cross a gap on its way
+    /// to the panel (#360). `None` while the pointer is on the tip.
+    tip_linger: Option<(TokenTip, Instant)>,
     /// The secret the tooltip is showing unmasked (its `reveal` toggle):
     /// the token's name *and* the value revealed, so a different secret
     /// under the same name (another environment's, after a cycle) comes
@@ -2148,6 +2167,7 @@ impl App {
             url_well_hovered: false,
             caret_dwell: Dwell::default(),
             pointer_dwell: Dwell::default(),
+            tip_linger: None,
             tip_revealed: None,
             drag: None,
             text_drag: None,
@@ -3172,14 +3192,48 @@ impl App {
     /// alone: after every mouse event and every drawn frame
     /// (`resync_hover`), so a pointer that leaves a token and comes back
     /// between two ticks waits again; and on every `Tick`, which finishes
-    /// a dwell. Returns whether the tooltip's visibility could have
-    /// changed, so the caller redraws.
+    /// a dwell. The lingering tip's grace ends here too (#360). Returns
+    /// whether the tooltip's visibility could have changed, so the caller
+    /// redraws.
     pub(crate) fn track_tip_dwells(&mut self, now: Instant) -> bool {
         let caret = self.caret_tip_allowed().then(|| self.editor.caret_token()).flatten();
         let pointer = self.pointer_rests_on_in(&self.hits);
+        let mut linger_ended = false;
+        if let Some((tip, since)) = self.tip_linger.take()
+            && self.drawn_tip.as_ref() == Some(&tip)
+        {
+            // Back on the tip counts whatever the clock says: it is still
+            // on the screen.
+            if pointer.as_ref() == Some(&tip) {
+                self.pointer_dwell.resume(tip, now);
+            } else if now.saturating_duration_since(since) >= POINTER_TIP_GRACE {
+                linger_ended = true;
+            } else {
+                self.tip_linger = Some((tip, since));
+            }
+        }
         let caret_changed = self.caret_dwell.track(caret, now, CARET_TIP_DWELL);
         let pointer_changed = self.pointer_dwell.track(pointer, now, POINTER_TIP_DWELL);
-        caret_changed || pointer_changed
+        caret_changed || pointer_changed || linger_ended
+    }
+
+    /// Starts the grace of the tip the pointer has just moved off, if it
+    /// was on the drawn one (#360). Called for a bare move, before
+    /// [`Self::track_tip_dwells`] forgets what the pointer was on.
+    pub(crate) fn linger_left_tip(&mut self, now: Instant) {
+        let Some(tip) = &self.drawn_tip else { return };
+        let was_on = self.pointer_dwell.on.as_ref().is_some_and(|(on, _)| on == tip);
+        if was_on && self.pointer_rests_on_in(&self.hits).as_ref() != Some(tip) {
+            self.tip_linger = Some((tip.clone(), now));
+        }
+    }
+
+    /// Ends a lingering tip's grace now. The grace is for a mouse on its
+    /// way to the panel: a key, a paste, a press or the wheel means the
+    /// user is doing something else, which the tip must not cover (#360).
+    /// Returns whether there was one, so the caller redraws.
+    pub(crate) fn end_tip_linger(&mut self) -> bool {
+        self.tip_linger.take().is_some()
     }
 
     /// The token the pointer rests on, as `hits` shows it: what the
@@ -3204,15 +3258,19 @@ impl App {
         hits.var_token_at(x, y).map(|(name, anchor)| TokenTip { name: name.to_string(), anchor })
     }
 
-    /// Runs both tooltip dwells out, as if the caret and the pointer had
-    /// rested where they are (against the last drawn frame) for a second:
-    /// tests raise a resting tip without sleeping.
+    /// Runs both tooltip dwells and a lingering tip's grace out, as if the
+    /// caret and the pointer had rested where they are (against the last
+    /// drawn frame) for a second: tests raise a resting tip without
+    /// sleeping.
     #[cfg(any(test, feature = "test-util"))]
     pub fn run_out_tip_dwells(&mut self) {
         let now = Instant::now();
         self.track_tip_dwells(now);
         self.caret_dwell.backdate(Duration::from_secs(1));
         self.pointer_dwell.backdate(Duration::from_secs(1));
+        if let Some((_, since)) = &mut self.tip_linger {
+            *since -= Duration::from_secs(1);
+        }
         self.track_tip_dwells(now);
     }
 
@@ -3221,8 +3279,9 @@ impl App {
     /// still drawn at the very anchor the tip was raised at, so the tip
     /// closes by itself once the token leaves the screen or moves), else
     /// the token the pointer has rested on for [`POINTER_TIP_DWELL`]
-    /// (#233), else the one the caret has been resting in for
-    /// [`CARET_TIP_DWELL`].
+    /// (#233), else the tip the pointer moved off less than
+    /// [`POINTER_TIP_GRACE`] ago (#360), else the one the caret has been
+    /// resting in for [`CARET_TIP_DWELL`].
     /// Suppressed while a modal is up: the tooltip draws above everything
     /// else, and must not float over a dialog.
     pub fn var_token_tip(&self) -> Option<TokenTip> {
@@ -3241,13 +3300,21 @@ impl App {
             return hits.var_token_drawn_at(held.anchor, &held.name).then(|| held.clone());
         }
         // Read against what the pointer rests on in this frame, not the
-        // dwell's alone (the last frame's): a pointer that has left its
-        // token, or a token that moved out from under it, closes the tip
-        // now rather than at the next tick.
+        // dwell's alone (the last frame's): a token that moved out from
+        // under the pointer closes the tip now rather than at the next
+        // tick.
         if let Some(on) = self.pointer_rests_on_in(hits)
             && self.pointer_dwell.done_on() == Some(&on)
         {
             return Some(on);
+        }
+        // The tip the pointer has just moved off, while its token is
+        // still drawn where it was.
+        if let Some((tip, _)) = &self.tip_linger
+            && self.drawn_tip.as_ref() == Some(tip)
+            && hits.var_token_drawn_at(tip.anchor, &tip.name)
+        {
+            return Some(tip.clone());
         }
         self.caret_tip_in(hits)
     }
@@ -12025,7 +12092,8 @@ impl App {
         // line to the keyboard cursor's input, as a key does, one on the
         // edit flag's waiting screen included.
         let handed = !std::mem::replace(&mut self.hint_from_keys, true);
-        self.paste_text(text) || handed
+        let unlingered = self.end_tip_linger();
+        self.paste_text(text) || handed || unlingered
     }
 
     /// Routes pasted text — read from the OS clipboard by `Action::Paste`
@@ -12780,6 +12848,9 @@ impl App {
         if self.edit_block.is_some() && self.modals.is_empty() {
             return self.blocked_key(ev) || handed;
         }
+        // Before the key runs, so the caret's tooltip and its keys are not
+        // held back by a tip the pointer has left (#360).
+        let unlingered = self.end_tip_linger();
         // Where the keyboard is before this key (plan M4a Deviation 6).
         self.note_pane();
         // The field session catches up first with whatever moved the caret
@@ -12811,7 +12882,7 @@ impl App {
         // -- so the gate is re-checked at the event boundary too.
         let regated = self.reraise_startup_config_gate();
         let asked = self.raise_keymap_choice();
-        changed || ended || noted || regated || asked
+        changed || ended || noted || regated || asked || unlingered
     }
 
     /// Whether a quit asked now is refused: while any dialog is open (task
