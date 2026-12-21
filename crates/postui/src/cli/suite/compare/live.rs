@@ -316,7 +316,9 @@ impl<W: Write> CompareLive<W> {
 /// The screen rows `text`, unpainted, takes on a terminal `cols` wide,
 /// where it wraps: one at least, for an empty line. A grapheme that doesn't
 /// fit in what is left of a row starts the next, as a terminal puts a wide
-/// one that would straddle the last column.
+/// one that would straddle the last column. `text` is a line painted from
+/// [`Seg`]s, whose text [`Seg::new`] made [`printable`]: it holds no tab or
+/// other control character.
 fn screen_rows(text: &str, cols: usize) -> usize {
     let (mut rows, mut col) = (1, 0);
     for (_, _, w) in graphemes(text) {
@@ -865,6 +867,25 @@ mod tests {
                 assert_eq!(screen_rows(line, cols), taken, "{case}: {line:?}");
             }
         }
+    }
+
+    /// #358 (H4): a tab in a line under a row, as in a TOML error quoting a
+    /// line indented with one, reaches neither the count nor the terminal:
+    /// it is printed as `?`, one column, and counted so.
+    #[test]
+    fn a_tab_under_a_row_is_counted_as_it_is_printed() {
+        let mut results = troubled();
+        let broken = &mut results[3].sides;
+        let error = "main/req-03.toml: TOML parse error\n\tkey = 1\x1b[31m";
+        for side in broken.iter_mut() {
+            side.error = Some(error.into());
+        }
+        let (finals, text) = run_of(false, 60, results);
+        assert!(!text.contains('\t') && !text.contains("\x1b[31m"), "{text:?}");
+        let line = "      ?key = 1?[31m";
+        assert_eq!(finals.last().map(String::as_str), Some(line), "{finals:#?}");
+        assert!(text.contains(&format!("{line}\r\n")), "{text:?}");
+        assert_eq!(screen_rows(line, 60), 1);
     }
 
     /// #358 (H4): the screen rows a line takes, as a terminal wraps it.
