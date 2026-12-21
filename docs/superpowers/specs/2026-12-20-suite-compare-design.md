@@ -699,9 +699,9 @@ main
   | # | Rule | From |
   |---|---|---|
   | H1 | The column header is printed once, for good, at the top of the table: under the header line and its blank line, over the list's first line. A run with no request has none, as before | you: "Just put a header at the top of the table" |
-  | H2 | While that header is on screen the band has no column header: the rows still going are right under the rows printed for good | you: "I don't like how the headers move with the requests" |
+  | H2 | While that header is on screen the band has no column header: the rows still going are right under the rows printed for good. Except where H4 can't tell whether it is still on screen: then the copy comes early | you: "I don't like how the headers move with the requests"; the exception: mine (review round 4) |
   | H3 | Once it has scrolled off the screen, a copy heads the band for the rest of the run, with a blank line above it and one below | you: "just write a new header line or something that sticks. And put some space around it so you can actually see it in the middle of the rows"; the copy being the whole column header, one blank line each side: mine |
-  | H4 | Off the screen means: the screen rows from the top header's first line down, through the lines printed for good and the band about to be drawn, are more than the terminal's rows less the cursor's line. A line under a row that wraps counts the rows it takes at the width it was printed at. Once off, it stays off: what scrolled away does not come back when the band shrinks | mine |
+  | H4 | Off the screen means it may be off: the screen rows from the top header's first line down, through the lines printed for good and the band about to be drawn, could be more than the terminal's rows less the cursor's line; or the terminal is narrower than a width lines were printed at. A line fitted to the width (a row, a column header line, a band line) is one row. A line under a row that wraps counts the most rows it could take at the width it was printed at: an ASCII character a column, any other two. Once off, it stays off: what scrolled away does not come back when the band shrinks. The count errs early: the copy can come while the top header is still on the screen (review round 4, the dated note under this table) | mine |
   | H5 | A short terminal: the copy's two blank lines give way together first, then its lines from the last, on the lines the band has past a row, `… N more`, its blank line and the bars (#354's rule) | mine |
   | H6 | At the finish the copy goes with the band. Nothing is printed under the rows: the blank line and the totals follow them | mine, from "Just put a header at the top of the table" |
   | H7 | The column header is lines of their own, laid out on their own terms across the terminal's full width: each line's name, side A's value, `│`, side B's value. Nothing in it is sized to the table's columns, and nothing in the table's layout is sized by it. Every value is in full; a line is cut with `…` only where it would run past the terminal's edge, each side then keeping at least half of the room. Both sides' values show whatever columns the rows leave out; the `hidden for width` note still says which. The five-line cap and `… N more` stay | you: "why are we looking at the table columns widths at all?", "just make the header rows full width" (the dated paragraph under this table); how the width is split, the alignment within its own lines, both values over hidden columns: mine. Was: side B's value cut to its cell (mine, reversed) |
@@ -752,17 +752,47 @@ main
     scroll region under it, and xterm and the terminals that follow it
     keep no scrollback for lines scrolled out of a region that doesn't
     start at the top line, so the finished rows would be lost.
-  - **What it costs:** a terminal resized mid-run makes the count wrong
-    for the lines printed before, so the copy can come a little early or
-    late. The header at the top is laid out for the width at the start,
-    as every line printed for good keeps the width it was printed at. On
-    a long run the finished screen shows no column header; the table's is
-    at its top, in the scrollback.
+  - **What it costs:** the header at the top is laid out for the width at
+    the start, as every line printed for good keeps the width it was
+    printed at. On a long run the finished screen shows no column header;
+    the table's is at its top, in the scrollback.
+  - *2026-12-21, #358 review round 4: the count errs early, never late.*
+    Rounds 1, 2 and 4 each found a line the count took as fewer screen
+    rows than the terminal gave it (a wide character on the last column,
+    a tab, a ZWJ family that tmux and older terminals draw by the
+    character, and lines printed before the terminal was made narrower,
+    which Ghostty, kitty and iTerm2 wrap again). Too few rows counted
+    means the top header leaves the screen with no copy yet, which H3
+    exists to prevent. The view can't see how a terminal draws or wraps
+    again, so H4 no longer tries to count exactly (mine):
+    - A line under a row counts the most rows it could take: two columns
+      for every character past ASCII, the most a terminal gives one, and
+      one for an ASCII character, which every terminal gives one. A line
+      of ASCII is counted exactly.
+    - A terminal made narrower than a width lines were printed at brings
+      the copy at the next redraw, for the rest of the run. Made wider,
+      nothing printed takes more rows than before, so the count stands.
+    - A line fitted to the width (a row, a line of the column header, a
+      band line) counts one row, as the band's redraw does when it moves
+      back up over the band: a terminal that drew those wider would break
+      the band first.
+
+    Cost: the copy can come while the header at the top is still on the
+    screen, so for a while both show: a run whose lines under the rows
+    hold non-ASCII text gets it a little early, and so does one whose
+    terminal is made narrower, even one that doesn't wrap again (xterm
+    cuts the lines instead). Not taken: a cursor position query (DSR)
+    after each redraw. It needs stdin read while the run goes, and an
+    answer from every terminal on every tick, and it gives the cursor's
+    row, not where the top header went: once a terminal has wrapped
+    again, that row says nothing about the lines above it.
   - **Tests:** `the_column_header_is_at_the_top_of_the_table` (H1, H2,
     H6), `a_copy_heads_the_band_once_the_top_one_scrolls_off` (H3, H4),
     `lines_under_rows_count_the_rows_they_wrap_to` and
     `screen_rows_wrap_as_a_terminal_does` (H4, a wide character on a
-    row's last column going to the next row),
+    row's last column going to the next row, two columns past ASCII),
+    `lines_under_rows_count_at_least_the_rows_a_terminal_takes` and
+    `a_narrower_terminal_brings_the_copy` (H4, review round 4),
     `a_short_terminal_shows_the_copy_it_has_lines_for` (H5),
     `the_column_header_shows_its_values_in_full`,
     `the_column_header_is_not_laid_out_by_the_rows`,
@@ -1191,9 +1221,12 @@ Added with task #358 (§11, H1 to H8), 2026-12-21:
 24. The copy at the head of the band is the whole column header, not its
     first line alone, with one blank line above it and one below (H3).
 25. The top header counts as scrolled off once the screen rows from its
-    first line through the band are more than the terminal's rows less
-    one, wrapped lines counted as the rows they take; and it stays off
-    (H4). No cursor query.
+    first line through the band could be more than the terminal's rows
+    less one, a line under a row counted at the most rows it could take
+    (two columns for each character past ASCII), or once the terminal is
+    narrower than a width lines were printed at; and it stays off (H4).
+    No cursor query. Cost: the copy can come while the top header is
+    still on the screen, so both show for a while (review round 4).
 26. On a short terminal the copy's blank lines go first, both together
     (H5).
 27. Nothing is printed under the rows at the finish (H6).

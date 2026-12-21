@@ -20,7 +20,7 @@ use super::paint::{
     Layout, bar, floor, head_lines, header, heads, lead, row, side_totals, speed_totals, under,
 };
 use super::{ComparePlan, CompareReport, CompareResult, CompareWatch, Reported, Speed, at};
-use crate::ui::{cells, graphemes};
+use crate::ui::cells;
 use crossterm::cursor::{Hide, Show};
 use crossterm::queue;
 use postui_core::compare::Side;
@@ -46,12 +46,14 @@ pub(in crate::cli) struct CompareLive<W: Write> {
     /// width ([`columns`](Self::columns)).
     heads: Vec<(String, [String; 2])>,
     /// The screen rows from the first line of the column header at the top
-    /// of the table through the last line printed for good, a line that
-    /// wraps counted as the rows it took (#358, H4).
+    /// of the table through the last line printed for good, at least as
+    /// many as they took: a line that wraps counted at the most rows a
+    /// terminal could take for it (#358, H4).
     below_head: usize,
-    /// The column header at the top has scrolled off the screen: a copy
-    /// heads the band for the rest of the run. What scrolled away does not
-    /// come back, so it is never cleared.
+    /// The widest the terminal has been since `begin`, in columns.
+    widest: usize,
+    /// The column header at the top may have scrolled off the screen: a
+    /// copy heads the band for the rest of the run. It is never cleared.
     head_off: bool,
     /// What the rows' time column shows (#355).
     speed: Speed,
@@ -90,6 +92,7 @@ impl<W: Write> CompareLive<W> {
             floor: 0,
             heads: Vec::new(),
             below_head: 0,
+            widest: 0,
             head_off: false,
             speed: Speed::default(),
             total: 0,
@@ -183,18 +186,27 @@ impl<W: Write> CompareLive<W> {
     /// line too, so the message is printed whole somewhere.
     ///
     /// The band has a copy of the column header at its head once the one
-    /// at the top of the table is off the screen (#358, H4): once the rows
-    /// from its first line through the band would be more than the
-    /// terminal holds over the cursor's line. Where on the screen the run
+    /// at the top of the table may be off the screen (#358, H4): once the
+    /// rows from its first line through the band could be more than the
+    /// terminal holds over the cursor's line, or the terminal is narrower
+    /// than a width lines were printed at. Where on the screen the run
     /// began doesn't change that: until the output reaches the bottom
     /// nothing has scrolled, and after it the header's row is the screen's
-    /// height less that count.
+    /// height less that count. The view can't see how a terminal draws, so
+    /// it counts the most rows a line under a row could take, and the copy
+    /// may come while the header at the top is still on the screen.
     fn redraw(&mut self, end: Option<&[Vec<Seg>]>) {
         let mut buf = Vec::new();
         wipe(&mut buf, self.drawn);
         let now = Instant::now();
         let (cols, rows) = (self.size)();
         let (cols, rows) = (usize::from(cols), usize::from(rows));
+        // Narrower than a width something was printed at, the terminal may
+        // have wrapped those lines onto more rows than were counted.
+        if cols < self.widest {
+            self.head_off = true;
+        }
+        self.widest = self.widest.max(cols);
         let layout = self.layout(cols);
         for at in self.board.take_final() {
             let mut segs = self.row(at, layout, now);
@@ -208,9 +220,11 @@ impl<W: Write> CompareLive<W> {
                 let under = under(done, &self.labels, *depth, cut);
                 lines.extend(under.into_iter().map(|line| vec![line]));
             }
-            for segs in lines {
+            for (n, segs) in lines.into_iter().enumerate() {
                 let text = paint(&segs, false);
-                self.below_head += screen_rows(&text, cols);
+                // The row is fitted to the width: one screen row, as the
+                // band counts each of its lines. A line under it wraps.
+                self.below_head += if n == 0 { 1 } else { screen_rows(&text, cols) };
                 put(&mut buf, &paint(&segs, self.color));
                 #[cfg(test)]
                 self.finals.push(text);
@@ -316,15 +330,20 @@ impl<W: Write> CompareLive<W> {
     }
 }
 
-/// The screen rows `text`, unpainted, takes on a terminal `cols` wide,
-/// where it wraps: one at least, for an empty line. A grapheme that doesn't
-/// fit in what is left of a row starts the next, as a terminal puts a wide
-/// one that would straddle the last column. `text` is a line painted from
+/// The most screen rows `text`, unpainted, can take on a terminal `cols`
+/// wide, where it wraps: one at least, for an empty line. Terminals differ
+/// on how wide they draw much of Unicode (a ZWJ family, a flag, an emoji
+/// with VS16, an East Asian ambiguous character), so each character past
+/// ASCII is counted two columns, the most a terminal draws one, and an
+/// ASCII one a column, as every terminal draws it. One that doesn't fit in
+/// what is left of a row starts the next, as a terminal puts a wide one
+/// that would straddle the last column. `text` is a line painted from
 /// [`Seg`]s, whose text [`Seg::new`] made [`printable`]: it holds no tab or
 /// other control character.
 fn screen_rows(text: &str, cols: usize) -> usize {
     let (mut rows, mut col) = (1, 0);
-    for (_, _, w) in graphemes(text) {
+    for c in text.chars() {
+        let w = if c.is_ascii() { 1 } else { 2 };
         if col > 0 && col + w > cols {
             rows += 1;
             col = 0;
@@ -352,6 +371,7 @@ impl<W: Write> CompareWatch for CompareLive<W> {
         put(&mut buf, &paint(&header(plan), self.color));
         put(&mut buf, "");
         let cols = usize::from((self.size)().0);
+        self.widest = cols;
         for mut line in self.columns(self.layout(cols), cols) {
             fit(&mut line, cols);
             put(&mut buf, &paint(&line, self.color));
@@ -621,7 +641,9 @@ mod tests {
     /// earlier output on its last (`at_bottom`). Only what the view writes
     /// is known: lines, carriage returns, line moves and clears, and the
     /// cursor codes; each character is as wide as [`cells`] says, a wide
-    /// one with no room left on its line going on the next.
+    /// one with no room left on its line going on the next, one of no
+    /// width left out. So it draws by the character, as tmux does: a ZWJ
+    /// family of three is six columns.
     fn screen(out: &[u8], cols: usize, rows: usize, at_bottom: bool) -> Vec<String> {
         let text = String::from_utf8(out.to_vec()).unwrap();
         let earlier = |_| if at_bottom { "earlier output".chars().collect() } else { Vec::new() };
@@ -665,6 +687,9 @@ mod tests {
                 c => {
                     // A character past the last column goes on the next line.
                     let w = cells(&c.to_string());
+                    if w == 0 {
+                        continue;
+                    }
                     if col + w > cols {
                         feed(&mut lines, &mut row);
                         col = 0;
@@ -695,12 +720,29 @@ mod tests {
     /// it has scrolled off and the copy heads the band, a blank line each
     /// side, until the finish. Gives whether the copy was drawn.
     fn header_once(live: &CompareLive<&mut Vec<u8>>, header: &str, cols: u16, rows: u16) -> bool {
+        header_shown(live, header, cols, rows, true)
+    }
+
+    /// [`header_once`], or with `once` false: `header` at least once on the
+    /// screen, the copy allowed to come while the one at the top is still
+    /// there, as it does where the view can't tell the rows a line takes.
+    fn header_shown(
+        live: &CompareLive<&mut Vec<u8>>,
+        header: &str,
+        cols: u16,
+        rows: u16,
+        once: bool,
+    ) -> bool {
         let (cols, rows) = (usize::from(cols), usize::from(rows));
         assert!(live.drawn < rows, "drew {}", live.drawn);
         for at_bottom in [false, true] {
             let shown = screen(live.out, cols, rows, at_bottom);
             let count = shown.iter().filter(|line| *line == header).count();
-            assert_eq!(count, 1, "{at_bottom}: {shown:#?}");
+            if once {
+                assert_eq!(count, 1, "{at_bottom}: {shown:#?}");
+            } else {
+                assert!(count >= 1, "{at_bottom}: {shown:#?}");
+            }
         }
         let band = band_lines(live);
         let copy = band.iter().filter(|line| *line == header).count();
@@ -891,7 +933,86 @@ mod tests {
         assert_eq!(screen_rows(line, 60), 1);
     }
 
-    /// #358 (H4): the screen rows a line takes, as a terminal wraps it.
+    /// #358 (H4), review round 4: a line under a row full of ZWJ families,
+    /// which this crate measures two columns each and a terminal that
+    /// draws by the character (tmux, an older one) six. The count is at
+    /// least the rows the terminal takes, so the header at the top never
+    /// leaves the screen before the copy comes; the copy may come early.
+    #[test]
+    fn lines_under_rows_count_at_least_the_rows_a_terminal_takes() {
+        let (cols, rows) = (60, 16);
+        let family = "👨\u{200d}👩\u{200d}👧";
+        let line = |index: usize| format!("body differs at .items[{index}] {}", family.repeat(10));
+        let differing = |index: usize| {
+            let line = line(index);
+            let differences = vec![ShownDifference {
+                kind: "body",
+                at: None,
+                a: None,
+                b: None,
+                line: line.clone(),
+            }];
+            let shown =
+                Shown { differences, more: 0, lines: vec![line], summary: "1 field".into() };
+            CompareResult { comparison: Some(shown), ..matched(index) }
+        };
+        // This crate's measure: one row; the terminal's: two.
+        let under = format!("      {}", line(0));
+        assert!(cells(&under) <= cols, "{under:?}");
+        let drawn = screen(under.as_bytes(), cols, 4, false);
+        assert!(!drawn[1].is_empty() && drawn[2].is_empty(), "{drawn:#?}");
+        let mut out = Vec::new();
+        let mut live = live(&mut out, false, cols as u16, rows);
+        live.begin(&ComparePlan { speed: Speed::Off, ..plan(6, 1) });
+        let header = top(&String::from_utf8(live.out.clone()).unwrap())[0].clone();
+        let mut copies = Vec::new();
+        for index in 0..6 {
+            for side in [Side::A, Side::B] {
+                live.started(side, index);
+                live.tick();
+                copies.push(header_shown(&live, &header, cols as u16, rows, false));
+                live.landed(side, index, &ok(index));
+            }
+            live.finished(index, &differing(index));
+            copies.push(header_shown(&live, &header, cols as u16, rows, false));
+        }
+        assert!(!copies[0] && *copies.last().unwrap(), "{copies:?}");
+    }
+
+    /// #358 (H4), review round 4: a terminal made narrower mid-run may
+    /// wrap what was printed at the wider width onto more rows, which the
+    /// count can't know, so the copy comes at the next redraw. Made wider,
+    /// nothing printed takes more rows than it did, and the count stands.
+    #[test]
+    fn a_narrower_terminal_brings_the_copy() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+        for (from, to, copy) in [(120, 60, true), (60, 120, false), (80, 80, false)] {
+            let size = Rc::new(Cell::new((from, 24)));
+            let mut out = Vec::new();
+            let shared = Rc::clone(&size);
+            let mut live = CompareLive::new(&mut out, false, Box::new(move || shared.get()));
+            live.begin(&plan(6, 1));
+            for index in 0..3 {
+                land(&mut live, Side::A, index);
+                land(&mut live, Side::B, index);
+            }
+            // The list fits either way: until the resize, no copy.
+            assert!(!live.head_off, "{from} to {to}");
+            size.set((to, 24));
+            live.tick();
+            assert_eq!(live.head_off, copy, "{from} to {to}");
+            assert_eq!(band_lines(&live).iter().any(|line| line == HEADER), copy, "{from} to {to}");
+            // Back to the width it began at: the copy stays, and from the
+            // wider one it comes.
+            size.set((from, 24));
+            live.tick();
+            assert_eq!(live.head_off, from != to, "{from} to {to}");
+        }
+    }
+
+    /// #358 (H4): the screen rows a line takes, as a terminal wraps it, and
+    /// past ASCII the most it could take: each character two columns.
     #[test]
     fn screen_rows_wrap_as_a_terminal_does() {
         for (text, cols, taken) in [
@@ -903,6 +1024,16 @@ mod tests {
             ("abcdefgh名", 10, 1),
             ("abcdefghi名abcdefgh", 10, 2),
             ("abcdefghi名abcdefghi", 10, 3),
+            // Drawn one column by most terminals, two by some.
+            ("abcdefgh│", 10, 1),
+            ("abcdefghi│", 10, 2),
+            // A ZWJ family of three: five characters, ten columns.
+            ("👨\u{200d}👩\u{200d}👧", 10, 1),
+            ("a👨\u{200d}👩\u{200d}👧", 10, 2),
+            // A heart with VS16, and an `e` with a combining accent.
+            ("abcdef❤\u{fe0f}", 10, 1),
+            ("abcdefg❤\u{fe0f}", 10, 2),
+            ("abcdefghe\u{301}", 10, 2),
         ] {
             assert_eq!(screen_rows(text, cols), taken, "{text:?} at {cols}");
         }
