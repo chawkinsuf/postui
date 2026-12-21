@@ -1534,7 +1534,7 @@ mod tests {
             [
                 "postui suite  env Prod ↔ Prod  space all  compare exact · 1 requests · one at a \
                  time each side",
-                "env  Prod │ Prod",
+                "  env                    Prod │ Prod",
             ]
         );
         let mut watch = Recorder::default();
@@ -1544,7 +1544,7 @@ mod tests {
             [
                 "postui suite  env Prod  space all  compare exact · 1 requests · one at a time \
                  each side",
-                "side  A │ B",
+                "  side                      A │ B",
             ]
         );
     }

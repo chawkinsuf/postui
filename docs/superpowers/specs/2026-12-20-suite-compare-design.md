@@ -430,8 +430,9 @@ main
   block). **A column header** heads the rows still going: one line for
   each thing that differs between the sides, its name on the left, side
   A's value over side A's cells, `│`, side B's value over side B's.
-  (Since #358 it is laid out on its own, not over the cells, and is no
-  longer at the head of the band: the last block of this section.)
+  (Since #358 it is no longer at the head of the band, and since #361 its
+  `│` is over the rows' with side A's value right-aligned up to it: the
+  last block of this section.)
 
   ```
   postui suite  env v1 ↔ v2  space all  region east ↔ west  var model  compare exact · 40 requests · 3 at a time each side
@@ -523,8 +524,8 @@ main
     ending in `…`. Side B's value comes last, so it can run on; it is
     clipped to the terminal's width. (Replaced by #358, H7 of the last
     block of this section, you: "why are we looking at the table columns
-    widths at all?": the column header is laid out on its own, the
-    terminal's full width, each value in full and cut only at the edge.) A
+    widths at all?": a value has the room on its side of the `│`, not its
+    cell's.) A
     column header line never wraps. On
     a terminal narrower than the rows, a band row's name is clipped as
     before, so there the rows no longer stand under the header. (Replaced
@@ -628,9 +629,8 @@ main
   widest indent and method; then side B's cells and then side A's are left out,
   the names taking back the room; and the column header ends in
   `hidden for width: …`. Each row is one line, its cells under the
-  column header's at every width. (Since #358 the column header is laid
-  out apart from the rows and keeps both values; only its note follows
-  the rows' layout: H7.) Before, a band row's name was cut by
+  column header's at every width. (Since #358 the column header keeps
+  both values; its `│` (#361) and its note follow the rows' layout: H7.) Before, a band row's name was cut by
   itself, so the `│` drifted from row to row, and a final row wrapped.
   - **What it costs:** a row printed for good is cut, not wrapped, so the
     time column, the description, a long name or side B's cells left out
@@ -680,13 +680,13 @@ main
   ```
   postui suite  env v1 ↔ v2  space all  compare exact · 40 requests · 3 at a time each side
 
-  env  v1 │ v2
+    env                              v1 │ v2
   main
     ✓ GET    Request 01  ✓ 200   52 ms  │ ✓ 200  502 ms  9.65× slower   match
     …
     ✓ GET    Request 14  ✓ 200   52 ms  │ ✓ 200  502 ms  9.65× slower   match
 
-  env  v1 │ v2
+    env                              v1 │ v2
 
     ⠹ GET    Request 15  ✓ 200   51 ms  │ ⠹      0.3 s
     · GET    Request 16  ·              │ ·
@@ -701,10 +701,10 @@ main
   | H1 | The column header is printed once, for good, at the top of the table: under the header line and its blank line, over the list's first line. A run with no request has none, as before | you: "Just put a header at the top of the table" |
   | H2 | While that header is on screen the band has no column header: the rows still going are right under the rows printed for good. Except where H4 can't tell whether it is still on screen: then the copy comes early | you: "I don't like how the headers move with the requests"; the exception: mine (review round 4) |
   | H3 | Once it has scrolled off the screen, a copy heads the band for the rest of the run, with a blank line above it and one below | you: "just write a new header line or something that sticks. And put some space around it so you can actually see it in the middle of the rows"; the copy being the whole column header, one blank line each side: mine |
-  | H4 | Off the screen means it may be off: the screen rows from the top header's first line down, through the lines printed for good and the band about to be drawn, could be more than the terminal's rows less the cursor's line; or the terminal is narrower than a width lines were printed at. A line fitted to the width (a row, a column header line, a band line) is one row. A line under a row that wraps counts the most rows it could take at the width it was printed at: an ASCII character a column, any other two. Once off, it stays off: what scrolled away does not come back when the band shrinks. The count errs early: the copy can come while the top header is still on the screen (review round 4, the dated note under this table) | mine |
+  | H4 | Off the screen means it may be off: the screen rows from the top header's first line down, through the lines printed for good and the band about to be drawn, could be more than the terminal's rows less the cursor's line; or the terminal is narrower than a width lines were printed at. A line fitted to the width (a row, a column header line, a band line) is one row. A line under a row that wraps counts the most rows it could take at the width it was printed at: an ASCII character a column, any other two. Once off, it stays off: what scrolled away does not come back when the band shrinks. The count errs early: the copy can come while the top header is still on the screen (review round 4, the dated note under this table). A terminal made wider brings the copy too, for the rest of the run, when that moves the rows' `│` (#361, H7) | mine |
   | H5 | A short terminal: the copy's two blank lines give way together first, then its lines from the last, on the lines the band has past a row, `… N more`, its blank line and the bars (#354's rule) | mine |
   | H6 | At the finish the copy goes with the band. Nothing is printed under the rows: the blank line and the totals follow them | mine, from "Just put a header at the top of the table" |
-  | H7 | The column header is lines of their own, laid out on their own terms across the terminal's full width: each line's name, side A's value, `│`, side B's value. Nothing in it is sized to the table's columns, and nothing in the table's layout is sized by it. Every value is in full; a line is cut with `…` only where it would run past the terminal's edge, each side then keeping at least half of the room. Both sides' values show whatever columns the rows leave out; the `hidden for width` note still says which. The five-line cap and `… N more` stay | you: "why are we looking at the table columns widths at all?", "just make the header rows full width" (the dated paragraph under this table); how the width is split, the alignment within its own lines, both values over hidden columns: mine. Was: side B's value cut to its cell (mine, reversed) |
+  | H7 | The column header's `│` is in the screen column of the `│` in the table rows drawn with it, on every line of the header at the top and of the copy. Side A's value is right-aligned up to it, side B's left-aligned after it, and the lines' names are a left-aligned column at the far left, starting in column 2. The bar's place comes from the rows' layout. A value is not held to its cell: side A's has all the room left of the bar but its own line's name, side B's all the terminal has right of it. The room left of the bar follows the request names as the rows show them. Where a line's name and side A's value need more, the rows' cells and the bar move right together by what is needed, at most ten columns and only into spare width (with `--brief` a description's room is not spare; without, it is); the blank columns go between the request name and side A's cell, which keeps its gap to the bar. The header changes nothing else in the table's layout: no column is hidden, no request name shortened. Only where a side's room is still too little is anything cut, each line by itself: left of the bar the name first, down to a third of the room, at its end, then the value. A value, side A's or side B's, is cut with one `…` in its middle, its start and end kept. Over rows with no `│` (side B's cells hidden for width) the lines have the same form, cut the same way, around one bar of their own. Both sides' values show whatever columns the rows leave out; the `hidden for width` note still says which. The five-line cap and `… N more`, in the names' column, stay | you (#361): "clearly the \| in the header should be aligned with the \| in the table", "the left column should be right aligned and the right column should be left aligned", "but before you align then, the \| has to be lined up", and the names "like a label column", "to the left"; the move: you (#361), "maybe we could move the center line over just a bit too if there is room", and the cell "should probably stay right aligned if it moves"; ten columns and what counts as spare: mine; the cut in the middle: mine (approved), #361, "A"; you (#358): "there is no reason to take the columns into account at all for size or pushing anything", "just make the header rows full width" (reversed by #361 for the one bounded move); column 2, what is cut first, the form over rows with no `│` and the place of `… N more`: mine. Was: laid out on its own terms, the bar where its own values put it (mine, reversed by #361), and before that side B's value cut to its cell (mine, reversed by #358) |
   | H8 | The plain text and the JSON are unchanged: the plain text's label line was already over its rows, and nothing in it scrolls | mine |
 
   - *2026-12-21, #358, the answer to review block 1* (comment 1590 asked
@@ -723,20 +723,130 @@ main
     ellipsis was for a value too long for the screen, not for the table's
     cells. Options 1A to 1C of comment 1590 are dropped. The table's
     layout (`paint::Layout::fit`, #356's give-way order) is sized from the
-    rows alone, as it was; the column header never took part in it.
+    rows alone, as it was; the column header never took part in it. (Since
+    #361 it can move the rows' cells a few columns right into spare width:
+    the next paragraph.)
+
+    (The sample that stood here had the header's `│` where its own values
+    put it. #361, the next paragraph, has the layout as it is.)
+
+  - *2026-12-21, task #361: the header's `│` lines up with the rows'.*
+    #358's first H7 read "just make the header rows full width" as a
+    header that ignores the rows altogether, so its `│` stood wherever its
+    own values put it. The user, in chat: "lol you still missed the mark
+    with the last header update. while i said dont worry about the column
+    sizes or shift columns, clearly the | in the header should be aligned
+    with the | in the table"; then "the left column should be right
+    aligned and the right column should be left aligned"; "but before you
+    align then, the | has to be lined up"; and on the names, a "label
+    column", "to the left" (you). H7 is rewritten above. What #358 asked
+    for holds, but for the one bounded move below: the header never hides,
+    widens or narrows the table's columns, and no value is cut to its
+    cell's 14 columns.
 
     ```
-    postui suite  env staging-eu-west-blue ↔ staging-eu-west-green  space all  compare exact · 40 requests · 3 at a time each side
+    postui suite  env staging-eu-west-blue ↔ staging-eu-west-green  space all  region east ↔ west  compare exact · 40 requests · 3 at a time each side
 
-       env  staging-eu-west-blue │ staging-eu-west-green
-    region  east                 │ west
+      env            staging-eu-west-blue │ staging-eu-west-green
+      region                         east │ west
     main
       ✓ GET    Request 01  ✓ 200   52 ms  │ ✓ 200  502 ms  9.65× slower   match
     ```
 
-    On a terminal 44 columns wide the `env` line alone reads
-    `env  staging-eu-west-b… │ staging-eu-west-g…`: each side keeps half
-    of what the name and the gaps leave.
+    - **The room left of the bar** (mine) is what the names' indent of two
+      columns and a gap of at least two leave. Each line shares it out by
+      itself: a long name on one line takes nothing from a long value on
+      another. A line's own name and value that don't both fit there: the
+      name is cut first, but keeps a third of the room, then the value.
+      The header line has both in full.
+    - **A side A value too long for that room** (2026-12-21). With requests
+      one level deep named like `req-00`, the `env` line leaves side A 26
+      columns, two short of `customer-portal-staging-blue`, on a terminal
+      of any width. Review rounds 2 and 3 raised it, and comment 1604 asked
+      whether to cut the middle (A), cut the end (B) or give the label a
+      line of its own (C). The user, in chat, in full: "A. maybe we could
+      move the center line over just a bit too if there is room". The cut
+      in the middle is mine (approved); moving the line is the user's
+      (you), and reverses #358's "there is no reason to take the columns
+      into account at all for size or pushing anything" for this one
+      bounded case. At 90 columns the `│` moves two and the value is
+      whole; at 73 nothing is spare and it is cut:
+
+      ```
+        env  customer-portal-staging-blue │ customer-portal-staging-green
+        ✓ GET    req-00    ✓ 200   52 ms  │ ✓ 200  502 ms   9.65× slower  match
+
+        env  customer-port…staging-blue │ customer-portal-staging-green
+        ✓ GET    req-00  ✓ 200   52 ms  │ ✓ 200  502 ms   9.65× slower  match
+      ```
+
+      - **How far** (`paint::Layout::shifted`): what the longest name and
+        side A value on one shown line need past the room there is, at most
+        ten columns (mine, for "just a bit"), and at most what is spare. A
+        value that needs more gets that much and is cut for the rest.
+      - **Where the blank columns go:** between the request name and side
+        A's cell, on every row alike, nested ones too. The user, in chat:
+        "i think the "✓ 200   52 ms" should probably stay right aligned if
+        it moves?" (you). So the cell keeps its gap to the `│` in every
+        state.
+      - **What is spare** (mine): columns past what the rows show at that
+        width through `differs`, and past side B's longest value in the
+        header. So the move hides no column, shortens no name, and takes
+        nothing from side B's value. With `--brief`, room for a description
+        as wide as `status, 10 headers, 10 fields` is kept after `differs`
+        as well, since there it is on no other line.
+      - **The widths** (amended in review round 4, mine; before, the
+        description kept its room without `--brief` too, and nothing moved
+        under 105 columns). With names like `req-00` and the values above,
+        the `│` starts to move at 74 columns and the value is whole from
+        75; with `--brief`, from 105 and 106. Without `--brief` it also
+        moves at 66 to 72 columns, where the time column is already left
+        out for width; at 73 that column is back and takes the room.
+      - **The cost:** a description, or a broken file's message, can be cut
+        up to ten columns sooner. Without `--brief` what differs, and a
+        message that was cut, are under the row once it is printed for
+        good; a finished row still in the band waits for that. With
+        `--brief` only a description longer than the one above, or a
+        message, is cut sooner.
+      - **None** when the values fit, or over rows with no `│`. The plain
+        text, `-o`'s file and the JSON have no such layout and are as they
+        were.
+      - It is worked out from the request list, what the header lists,
+        `--speed`, `--brief` and the terminal's width, so the top header, the copy,
+        the band's rows and the rows printed for good agree, and nothing
+        that lands moves it.
+    - **The cut in the middle** is measured in display columns between
+      graphemes, the start getting the odd column. The names (`env`,
+      `region`), the request names and the rest of a row are cut at the end
+      as before (mine). The cost: two values that differ only in the middle
+      can read alike when both are cut, as `acme-production-blue-eu-west-1-primary`
+      and its `teal` twin do at 60 columns. Side B's is cut only at the
+      terminal's edge, so that takes long names on a narrow terminal, and
+      the header line has both in full. No check for it (mine, review
+      round 4).
+    - **Side B's value** is cut at the terminal's edge alone.
+    - **Rows with no `│`** (mine): on a terminal so narrow that side B's
+      cells are hidden there is nothing to line up with. The lines keep
+      the same form around one bar of their own, and share the room left
+      of it the same way. The bar stands after the longest name and the
+      longest side A value side by side. Where side B's values need some
+      of that, it moves left until the fullest line's own name and value
+      just fit, and past that only as far as leaves a name and half of the
+      rest: 46 columns wide, the `env` line alone reads
+      `  env  staging-e…est-blue │ staging-e…st-green`.
+    - **When the rows' bar moves.** The rows' layout depends only on the
+      run's requests, what the header lists, `--speed`, `--brief` and the
+      terminal's width, all known before the header is printed, so nothing
+      that lands later moves the bar. Resizing the terminal can. The copy
+      is drawn with the band, from the same layout, so it always agrees
+      with the band's rows. Made narrower, the terminal brings the copy at
+      once (H4). Made wider, it brings the copy when that moves the rows'
+      bar, or gives them one (mine, review round 4; before, no copy came).
+      The header at the top and the rows already printed stay as they were,
+      so for a while both headers can show. When only the hidden columns
+      change and the bar stays, no copy comes: the top header's
+      `hidden for width` note is then the one for the width it was printed
+      at.
 
   - **Where on the screen the run began doesn't matter** to H4. Until
     the output reaches the screen's bottom nothing has scrolled and the
@@ -771,7 +881,8 @@ main
       of ASCII is counted exactly.
     - A terminal made narrower than a width lines were printed at brings
       the copy at the next redraw, for the rest of the run. Made wider,
-      nothing printed takes more rows than before, so the count stands.
+      nothing printed takes more rows than before, so the count stands
+      (since #361 the copy comes all the same if the rows' `│` moves).
     - A line fitted to the width (a row, a line of the column header, a
       band line) counts one row, as the band's redraw does when it moves
       back up over the band: a terminal that drew those wider would break
@@ -803,10 +914,21 @@ main
     `a_narrower_terminal_brings_the_copy` (H4, review round 4),
     `a_short_terminal_shows_the_copy_it_has_lines_for` (H5),
     `the_column_header_shows_its_values_in_full`,
-    `the_column_header_is_not_laid_out_by_the_rows`,
-    `the_column_header_and_the_rows_are_laid_out_apart` and
-    `the_column_header_keeps_to_a_narrow_terminal` (H7; the first was
-    `the_column_header_clips_to_its_columns`).
+    `the_column_headers_bar_is_the_rows_bar`,
+    `the_column_header_shares_the_room_left_of_the_bar`,
+    `the_column_headers_own_bar_leaves_no_line_room_unused`,
+    `the_copys_bar_is_the_rows_bar_through_a_resize`,
+    `rows_line_up_at_every_width`,
+    `the_column_header_keeps_to_a_narrow_terminal` (H7); its move:
+    `a_long_side_a_value_moves_the_bar_into_spare_width`,
+    `the_shift_takes_only_spare_width`,
+    `a_shifted_cell_keeps_its_gap_to_the_bar`,
+    `the_column_header_moves_the_rows_only_into_spare_width`,
+    `a_shift_cuts_only_a_description_said_under_its_row`,
+    `a_wider_terminal_that_moves_the_bar_brings_the_copy` and
+    `a_shifted_bar_is_in_one_column_all_run_long`; its cut:
+    `clip_middle_keeps_both_ends` and
+    `a_value_too_long_for_the_shift_is_cut_in_the_middle`.
 
 ## 12. Plain text and JSON
 
@@ -1142,7 +1264,7 @@ the live view; the picker; the docs.
 | C22 | Side labels are the environments' names when they differ, else `A` and `B` | mine |
 | C23 | The picker gets a Compare row and two-value rows stepped together or one side at a time; one selected side for the whole form, moved by Tab: both, B, A | you: "set them for both at once if they are the same or to test them individually if needed"; the one side and Tab's order: you (task #351, §13); the rest of the form: mine |
 | C24 | An ordinary run is unchanged | mine |
-| C25 | A column header over the two sides' cells says which side has which settings (#354) | you: "add a header to the columns when the suite compare is running so it's more clear which side is which settings"; at most a few lines ("set a limit for how many rows we show as a table header. Maybe 3 or 5?"), long names clipped ("just use an ellipsis if it's too long"; since task #358 only at the terminal's edge, the column header laid out on its own: "just make the header rows full width", H7), the header line unchanged ("leave the full header at the top even if it might repeat something in the table headers"): you; its lines, five as the limit and the plain text's label line: mine. Its place (task #358, §11 H1 to H8): at the top of the table, and a copy at the head of the band once that one has scrolled off, with a blank line each side (you: "Just put a header at the top of the table … just write a new header line or something that sticks. And put some space around it"; how scrolled off is told, the copy's form and nothing at the finish: mine); was the head of the band and under the rows at the finish (mine, not approved) |
+| C25 | A column header over the two sides' cells says which side has which settings (#354) | you: "add a header to the columns when the suite compare is running so it's more clear which side is which settings"; at most a few lines ("set a limit for how many rows we show as a table header. Maybe 3 or 5?"), long names clipped ("just use an ellipsis if it's too long"; since task #358 a value is not held to its cell: "just make the header rows full width"; since task #361 the header's `│` is in the rows' column: "clearly the \| in the header should be aligned with the \| in the table", H7), the header line unchanged ("leave the full header at the top even if it might repeat something in the table headers"): you; its lines, five as the limit and the plain text's label line: mine. Its place (task #358, §11 H1 to H8): at the top of the table, and a copy at the head of the band once that one has scrolled off, with a blank line each side (you: "Just put a header at the top of the table … just write a new header line or something that sticks. And put some space around it"; how scrolled off is told, the copy's form and nothing at the finish: mine); was the head of the band and under the rows at the finish (mine, not approved) |
 | C26 | A time column on each row and a line under the totals compare side B's time with side A's: a factor, a difference, both or none by `--speed`, default the factor; `equal` only when exactly equal (#355) | where: mine (approved), 1: A; both forms and the option: you, "A and B, an option for either or both or none i guess"; no band: you, "why not just always show x times slower / fast. if its exactly equal, it could say so."; the default: mine (approved), 1: A; the rest: mine (`2026-12-20-compare-response-time-design.md`) |
 | C27 | A row that differs says how much (`status, 1 header, 5 fields`); `--brief` prints the table only (task #353, `2026-12-20-compare-table-only-design.md`, T1 to T12) | you: "an option to just keep the simple table as the output instead of including the details of why they differ"; the rest as that spec's table says |
 | C28 | On a narrow terminal every compare run's rows line up, one line each, with `--brief` or without: what doesn't fit is left out whole, with a `hidden for width` note, as #353's T11 (task #356, §11). Names shrink to 12 columns of name before the time column is left out (amended 2026-12-20, #356 review round 2; cost: long names cut more often at 80 columns) | the rule for both: mine (approved), "Same as --brief"; you, on #353: "honestly, i might want that even without —brief."; names before the time column: mine (approved), "Names shrink first"; the 12: mine; the lines under a row left whole, the rest of the order and leaving the header line and totals as they are: mine |
@@ -1206,9 +1328,9 @@ longer mine alone:
 17. Reversed by task #358 (H7, you: "why are we looking at the table
     columns widths at all?"). Was: side A's value clipped to 14 columns
     and a name to the room left of the cells (my reading of "just use an
-    ellipsis"), and for a while side B's too. Now the column header is
-    laid out on its own, the terminal's full width, and a line is cut with
-    `…` only at the terminal's edge; it is still never wrapped.
+    ellipsis"), and for a while side B's too. Now each value has the room
+    on its side of the `│`, and is cut with `…` only where that is too
+    little (H7); a line is still never wrapped.
 18. The plain text gets a line of side labels over its rows, and nothing
     about picks or variables.
 19. Two environments with one display name are shown as two sides, the
@@ -1240,17 +1362,43 @@ Added with task #358 (§11, H1 to H8), 2026-12-21:
 27. Nothing is printed under the rows at the finish (H6).
 28. Reversed (H7, you). Was: side B's value keeps to its cell, as side
     A's.
-29. When a column header line doesn't fit the terminal, the names get
-    what the values leave them but at least a third of the room past the
-    gaps, and each side's value what the other leaves it but at least
-    half of the rest, so two values that start alike still read apart
-    (H7).
-30. The column header's names are right-aligned to the widest and side
-    A's values padded to the widest, so its `│` is in one column on its
-    own lines; it no longer stands over the rows' `│` (H7).
+29. Over rows with no `│`, when the column header's lines don't fit the
+    terminal, their one bar moves left for side B's values, but no
+    further than the fullest line's name and side A value need, or than
+    leaves a name (at most a third of the room past the gaps) and half of
+    the rest, so two values that start alike still read apart (H7).
+30. Reversed by task #361 (H7, you: "clearly the | in the header should
+    be aligned with the | in the table"). Was: the names right-aligned,
+    side A's values padded, and the `│` in one column on the header's own
+    lines but not over the rows'.
 31. The column header shows both sides' values whatever columns the rows
     leave out on a narrow terminal; only its `hidden for width: …` note
-    comes from the rows' layout (H7).
+    and its `│`'s place come from the rows' layout (H7).
+
+Added with task #361 (§11, H7), 2026-12-21:
+
+32. The names' column starts in display column 2, where the icon of a row
+    one level in is, and `… N more` stands in it.
+33. Left of the `│`, a name and a value on one line that don't both fit:
+    the name is cut first, down to a third of the room, then the value.
+    What the other lines hold doesn't count.
+34. Over rows with no `│` the lines keep the same form around a bar of
+    their own.
+35. A terminal made wider mid-run that moves the rows' `│` away from the
+    header already printed at the top brings the copy for the rest of the
+    run. Was: no copy (changed in review round 4).
+36. The rows' cells and the `│` move right at most ten columns for a long
+    side A value ("just a bit").
+37. Only spare width is used for that: the rows through `differs`, and side
+    B's longest value, keep their room first; with `--brief` so does a
+    description as wide as `status, 10 headers, 10 fields`. Cost: without
+    `--brief` the description on a row can be cut up to ten columns sooner
+    (what differs is under the row); with it, with short names nothing
+    moves on a terminal under 105 columns. (Changed in review round 4. Was:
+    the description's room kept without `--brief` too.)
+38. A value cut in the middle keeps as much of its end as of its start, the
+    odd column going to the start. Names keep the cut at the end. Two
+    values that differ only in the middle can read alike when both are cut.
 
 ## 19. Left to the builder
 

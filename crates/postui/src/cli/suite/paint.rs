@@ -7,7 +7,7 @@
 use super::super::checks::{ShownCheck, failure_lines, status_check, total_failed};
 use super::outline::Line;
 use super::{Plan, SuiteResult};
-use crate::ui::{cells, graphemes, take_cells};
+use crate::ui::{cells, ellipsize_start, graphemes, take_cells};
 use postui_core::compare::{short_size, three_digits};
 use postui_core::model::Method;
 use std::time::{Duration, Instant};
@@ -130,6 +130,20 @@ pub(super) fn clip(text: &str, cols: usize) -> String {
     }
     let kept = take_cells(text, cols.saturating_sub(1)).trim_end();
     if kept.is_empty() { String::new() } else { format!("{kept}…") }
+}
+
+/// [`clip`] from the middle: `text` cut to at most `cols` columns with its
+/// start and its end kept around one `…`, whole graphemes each side. The
+/// start gets the odd column. Empty when neither would keep anything.
+pub(super) fn clip_middle(text: &str, cols: usize) -> String {
+    if cells(text) <= cols {
+        return text.to_string();
+    }
+    let room = cols.saturating_sub(1);
+    let start = take_cells(text, room.div_ceil(2)).trim_end();
+    // What a wide character left of the start's half goes to the end.
+    let cut = format!("{start}{}", ellipsize_start(text, cols.saturating_sub(cells(start))));
+    if cut == "…" { String::new() } else { cut }
 }
 
 /// Shortens `segs` until they are at most `cols` wide. The segment with the
@@ -829,6 +843,33 @@ mod tests {
         assert_eq!(clip(name, 7), "名前の…");
         assert_eq!(clip(name, 8), "名前の…");
         assert_eq!(clip("🎉🎉🎉", 4), "🎉…");
+    }
+
+    /// #361: a middle cut keeps the start and the end, measured in display
+    /// columns between graphemes, and never exceeds the width.
+    #[test]
+    fn clip_middle_keeps_both_ends() {
+        let blue = "customer-portal-staging-blue";
+        assert_eq!(clip_middle(blue, 28), blue);
+        assert_eq!(clip_middle(blue, 25), "customer-por…staging-blue");
+        assert_eq!(clip_middle(blue, 26), "customer-port…staging-blue");
+        assert_eq!(clip_middle("abcdef", 3), "a…f");
+        assert_eq!(clip_middle("abcdef", 2), "a…");
+        assert_eq!(clip_middle("abcdef", 1), "");
+        assert_eq!(clip_middle("abcdef", 0), "");
+        let name = "名前のリクエスト";
+        assert_eq!(clip_middle(name, 9), "名前…スト");
+        // The column a wide character leaves of the start's half is the
+        // end's.
+        assert_eq!(clip_middle(name, 7), "名…スト");
+        assert_eq!(clip_middle(name, 2), "");
+        // A mark stays with its base, on either side.
+        assert_eq!(clip_middle("e\u{301}xxxxe\u{301}", 3), "e\u{301}…e\u{301}");
+        for text in [blue, name, "a 名b 前c のd", "🎉🎉👨‍👩‍👧🎉🎉"] {
+            for cols in 0..30 {
+                assert!(cells(&clip_middle(text, cols)) <= cols, "{text} {cols}");
+            }
+        }
     }
 
     #[test]
