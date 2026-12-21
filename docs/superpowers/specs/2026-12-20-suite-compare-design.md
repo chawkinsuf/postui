@@ -704,7 +704,7 @@ main
   | H4 | Off the screen means it may be off: the screen rows from the top header's first line down, through the lines printed for good and the band about to be drawn, could be more than the terminal's rows less the cursor's line; or the terminal is narrower than a width lines were printed at. A line fitted to the width (a row, a column header line, a band line) is one row. A line under a row that wraps counts the most rows it could take at the width it was printed at: an ASCII character a column, any other two. Once off, it stays off: what scrolled away does not come back when the band shrinks. The count errs early: the copy can come while the top header is still on the screen (review round 4, the dated note under this table) | mine |
   | H5 | A short terminal: the copy's two blank lines give way together first, then its lines from the last, on the lines the band has past a row, `… N more`, its blank line and the bars (#354's rule) | mine |
   | H6 | At the finish the copy goes with the band. Nothing is printed under the rows: the blank line and the totals follow them | mine, from "Just put a header at the top of the table" |
-  | H7 | The column header's `│` is in the screen column of the `│` in the table rows drawn with it, on every line of the header at the top and of the copy. Side A's value is right-aligned up to it, side B's left-aligned after it, and the lines' names are a left-aligned column at the far left, starting in column 2. The bar's place comes from the rows' layout, and nothing in the table's layout is sized or moved by the header. A value is not held to its cell: side A's has all the room left of the bar but its own line's name, side B's all the terminal has right of it. Only where that is too little is anything cut, with `…`, each line by itself: left of the bar the name first, down to a third of the room, then the value. Over rows with no `│` (side B's cells hidden for width) the lines have the same form, cut the same way, around one bar of their own. Both sides' values show whatever columns the rows leave out; the `hidden for width` note still says which. The five-line cap and `… N more`, in the names' column, stay | you (#361): "clearly the \| in the header should be aligned with the \| in the table", "the left column should be right aligned and the right column should be left aligned", "but before you align then, the \| has to be lined up", and the names "like a label column", "to the left"; you (#358): "there is no reason to take the columns into account at all for size or pushing anything", "just make the header rows full width"; column 2, the cutting, the form over rows with no `│` and the place of `… N more`: mine. Was: laid out on its own terms, the bar where its own values put it (mine, reversed by #361), and before that side B's value cut to its cell (mine, reversed by #358) |
+  | H7 | The column header's `│` is in the screen column of the `│` in the table rows drawn with it, on every line of the header at the top and of the copy. Side A's value is right-aligned up to it, side B's left-aligned after it, and the lines' names are a left-aligned column at the far left, starting in column 2. The bar's place comes from the rows' layout, and nothing in the table's layout is sized or moved by the header. A value is not held to its cell: side A's has all the room left of the bar but its own line's name, side B's all the terminal has right of it. The room left of the bar follows the request names as the rows show them, and a terminal wider than they need adds none: with short names a long side A value is cut on a wide terminal too. Only where a side's room is too little is anything cut, with `…`, each line by itself: left of the bar the name first, down to a third of the room, then the value. Over rows with no `│` (side B's cells hidden for width) the lines have the same form, cut the same way, around one bar of their own. Both sides' values show whatever columns the rows leave out; the `hidden for width` note still says which. The five-line cap and `… N more`, in the names' column, stay | you (#361): "clearly the \| in the header should be aligned with the \| in the table", "the left column should be right aligned and the right column should be left aligned", "but before you align then, the \| has to be lined up", and the names "like a label column", "to the left"; you (#358): "there is no reason to take the columns into account at all for size or pushing anything", "just make the header rows full width"; column 2, the cutting, the form over rows with no `│` and the place of `… N more`: mine. Was: laid out on its own terms, the bar where its own values put it (mine, reversed by #361), and before that side B's value cut to its cell (mine, reversed by #358) |
   | H8 | The plain text and the JSON are unchanged: the plain text's label line was already over its rows, and nothing in it scrolls | mine |
 
   - *2026-12-21, #358, the answer to review block 1* (comment 1590 asked
@@ -756,6 +756,13 @@ main
       another. A line's own name and value that don't both fit there: the
       name is cut first, but keeps a third of the room, then the value.
       The header line has both in full.
+    - **What it costs** (review round 2): the bar stands where the rows'
+      names put it, so a wider terminal gives side A no more room once the
+      names are whole. With requests one level deep named like `req-00`,
+      the `env` line leaves side A 26 columns, and
+      `customer-portal-staging-blue` reads `customer-portal-staging-b…` on
+      a terminal of 200. Before #361 it was whole there. Showing it whole
+      would take the bar off the rows' or move the table's columns.
     - **Side B's value** is cut at the terminal's edge alone.
     - **Rows with no `│`** (mine): on a terminal so narrow that side B's
       cells are hidden there is nothing to line up with. The lines keep
@@ -1300,7 +1307,8 @@ Added with task #361 (§11, H7), 2026-12-21:
     one level in is, and `… N more` stands in it.
 33. Left of the `│`, a name and a value on one line that don't both fit:
     the name is cut first, down to a third of the room, then the value.
-    What the other lines hold doesn't count.
+    What the other lines hold doesn't count. The room follows the request
+    names as the rows show them; a wider terminal than they need adds none.
 34. Over rows with no `│` the lines keep the same form around a bar of
     their own.
 35. A terminal made wider mid-run can move the rows' `│` away from the

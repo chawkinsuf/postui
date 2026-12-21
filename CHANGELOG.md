@@ -19,9 +19,12 @@ change the project file format.
   for each side. A header at the top of the table says which side is
   which: the two environments (or `A` and `B`), each selector whose pick
   differs and each variable only one side was given, five lines at most,
-  with its `│` over the rows' and each value in full where the terminal
-  has the room. Once it scrolls off the screen, a copy with a blank line
-  above and below it stays over the rows still to finish until the run is over. Each row says how
+  with its `│` over the rows'. Side A's values have the room left of that
+  `│`, which follows the request names, so with short names a long value
+  is cut with `…` on a wide terminal too; side B's are cut only at the
+  terminal's edge. Once it scrolls off the screen, a copy with a blank
+  line above and below it stays over the rows still to finish until the
+  run is over. Each row says how
   side B's time compares with side A's (`2.89× slower`), and a line under
   the totals says it over the whole run; `--speed diff` shows the
   difference instead (`+231 ms`), `--speed both` the two, `--speed none`

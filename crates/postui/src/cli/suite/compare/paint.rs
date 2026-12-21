@@ -32,7 +32,7 @@ const HEAD_CAP: usize = 5;
 
 /// The line above the list: the run, both sides, and how many go at once
 /// on each. It has in full what the column header ([`head_lines`]) cuts
-/// on a narrow terminal or leaves out past its cap.
+/// or leaves out past its cap.
 pub(super) fn header(plan: &ComparePlan) -> Vec<Seg> {
     let name = |name: &Option<String>| name.clone().unwrap_or_else(|| "(none)".to_string());
     let [a, b] = &plan.envs;
@@ -293,7 +293,10 @@ const HEAD_GAPS: [&str; 3] = ["  ", "  ", " │ "];
 /// nothing in it sizes or moves the table's columns (#358). So a value is
 /// not held to its side's cell: side A's has the room left of the bar but
 /// its own line's name, side B's all the terminal has after it, and one is
-/// cut, with `…`, only when that is too little.
+/// cut, with `…`, only when that is too little. The room left of the bar
+/// comes from the rows' lead, so with short request names a long side A
+/// value is cut on a wide terminal too: more room would move the bar off
+/// the rows' or the rows' columns with it.
 ///
 /// Over rows with no `│`, side B's cells left out for width, the lines have
 /// the same form around one `│` of their own ([`own_left`]). Both sides'

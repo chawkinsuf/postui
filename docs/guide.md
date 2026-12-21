@@ -284,11 +284,12 @@ main
   ✓ GET    Request 01  ✓ 200   52 ms  │ ✓ 200  502 ms   9.65× slower  match
 ```
 
-A value can be longer than its side's column; it is cut with `…` only when
-the terminal has no room for it on its side of the `│`. The first line of the
-run names each of them in full, side A left of each `↔`. Once the header
-scrolls off the screen, a copy with a blank line above and below it stays
-over the rows still to finish.
+A value can be longer than its side's column. Side A's has the room left of
+the `│`, which follows the request names: when they are short, a long value is
+cut with `…` however wide the terminal is. Side B's is cut only at the
+terminal's edge. The first line of the run names each of them in full, side A
+left of each `↔`. Once the header scrolls off the screen, a copy with a blank
+line above and below it stays over the rows still to finish.
 The totals end with each side's time over the requests that passed their
 checks on both sides.
 
