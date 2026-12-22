@@ -19,7 +19,8 @@ change the project file format.
   both sides pass their checks and the responses match. At a terminal both
   sides' columns fill in as their responses land, with a progress bar
   for each side. A side with no response says how it ended: `! timeout`,
-  `! no response` (the connection was refused or dropped) or `! not sent`
+  `! no response` (the connection was refused or dropped), `! redirect` (a
+  redirect that can't be followed) or `! not sent`
   (a variable has no value, for example). A header at the top of the table says which side is
   which: the two environments (or `A` and `B`), each selector whose pick
   differs and each variable only one side was given, five lines at most,

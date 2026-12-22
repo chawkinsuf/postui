@@ -26,6 +26,9 @@ tempfile.workspace = true
 # private emacs keymap by name, so an upgrade must recheck that list.
 edtui = { version = "=0.11.6", default-features = false, features = ["syntax-highlighting", "mouse-support"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
+# The URI type reqwest sends with (already in the lock file as its
+# dependency): `send_raw` asks it whether a URL can go out at all.
+http = "1"
 # `wayland-data-control`: on a Wayland session, read and write the Wayland
 # clipboard. Without it arboard is X11-only, and XWayland's clipboard never
 # sees what a Wayland-native terminal copied, so ctrl+v found nothing.

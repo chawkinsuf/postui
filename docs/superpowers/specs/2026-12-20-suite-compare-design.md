@@ -595,11 +595,15 @@ main
   |---|---|---|
   | `! timeout` | nothing arrived for as long as `--timeout` allows | the word: you, "so it should say "! timeout"?"; what it covers: mine (approved) |
   | `! no response` | the connection was refused or dropped | mine (approved) |
+  | `! redirect` | the server answered with a redirect that can't be followed: too many, or to a URL the client can't send to | mine |
   | `! not sent` | the request never went out: a variable with no value, a URL or header that can't be sent | mine (approved) |
 
   A response that starts and then stalls partway through its body is
   `! timeout`, and one whose connection drops partway is `! no response`:
-  such a side has no whole response to show or compare (mine). The kind
+  such a side has no whole response to show or compare (mine). A failed
+  host lookup or TLS handshake and a reply that isn't HTTP are
+  `! no response` too (mine). A redirect gets its own label because the
+  server did answer, and with `--brief` the label is all there is. The kind
   comes from the send itself (`http::SendError`), not from the error's
   text. `--plain` and `-o` keep `error` with the reason under it, and the
   JSON has no new key (mine).

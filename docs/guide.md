@@ -325,7 +325,10 @@ with the full reason under the row:
 
 - `! timeout`: nothing arrived for as long as `--timeout` allows (30 seconds
   unless you change it), before the response or partway through its body.
-- `! no response`: the connection was refused or dropped.
+- `! no response`: the connection was refused or dropped, or couldn't be
+  made at all (an unknown host or an untrusted certificate, for example).
+- `! redirect`: the server answered with a redirect that can't be followed:
+  a loop, or one to an address that isn't `http` or `https`.
 - `! not sent`: the request never went out, for example because a
   `{{variable}}` has no value on that side.
 

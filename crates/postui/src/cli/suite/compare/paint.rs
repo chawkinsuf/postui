@@ -453,8 +453,9 @@ pub(super) fn columns(plan: &ComparePlan, layout: Layout, cols: usize) -> Vec<Ve
 /// One side's cell, [`CELL_COL`] wide: `·` waiting, a spinner and the time
 /// in flight, `✓` or `✗` for that side's checks with its status and time,
 /// `–` skipped. A side with no response says how it ended (#365):
-/// `! timeout`, `! no response` for a connection refused or dropped, or
-/// `! not sent` for a request that never went out.
+/// `! timeout`, `! no response` for a connection refused or dropped,
+/// `! redirect` for one that can't be followed, or `! not sent` for a
+/// request that never went out.
 fn cell(cell: &Cell, now: Instant, frame: usize) -> Vec<Seg> {
     let rest = |used: usize| plain(" ".repeat(CELL_COL - used));
     match cell {
@@ -474,6 +475,7 @@ fn cell(cell: &Cell, now: Instant, frame: usize) -> Vec<Seg> {
                 let text = match r.failure {
                     Some(Failure::Timeout) => "! timeout",
                     Some(Failure::NoResponse) => "! no response",
+                    Some(Failure::Redirect) => "! redirect",
                     Some(Failure::NotSent) | None => "! not sent",
                 };
                 return vec![toned(text, Tone::NotSent), rest(cells(text))];
@@ -809,6 +811,7 @@ mod tests {
             // #365: how a side with no response ended.
             (Cell::Landed(failed(Failure::Timeout, "timed out")), "! timeout     "),
             (Cell::Landed(failed(Failure::NoResponse, "refused")), "! no response "),
+            (Cell::Landed(failed(Failure::Redirect, "too many redirects")), "! redirect    "),
             (Cell::Landed(failed(Failure::NotSent, "unresolved: id")), "! not sent    "),
             (Cell::Skipped, "–             "),
         ] {

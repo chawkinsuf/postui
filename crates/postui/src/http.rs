@@ -216,9 +216,13 @@ pub enum Failure {
     /// Nothing arrived for as long as the client waits, before the response
     /// or partway through its body.
     Timeout,
-    /// The connection was refused or dropped, before the response or
-    /// partway through its body.
+    /// The connection failed (refused, an unknown host, an untrusted
+    /// certificate) or was dropped, before the response or partway through
+    /// its body, or what came back wasn't HTTP.
     NoResponse,
+    /// The server answered with a redirect that can't be followed: one too
+    /// many, or to a URL the client can't send to.
+    Redirect,
 }
 
 /// Why [`send_raw`] has no response: its kind, and the error as shown.
@@ -234,17 +238,25 @@ impl SendError {
         SendError { kind: Failure::NotSent, message }
     }
 
-    /// `err`, from sending `req` or reading its response.
+    /// `err`, from a request that was sent or from reading its response.
+    /// reqwest gives a builder error for a redirect to a URL it can't send
+    /// to, so here that is a redirect too.
     fn of(err: &reqwest::Error, req: &PreparedRequest) -> SendError {
-        let kind = if err.is_builder() {
-            Failure::NotSent
-        } else if err.is_timeout() {
+        let kind = if err.is_timeout() {
             Failure::Timeout
+        } else if err.is_redirect() || err.is_builder() {
+            Failure::Redirect
         } else {
             Failure::NoResponse
         };
         SendError { kind, message: error_chain(err, req) }
     }
+}
+
+/// Whether the client puts a request to `url` on the wire: it refuses any
+/// other scheme, and a URL its own URI type can't hold.
+fn sendable(url: &reqwest::Url) -> bool {
+    matches!(url.scheme(), "http" | "https") && url.as_str().parse::<http::Uri>().is_ok()
 }
 
 /// Sends `req` and shapes the result (or the error chain) for the UI.
@@ -283,12 +295,18 @@ pub async fn send_raw(
         builder = builder.body(body.clone());
     }
 
+    let request = builder.build().map_err(|e| SendError::not_sent(error_chain(&e, req)))?;
+    // Asked before sending: afterwards, a builder error may be a redirect's.
+    let sendable = sendable(request.url());
+
     let started = Instant::now();
-    let result = builder.send().await;
-    // `send` resolves once the response headers are in — the closest thing
+    let result = client.execute(request).await;
+    // `execute` resolves once the response headers are in — the closest thing
     // reqwest exposes to "first byte".
     let ttfb = started.elapsed();
-    let response = result.map_err(|e| SendError::of(&e, req))?;
+    let response = result.map_err(|e| {
+        if sendable { SendError::of(&e, req) } else { SendError::not_sent(error_chain(&e, req)) }
+    })?;
 
     let status = response.status().as_u16();
     let headers: Vec<(String, Vec<u8>)> =
@@ -597,6 +615,7 @@ mod tests {
             (partial, false, Failure::Timeout),
             (&b""[..], true, Failure::NoResponse),
             (partial, true, Failure::NoResponse),
+            (&b"SSH-2.0-x\r\n"[..], true, Failure::NoResponse),
         ] {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let port = listener.local_addr().unwrap().port();
@@ -630,10 +649,37 @@ mod tests {
             // Requests that can't be made.
             (get("not a url"), Failure::NotSent),
             (get("ftp://127.0.0.1:1/"), Failure::NotSent),
+            // Parses as a URL, but is longer than the client can send.
+            (get(&format!("http://127.0.0.1:1/{}", "a".repeat(70_000))), Failure::NotSent),
             (bad_header, Failure::NotSent),
         ] {
             let err = send_raw(&client(), &req).await.expect_err("can't be sent");
             assert_eq!(err.kind, kind, "{}", err.message);
+        }
+    }
+
+    /// #365: a server that answers with a redirect the client can't follow
+    /// got the request and did respond.
+    #[tokio::test]
+    async fn a_redirect_that_cant_be_followed_is_its_own_kind() {
+        for location in [
+            // Leads back to itself.
+            "/loop",
+            // Schemes the client can't send to.
+            "myapp://callback",
+            "ftp://127.0.0.1/",
+        ] {
+            let server = wiremock::MockServer::start().await;
+            wiremock::Mock::given(wiremock::matchers::any())
+                .respond_with(
+                    wiremock::ResponseTemplate::new(302).insert_header("location", location),
+                )
+                .mount(&server)
+                .await;
+            let err =
+                send_raw(&client(), &get(&server.uri())).await.expect_err("no final response");
+            assert_eq!(err.kind, Failure::Redirect, "{location}: {}", err.message);
+            assert!(!server.received_requests().await.unwrap().is_empty(), "{location}");
         }
     }
 
