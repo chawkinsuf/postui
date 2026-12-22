@@ -52,7 +52,7 @@ text; add `--json` only when a script needs to parse it.
 ```
 postui run <slug> [--env E] [--select SELECTOR=OPTION]... [--var NAME=VALUE]...
                   [--jq F | --view[=NAME]] [-o FILE] [-i | -v] [--dry-run] [--timeout SECS]
-postui suite [--space S] [--env E] [--select SELECTOR=OPTION]... [--var NAME=VALUE]...
+postui suite [<slug>... | --space S] [--env E] [--select SELECTOR=OPTION]... [--var NAME=VALUE]...
              [-j N] [--plain] [-o FILE] [--timeout SECS]
 ```
 
@@ -94,7 +94,9 @@ postui suite [--space S] [--env E] [--select SELECTOR=OPTION]... [--var NAME=VAL
   one the request could use: declared in `variables.toml`, set by the
   environment, or in the request's `[variables]`.
 - `suite` sends every request (or one space's) one at a time in sidebar
-  order and prints each one's status, time and size, then totals. A request
+  order and prints each one's status, time and size, then totals. Name
+  requests (`postui suite main/users/list main/users/get`) to send only
+  those: after a fix, check the ones that failed, not all of them. A request
   that can't be prepared is reported and skipped. The output is plain text
   when there's no terminal; pass `--plain` if your shell runs under a
   pseudo-terminal. Don't use `-i` (it opens a picker for a person). Use
@@ -106,6 +108,11 @@ postui suite [--space S] [--env E] [--select SELECTOR=OPTION]... [--var NAME=VAL
   request twice, so each request's side effects happen twice: a request
   that creates, changes or deletes something does it on both sides. Its
   flags, the `[compare]` skip lists and its JSON are in `reference.md`.
+- Asked to fix what a compare run found (moving from one system to another,
+  say)? Follow "Working through compare failures" in `reference.md`. Never
+  add a skip or loosen a check just to make a request pass without asking
+  the user, and ask before you repeat a request that creates, changes or
+  deletes data.
 - A request's `[checks]` (see the reference) say what a right answer is:
   `status` the statuses that pass (codes, ranges like `"200-299"` and
   comparisons like `"< 400"`), `max_ttfb_ms` and `max_elapsed_ms` time
