@@ -286,8 +286,8 @@ pub fn short_size(bytes: usize) -> String {
 
 /// `value` in `unit` in at most three digits: one decimal under 10 (`2.3`),
 /// whole from 10 (`12`, `123`). `None` from 1000 on, where the next unit
-/// takes over. The suite's sizes and times share it.
-pub fn three_digits(value: f64, unit: &str) -> Option<String> {
+/// takes over.
+fn three_digits(value: f64, unit: &str) -> Option<String> {
     let tenths = (value * 10.0).round() as u64;
     if tenths < 100 {
         return Some(format!("{}.{} {unit}", tenths / 10, tenths % 10));

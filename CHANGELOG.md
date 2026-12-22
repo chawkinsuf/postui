@@ -69,6 +69,9 @@ change the project file format.
 - `postui suite -i` now lists Space above Environment, right below the new
   Compare row, and opens with the cursor on Space. In a compare run, Space
   no longer sits between two rows that hold a value for each side.
+- A time in seconds in `postui suite`'s table and totals now always has a
+  decimal point (`12.0 s`, where it was `12 s`), so it doesn't read as
+  milliseconds.
 - `0 failed` in `postui suite`'s progress and total lines is now grey
   instead of red.
 - An empty status check on the request's Checks tab now always reads

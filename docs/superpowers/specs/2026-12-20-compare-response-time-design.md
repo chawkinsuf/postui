@@ -171,7 +171,8 @@ of sending each request several times stays.
   `equal` padded to 12. Past 9999× the number takes the columns it needs
   and that row is wider; it needs 1 ms against 10 s.
 - **Difference:** `+`/`-` then the time as a cell shows it (`time()`),
-  right-aligned in 7 columns; `0 ms` when equal. The plain text gives
+  right-aligned in 7 columns; `0 ms` when equal. From 100 s (`+123.4 s`)
+  it takes a column of the gap before it (#367). The plain text gives
   whole milliseconds, as its cells do (`+1199 ms`).
 - **The column:** two spaces after side B's cell, the factor, two spaces,
   the difference, each only when the option shows it. So a row is 14

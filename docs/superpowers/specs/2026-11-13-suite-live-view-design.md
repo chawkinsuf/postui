@@ -154,7 +154,12 @@ admin
   times and sizes are aligned across rows that are on screen together
   (column widths fixed from the whole list where knowable: names and
   methods are known up front; time and size use fixed-width forms like
-  `120 ms`, `2.3 s`, `512 B`, `1.2 KB`).
+  `120 ms`, `2.3 s`, `512 B`, `1.2 KB`). (#367, 2026-12-21: a time in
+  seconds always has a decimal point, `1.0 s`, `12.0 s`, `123.4 s`, and
+  one in milliseconds never does; you: "use `.0` for even numbers so there
+  is always a decimal point in the number". It was whole from 10 s. One
+  decimal at every length, and a time from 100 s on taking a column of the
+  gap before it so the columns stay in line, are mine.)
 - **A row that never went out** (prepare refused, broken file, send error)
   shows `!` and the message in place of status/time/size; a broken file
   has no method or URL, as today.
