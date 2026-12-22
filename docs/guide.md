@@ -205,6 +205,20 @@ app has open, and a run without `-i` neither reads nor writes them. Esc or
 `q` cancels the picker with exit status 1, Ctrl+C with 130, and nothing is
 sent or kept. A pipe, `--plain` or `TERM=dumb` gives plain text instead.
 
+Name requests to send only those, for example the ones that failed:
+
+```sh
+postui suite main/users/list main/users/get --env v1 --against v2
+```
+
+A name is a request's slug, as `postui requests` lists it. The requests go
+out in the sidebar's order whatever order you name them in, each once. A
+name that isn't in the project stops the run before anything is sent. Names
+work in an ordinary run and a compare run, and with `-i`, where a Requests
+row takes the Space row's place; `--space` can't go with them. The report's
+heading says `requests (named)` in place of the space, so it isn't taken for
+a full run.
+
 A run started from the picker begins with the command that does the same
 again, to copy and paste:
 

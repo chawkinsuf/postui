@@ -1418,6 +1418,90 @@ fn suite_one_space() {
     assert!(json(&out)["error"].as_str().unwrap().contains("nope"));
 }
 
+/// Task #366: only the requests named are sent, once each and in sidebar
+/// order; a broken file named is its own failed result, as in a full run.
+/// The report says it wasn't the whole project.
+#[test]
+fn suite_sends_only_the_requests_named() {
+    let home = Home::new();
+    let server = Server::start();
+    let root = suite_project(&home, &server.base());
+
+    let names = ["admin/x", "main/d-broken", "main/b-missing", "admin/x"];
+    let suite = [&["suite"][..], &names, &["-p", s(&root)]].concat();
+    let out = home.run_json(&suite);
+    assert_eq!(out.status.code(), Some(1));
+    let v = json(&out);
+    assert_eq!(result_slugs(&v), ["main/b-missing", "main/d-broken", "admin/x"]);
+    assert_eq!((&v["space"], &v["named"]), (&serde_json::Value::Null, &true.into()));
+    assert_eq!(v["totals"]["requests"], 3);
+    assert_eq!(server.seen(), ["GET /missing", "GET /ok"]);
+
+    let text = String::from_utf8(home.run(&suite).stdout).unwrap();
+    assert!(text.starts_with("suite  environment dev  requests (named)\n"), "{text}");
+    assert!(text.contains("\n3 requests, 1 passed, 2 failed, "), "{text}");
+
+    let out = home.run_json(&["suite", "main/a-ok", "-p", s(&root)]);
+    assert_ok(&out, "suite main/a-ok");
+    let v = json(&home.run_json(&["suite", "-p", s(&root)]));
+    assert_eq!(v["named"], false);
+}
+
+/// Task #366: a name that is no request stops the run before anything is
+/// sent, in an ordinary run and a compare run, naming every such one.
+#[test]
+fn suite_sends_nothing_when_a_name_is_unknown() {
+    let home = Home::new();
+    let server = Server::start();
+    let root = suite_project(&home, &server.base());
+    for compare in [&[][..], &["--compare", "exact"]] {
+        let args = ["suite", "main/a-ok", "main/nope", "a-ok", "-p", s(&root)];
+        let out = home.run_json(&[&args[..], compare].concat());
+        assert_eq!(out.status.code(), Some(2));
+        assert_eq!(
+            json(&out)["error"],
+            "no request \"main/nope\", \"a-ok\"; postui requests lists them"
+        );
+    }
+    assert!(server.seen().is_empty(), "{:?}", server.seen());
+}
+
+/// Task #366: a full run's `--var` for one request's own `[variables]` is
+/// still taken when the names leave that request out; a misspelt one is
+/// still refused.
+#[test]
+fn suite_with_names_takes_the_full_runs_vars() {
+    let home = Home::new();
+    let server = Server::start();
+    let own = format!("{}\n[variables]\nsku = \"1\"\n", get("/ok"));
+    let root =
+        write_suite_project(&home, &server.base(), &[("main/a", &get("/ok")), ("main/b", &own)]);
+    let run = |var: &str| home.run(&["suite", "main/a", "--var", var, "-p", s(&root)]);
+    assert_ok(&run("sku=2"), "a --var for a request left out");
+    assert_eq!(run("skuu=2").status.code(), Some(2));
+}
+
+/// Task #366: a compare run of the requests named: each on both sides, and
+/// the same report.
+#[test]
+fn suite_compare_sends_only_the_requests_named() {
+    let home = Home::new();
+    let (a, b) = (Server::start(), Server::start());
+    let root = compare_project(&home, &a.base(), &b.base());
+    let suite = ["suite", "main/diff", "-p", s(&root), "--env", "v1", "--against", "v2"];
+    let out = home.run_json(&suite);
+    assert_eq!(out.status.code(), Some(1));
+    let v = json(&out);
+    assert_eq!(result_slugs(&v), ["main/diff"]);
+    assert_eq!((&v["space"], &v["named"]), (&serde_json::Value::Null, &true.into()));
+    assert_eq!((a.seen(), b.seen()), (vec!["GET /ok".to_string()], vec!["GET /other".into()]));
+    let text = String::from_utf8(home.run(&suite).stdout).unwrap();
+    assert!(
+        text.starts_with("suite  environment v1 / v2  requests (named)  compare exact\n"),
+        "{text}"
+    );
+}
+
 #[test]
 fn suite_output_file_matches_stdout() {
     let home = Home::new();

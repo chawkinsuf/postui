@@ -307,6 +307,10 @@ postui suite  my-api
   anyway." (you; the Compare row on top is the suite compare spec's,
   2026-12-20 §13, which has the whole ruling). The cursor starts on
   Space (mine).
+- *2026-12-21, task #366 (mine):* with requests named on the command line,
+  a Requests row with the one value `2 named` stands in the Space row's
+  place, and the cursor starts below it. An unknown name is the run's error
+  before the form shows.
 - **Keys:** ↑/↓ (and `k`/`j`, mine: shared single letters) move between
   rows; ←/→ (and `h`/`l`) step the value, wrapping at the ends; Enter
   runs; Esc, `q` or Ctrl+C cancels: the form is cleared, nothing is sent,

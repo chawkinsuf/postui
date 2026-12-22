@@ -15,13 +15,17 @@
 //! give them. A Speed row is then `--speed` (task #355), and a Details
 //! row, the last, `--brief` (task #353). At
 //! `off` the form is the one above.
+//!
+//! With requests named on the command line, the Space row is one that says
+//! how many ([`Form::only`], task #366).
 
 use super::compare::{CompareOpts, Speed, on_side};
 use super::last::{self, Start, Typed};
 use super::live::{put, wipe};
 use super::paint::{Seg, Tone, fit, pad_right, paint, printable, width};
+use super::{Which, chosen};
 use crate::cli::read::{displayed, match_env, no_such_space};
-use crate::cli::run::{RunOpts, session};
+use crate::cli::run::{RunOpts, Session, session};
 use crate::cli::{CliError, Global};
 use crate::ui::cells;
 use crossterm::cursor::{Hide, Show};
@@ -316,6 +320,8 @@ pub(super) struct Form {
     /// The `brief` the form was given: where the Details row starts, also
     /// when Compare is turned on.
     brief: bool,
+    /// How many requests the command line named, if it named any.
+    named: Option<usize>,
     rows: Vec<Row>,
     cursor: usize,
     /// The side ←/→ step on every two-value row: one for the whole form,
@@ -407,12 +413,22 @@ impl Form {
             against,
             speed,
             brief,
+            named: None,
             rows,
             cursor,
             focus,
         };
         form.layout(selects.map(Some));
         Ok(form)
+    }
+
+    /// Makes it the form of a run of `n` requests named on the command
+    /// line: they are what is sent, so a row with that one value stands in
+    /// the Space row's place, and the cursor starts below it.
+    fn only(&mut self, n: usize) {
+        self.named = Some(n);
+        self.rows[SPACE_ROW] = Row::plain("Requests", Kind::Space, vec![format!("{n} named")], 0);
+        self.cursor = SPACE_ROW + 1;
     }
 
     /// Side A's value on one-value row `row`.
@@ -679,9 +695,10 @@ impl Form {
                 line
             })
             .collect();
-        let n = match self.at(SPACE_ROW) {
-            0 => self.catalog.counts.iter().sum(),
-            at => self.catalog.counts.get(at - 1).copied().unwrap_or(0),
+        let n = match (self.named, self.at(SPACE_ROW)) {
+            (Some(n), _) => n,
+            (None, 0) => self.catalog.counts.iter().sum(),
+            (None, at) => self.catalog.counts.get(at - 1).copied().unwrap_or(0),
         };
         let count = vec![seg(&format!("  {n} requests"), Some(Tone::Dim), 0)];
         let mut hints = vec![("↑↓", "move"), ("←→", "change")];
@@ -812,7 +829,7 @@ pub(in crate::cli) enum Picked {
     /// Run with these, as if given on the command line: side A's options,
     /// and side B's with the strictness for a compare run. Boxed, as
     /// `Command::Suite`'s is, for clippy's `large_enum_variant`.
-    Run { space: Option<String>, opts: RunOpts, jobs: usize, compare: Option<Box<CompareOpts>> },
+    Run { which: Which, opts: RunOpts, jobs: usize, compare: Option<Box<CompareOpts>> },
     /// Nothing is sent: the exit status (1 for Esc or `q`, 130 for Ctrl+C).
     Cancelled(u8),
 }
@@ -888,7 +905,7 @@ fn form_of(
     let side_a = |e| if compare.is_some() { on_side("A", e) } else { e };
     let saved = RunOpts { selects: Vec::new(), ..opts.clone() };
     let mut s = session(g, &saved).map_err(side_a)?;
-    let root = s.root;
+    let root = s.root.clone();
     let last = Project::read_suite_picks(&root).map_err(|e| match e {
         // A file that doesn't parse is not started over from nothing, nor
         // written over (L11): the error names it.
@@ -917,7 +934,7 @@ fn form_of(
     }
     let (space, compare) = (start.space.as_deref(), start.compare.as_ref());
     let form = Form::new(catalog, space, &start.opts, compare, start.jobs)?;
-    Ok(Opened { form, start, root })
+    Ok(Opened { form, start, root, s })
 }
 
 /// `e`, from checking a typed `--select` in environment `slug`, which the
@@ -928,11 +945,40 @@ fn in_last(slug: &str, e: CliError) -> CliError {
 }
 
 /// What [`form_of`] opens: the form, the command line it starts from, and
-/// the project's root.
+/// the project's root and session.
 struct Opened {
     form: Form,
     start: Start,
     root: PathBuf,
+    s: Session,
+}
+
+/// [`form_of`] for the requests `which` picks. A name that is no request is
+/// the error, before the form shows.
+fn form_for(
+    g: &Global,
+    which: &Which,
+    opts: &RunOpts,
+    compare: Option<&CompareOpts>,
+    jobs: usize,
+    typed: Typed,
+) -> Result<Opened, CliError> {
+    let mut opened = form_of(g, which.space(), opts, compare, jobs, typed)?;
+    if which.named() {
+        let (spaces, _) = chosen(&opened.s, which)?;
+        opened.form.only(spaces.iter().map(|space| space.requests.len()).sum());
+    }
+    Ok(opened)
+}
+
+/// What the run sends, and the space to keep for the next `-i`, given the
+/// form's `space`: the requests named on the command line stay what is
+/// sent, and the space kept stays the last run's.
+fn sent(which: &Which, space: Option<String>, start: &Start) -> (Which, Option<String>) {
+    match which {
+        Which::Named(_) => (which.clone(), start.space.clone()),
+        _ => (space.clone().map_or(Which::All, Which::Space), space),
+    }
 }
 
 /// Keeps what the form chose as the last `-i` run of the project at `root`
@@ -957,14 +1003,14 @@ fn keep(
 /// false under `NO_COLOR`.
 pub(in crate::cli) async fn pick(
     g: &Global,
-    space: Option<&str>,
+    which: &Which,
     opts: &RunOpts,
     compare: Option<&CompareOpts>,
     jobs: usize,
     typed: Typed,
     color: bool,
 ) -> Result<Picked, CliError> {
-    let Opened { mut form, start, root } = form_of(g, space, opts, compare, jobs, typed)?;
+    let Opened { mut form, start, root, .. } = form_for(g, which, opts, compare, jobs, typed)?;
     let raw = RawGuard::new()?;
     let mut events = EventStream::new();
     let mut out = std::io::stdout();
@@ -1011,10 +1057,11 @@ pub(in crate::cli) async fn pick(
     Ok(match done {
         Done::Run => {
             let (space, opts, jobs, compare) = form.picks(&start.opts, start.compare.as_ref());
+            let (which, space) = sent(which, space, &start);
             if let Some(warning) = keep(&root, space.as_deref(), &opts, jobs, compare.as_ref()) {
                 crate::cli_out::print_err(&format!("postui: warning: {warning}\n"));
             }
-            Picked::Run { space, opts, jobs, compare: compare.map(Box::new) }
+            Picked::Run { which, opts, jobs, compare: compare.map(Box::new) }
         }
         Done::Cancel => Picked::Cancelled(1),
         Done::Interrupt => Picked::Cancelled(super::INTERRUPTED),
@@ -1650,7 +1697,11 @@ mod tests {
             let opts = opts(None, selects);
             let g = &g;
             async move {
-                pick(g, None, &opts, None, 1, Typed::default(), false).await.err().unwrap().message
+                pick(g, &Which::All, &opts, None, 1, Typed::default(), false)
+                    .await
+                    .err()
+                    .unwrap()
+                    .message
             }
         };
         assert_eq!(
@@ -2751,7 +2802,7 @@ mod tests {
         let g = Global { project: Some(dir.path().to_str().unwrap().into()), json: false };
         let state = std::fs::read_to_string(dir.path().join(".postui/state.toml")).unwrap();
         let given = opts(None, &[]);
-        let Opened { mut form, start, root } =
+        let Opened { mut form, start, root, .. } =
             form_of(&g, None, &given, None, 1, Typed::default()).unwrap();
         // Compare to shape; space to Admin; side B to dev, its customer to
         // acme; 2 at once; Details to hidden.
@@ -2782,6 +2833,50 @@ mod tests {
         assert_eq!(values(&next, "customer"), pair_of("–", "acme"));
         assert_eq!(value(&next, "At once"), "2");
         assert_eq!(value(&next, "Details"), "hidden");
+    }
+
+    /// Task #366: with requests named, the form says how many in the Space
+    /// row's place and starts below it; they are what is sent, the command
+    /// names them, and the space kept for the next `-i` is the last run's.
+    #[test]
+    fn named_requests_stay_what_is_sent() {
+        let dir = tempfile::tempdir().unwrap();
+        let g = shop_after_a_compare_run(dir.path());
+        let none = RunOpts { vars: Vec::new(), ..opts(None, &[]) };
+        let which = Which::Named(vec!["main/a".into(), "main/a".into()]);
+        let Opened { mut form, start, .. } =
+            form_for(&g, &which, &none, None, 1, Typed::default()).unwrap();
+        assert_eq!(value(&form, "Requests"), "1 named");
+        let shown = text(&form);
+        assert!(!shown.iter().any(|line| line.contains("Space")), "{shown:?}");
+        assert!(shown.contains(&"  1 requests".to_string()), "{shown:?}");
+        assert!(shown.iter().any(|line| line.starts_with("▸ Environment")), "{shown:?}");
+        // The row has the one value; the ones below still step.
+        form.press(Key::Up);
+        form.press(Key::Right);
+        assert_eq!(value(&form, "Requests"), "1 named");
+        to(&mut form, "Compare");
+        form.press(Key::Left);
+        assert_eq!(value(&form, "Requests"), "1 named");
+
+        let (space, a, jobs, compare) = form.picks(&start.opts, start.compare.as_ref());
+        let (sends, kept) = sent(&which, space, &start);
+        assert_eq!((&sends, kept.as_deref()), (&which, Some("admin")));
+        let rerun = super::super::Rerun {
+            g: &g,
+            which: &sends,
+            opts: &a,
+            compare: compare.as_ref(),
+            jobs,
+            output: None,
+            plain: false,
+        };
+        let line = rerun.command("postui").unwrap();
+        assert!(line.contains("suite main/a main/a -p "), "{line}");
+
+        let gone = Which::Named(vec!["main/gone".into()]);
+        let err = form_for(&g, &gone, &none, None, 1, Typed::default()).err().unwrap();
+        assert_eq!(err.message, "no request \"main/gone\"; postui requests lists them");
     }
 
     /// Task #359: the command printed for what the form chose, pasted into a
@@ -2816,9 +2911,10 @@ mod tests {
         for compared in [true, false] {
             let (space, a, jobs, compare) = form.picks(&start.opts, start.compare.as_ref());
             assert_eq!(compare.is_some(), compared);
+            let which = space.map_or(Which::All, Which::Space);
             let rerun = super::super::Rerun {
                 g: &g,
-                space: space.as_deref(),
+                which: &which,
                 opts: &a,
                 compare: compare.as_ref(),
                 jobs,
@@ -2827,12 +2923,12 @@ mod tests {
             };
             let line = rerun.command("postui").unwrap();
             let Command::Suite {
-                g: g2, space: space2, opts, compare: compare2, jobs: jobs2, ..
+                g: g2, which: which2, opts, compare: compare2, jobs: jobs2, ..
             } = super::super::rerun::pasted("sh", &line, &[])
             else {
                 panic!("{line}")
             };
-            assert_eq!((&g2, &space2, jobs2), (&g, &space, jobs), "{line}");
+            assert_eq!((&g2, &which2, jobs2), (&g, &which, jobs), "{line}");
             assert_eq!(sorted(&opts), sorted(&a), "{line}");
             let side_b = |c: &CompareOpts| {
                 (c.strictness, sorted(&c.b), c.one_side_vars.clone(), c.speed, c.brief)

@@ -165,7 +165,20 @@ fn changed_selections(
         .collect()
 }
 
+/// `slugs`, which name no request of the project, as the error `run` and
+/// `suite` both give.
+pub(super) fn no_such_requests(mask: &Mask, slugs: &[&str]) -> CliError {
+    let quoted: Vec<String> = slugs.iter().map(|slug| format!("\"{slug}\"")).collect();
+    let message = format!("no request {}; postui requests lists them", quoted.join(", "));
+    CliError::new(mask.apply(&message))
+}
+
 impl Session {
+    /// The request `slug` names, as `postui requests` lists it.
+    pub(super) fn listed(&self, slug: &str) -> Option<&storage::RequestListing> {
+        self.project.requests().iter().find(|l| l.slug == slug)
+    }
+
     /// Refuses a `--var` that `variables.toml` doesn't declare (as a
     /// variable or a selector's field), that the environment gives no value
     /// (it may set one it doesn't declare), and that none of `slugs`'
@@ -253,9 +266,8 @@ pub(super) fn prepare_one(
     slug: &str,
 ) -> Result<(HttpRequest, Prepared), CliError> {
     let file = storage::request_path(&s.root, slug);
-    let Some(listing) = s.project.requests().iter().find(|l| l.slug == slug) else {
-        let message = format!("no request \"{slug}\"; postui requests lists them");
-        return Err(CliError::new(s.mask.apply(&message)));
+    let Some(listing) = s.listed(slug) else {
+        return Err(no_such_requests(&s.mask, &[slug]));
     };
     if let Some(error) = &listing.broken {
         return Err(CliError::at(s.mask.apply(error), file));

@@ -185,7 +185,8 @@ lists every command and `postui help <command>` gives its usage.
 
 ### The suite
 
-`postui suite` sends every request in the project, or in one space, and at a
+`postui suite` sends every request in the project, in one space, or only the
+ones you name (`postui suite main/users/list main/users/get`), and at a
 terminal shows each one as it runs: a ✓ or ✗, its status, time and size, and
 any check that failed. `-j 4` sends four at a time, and `-i` opens a picker
 for the environment, space, selector options and jobs, starting from what

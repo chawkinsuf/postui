@@ -193,6 +193,10 @@ postui suite [--env <env>] [--against <env>] [--compare exact|shape]
   environment would: a shared selector has one saved pick, so both sides
   get it; a per-environment selector has a pick per environment.
 - The list of requests is read once and is the same for both sides.
+  *2026-12-21, task #366:* requests named on the command line narrow it, for
+  both sides alike; the report, exit status and skip lists are a full run's.
+  The rules are in `2026-10-28-cli-for-agents-design.md`, under
+  `postui suite`.
 - `check_vars` (a `--var` no request or variable file knows) runs for
   each side before anything is sent.
 - **Side labels.** Where output names a side, it uses the environments'
@@ -1079,6 +1083,7 @@ flag or without.
     {"label": "v2", "environment": "v2"}
   ],
   "space": null,
+  "named": false,
   "jobs": 3,
   "results": [
     {

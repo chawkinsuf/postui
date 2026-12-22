@@ -1,10 +1,10 @@
-//! `postui suite`: every request of a project, or of one space, sent in
-//! sidebar order, one at a time unless `--jobs` asks for more at once, with
-//! its status and timing (spec 2026-10-28 §4 "Piece 2 — run"; spec
-//! 2026-11-13 §6). A request that can't be read or prepared is that
-//! request's result, and the suite goes on. The run tells a [`Watch`] what
-//! happens as it happens; the report keeps the rows in sidebar order
-//! whatever order they finished in.
+//! `postui suite`: every request of a project, of one space, or named on
+//! the command line ([`Which`]), sent in sidebar order, one at a time
+//! unless `--jobs` asks for more at once, with its status and timing (spec
+//! 2026-10-28 §4 "Piece 2 — run"; spec 2026-11-13 §6). A request that can't
+//! be read or prepared is that request's result, and the suite goes on. The
+//! run tells a [`Watch`] what happens as it happens; the report keeps the
+//! rows in sidebar order whatever order they finished in.
 
 mod board;
 pub(super) mod compare;
@@ -20,7 +20,7 @@ use super::checks::{self, ShownCheck, failure_lines};
 use super::mask::Mask;
 use super::out::{count, table_under};
 use super::read::{displayed, spaces_of, warnings_text};
-use super::run::{FAILED, RunOpts, Session, session};
+use super::run::{FAILED, RunOpts, Session, no_such_requests, session};
 use super::{CliError, Global};
 use crate::http::{ChecksRun, Failure, run_checks};
 use outline::{Listed, SpaceRequests, outline};
@@ -46,6 +46,31 @@ pub(super) use rerun::Rerun;
 /// The status a run cancelled by Ctrl+C ends with: 128 + SIGINT, as a shell
 /// gives a command it interrupted (spec 2026-11-13 §5.4).
 pub(super) const INTERRUPTED: u8 = 130;
+
+/// Which of the project's requests a run sends (task #366).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Which {
+    All,
+    /// `--space`: one space's, by its slug.
+    Space(String),
+    /// Those named on the command line, by slug, as typed. Each is sent
+    /// once and in sidebar order, whatever order and however often it was
+    /// named.
+    Named(Vec<String>),
+}
+
+impl Which {
+    fn space(&self) -> Option<&str> {
+        match self {
+            Which::Space(space) => Some(space),
+            Which::All | Which::Named(_) => None,
+        }
+    }
+
+    fn named(&self) -> bool {
+        matches!(self, Which::Named(_))
+    }
+}
 
 /// Which output a run gets (spec 2026-11-13 §4).
 pub(super) enum Mode {
@@ -88,6 +113,9 @@ pub(super) fn can_pick(stdin_tty: bool, stdout_tty: bool, term: Option<&str>) ->
 pub struct SuiteReport {
     environment: Option<String>,
     space: Option<String>,
+    /// Only the requests named on the command line were sent, so a `null`
+    /// `space` isn't the whole project.
+    named: bool,
     /// How many requests were sent at once at most (`--jobs`).
     jobs: usize,
     #[serde(serialize_with = "results_json")]
@@ -192,12 +220,14 @@ async fn evaluate(
 }
 
 /// What a run is about to do, for a [`Watch`]: the environment and space
-/// (display names; `space: None` is every space), the `--select`s that
+/// (display names; `space: None` is every space, or with `named` the
+/// requests named on the command line), the `--select`s that
 /// differ from the saved selections, how many go at once, the list as the
 /// sidebar nests it, and how many requests there are.
 pub(super) struct Plan {
     pub env: Option<String>,
     pub space: Option<String>,
+    pub named: bool,
     pub changed: Vec<(String, String)>,
     pub jobs: usize,
     pub lines: Vec<outline::Line>,
@@ -284,40 +314,62 @@ fn nested(project: &Project, spaces: &[SpaceRequests]) -> Vec<outline::Line> {
 /// What `check_vars` says of a `--var` no request of the run has.
 const NOT_LOCAL: &str = "no request's [variables] has it";
 
+/// The requests `which` picks, by space, and the slugs whose `[variables]`
+/// a `--var` may be for. A name that is no request is the error. With names
+/// those slugs are the whole project's: a full run's command with names
+/// added still runs when a `--var` is for a request left out.
+fn chosen(s: &Session, which: &Which) -> Result<(Vec<SpaceRequests>, Vec<String>), CliError> {
+    let mut spaces = listing(&s.project, which.space())?;
+    let slugs = slugs_of(&spaces);
+    if let Which::Named(names) = which {
+        let missing: Vec<&str> =
+            names.iter().map(String::as_str).filter(|name| s.listed(name).is_none()).collect();
+        if !missing.is_empty() {
+            return Err(no_such_requests(&s.mask, &missing));
+        }
+        for space in &mut spaces {
+            space.requests.retain(|r| names.contains(&r.slug));
+        }
+        spaces.retain(|space| !space.requests.is_empty());
+    }
+    Ok((spaces, slugs))
+}
+
 /// What a run needs before its first request: its session, and the requests
-/// of `space` by space. An error here is one the run can't start for.
+/// `which` picks by space. An error here is one the run can't start for.
 fn set_up(
     g: &Global,
-    space: Option<&str>,
+    which: &Which,
     opts: &RunOpts,
 ) -> Result<(Session, Vec<SpaceRequests>), CliError> {
     let mut s = session(g, opts)?;
-    let spaces = listing(&s.project, space)?;
+    let (spaces, slugs) = chosen(&s, which)?;
     // Before anything is sent: a misspelt `--var` would change no request.
-    s.check_vars(&slugs_of(&spaces), NOT_LOCAL)?;
+    s.check_vars(&slugs, NOT_LOCAL)?;
     Ok((s, spaces))
 }
 
-/// Runs the requests of `space` (every space when `None`) of the project `g`
-/// names, in the order `postui requests` lists them, up to `jobs` at once,
+/// Runs the requests `which` picks of the project `g` names, in the order
+/// `postui requests` lists them, up to `jobs` at once,
 /// telling `watch` as each starts and finishes. When `cancel` completes, no
 /// more start, those in flight are dropped, and the report holds only the
 /// results that came in. The session's mask comes back beside the report,
 /// for what is added to it after the run.
 pub async fn suite(
     g: &Global,
-    space: Option<&str>,
+    which: &Which,
     opts: &RunOpts,
     jobs: usize,
     watch: &mut dyn Watch,
     cancel: impl Future<Output = ()>,
 ) -> Result<(SuiteReport, Mask), CliError> {
-    let (s, spaces) = set_up(g, space, opts)?;
+    let (s, spaces) = set_up(g, which, opts)?;
     let slugs = slugs_of(&spaces);
     let n = slugs.len();
     let plan = Plan {
         env: s.env.as_deref().map(|env| s.project.env_name(env)),
-        space: space.map(|space| s.project.space_name(space)),
+        space: which.space().map(|space| s.project.space_name(space)),
+        named: which.named(),
         changed: s.changed.clone(),
         jobs,
         lines: nested(&s.project, &spaces),
@@ -379,7 +431,8 @@ pub async fn suite(
     let opened = s.warnings.iter().map(|w| s.mask.apply(w));
     let report = SuiteReport {
         environment: s.env.clone(),
-        space: space.map(str::to_string),
+        space: which.space().map(str::to_string),
+        named: which.named(),
         jobs,
         results,
         totals,
@@ -426,9 +479,9 @@ impl SuiteReport {
     /// `-o` wrote it.
     pub fn text(&self) -> String {
         let mut out = format!(
-            "suite  environment {}  space {}",
+            "suite  environment {}  {}",
             self.environment.as_deref().unwrap_or("(none)"),
-            self.space.as_deref().unwrap_or("(all)")
+            sent_words(self.space.as_deref(), self.named)
         );
         if self.jobs > 1 {
             out.push_str(&format!("  jobs {}", self.jobs));
@@ -464,6 +517,14 @@ impl SuiteReport {
         }
         out.push_str(&warnings_text(&self.warnings));
         out
+    }
+}
+
+/// Which requests a run sent, as its plain heading says.
+fn sent_words(space: Option<&str>, named: bool) -> String {
+    match space {
+        _ if named => "requests (named)".to_string(),
+        space => format!("space {}", space.unwrap_or("(all)")),
     }
 }
 
@@ -615,10 +676,16 @@ mod tests {
         let mut watch = Recorder::default();
         // `locale=en` is the saved pick: not a change.
         let opts = opts(&[("region", "west"), ("locale", "en")]);
-        let (report, _) =
-            suite(&global(dir.path()), Some("main"), &opts, 2, &mut watch, std::future::pending())
-                .await
-                .unwrap();
+        let (report, _) = suite(
+            &global(dir.path()),
+            &Which::Space("main".into()),
+            &opts,
+            2,
+            &mut watch,
+            std::future::pending(),
+        )
+        .await
+        .unwrap();
         assert_eq!(
             watch.plan,
             Some(Seen {
@@ -656,9 +723,16 @@ mod tests {
             let g = global(dir.path());
             let opts = opts(selects);
             async move {
-                suite(&g, Some("main"), &opts, 1, &mut watch, std::future::pending())
-                    .await
-                    .unwrap();
+                suite(
+                    &g,
+                    &Which::Space("main".into()),
+                    &opts,
+                    1,
+                    &mut watch,
+                    std::future::pending(),
+                )
+                .await
+                .unwrap();
                 watch.plan.unwrap().changed
             }
         };
@@ -714,10 +788,16 @@ mod tests {
                 ("plain", ""),
             ],
         );
-        let (report, _) =
-            suite(&global(dir.path()), None, &opts(&[]), 1, &mut Quiet, std::future::pending())
-                .await
-                .unwrap();
+        let (report, _) = suite(
+            &global(dir.path()),
+            &Which::All,
+            &opts(&[]),
+            1,
+            &mut Quiet,
+            std::future::pending(),
+        )
+        .await
+        .unwrap();
         let passed: Vec<(&str, bool)> =
             report.results.iter().map(|r| (r.request.as_str(), r.passed())).collect();
         assert_eq!(passed, [("main/chat", false), ("main/gone", true), ("main/plain", true)]);
@@ -785,10 +865,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         checked_project(dir.path(), &server.uri(), &[("fast", ""), ("slow", "")]);
         let mut watch = Stall { slug: "main/fast", stall: Duration::from_millis(1500) };
-        let (report, _) =
-            suite(&global(dir.path()), None, &opts(&[]), 2, &mut watch, std::future::pending())
-                .await
-                .unwrap();
+        let (report, _) = suite(
+            &global(dir.path()),
+            &Which::All,
+            &opts(&[]),
+            2,
+            &mut watch,
+            std::future::pending(),
+        )
+        .await
+        .unwrap();
         let slow = report.results.iter().find(|r| r.request == "main/slow").unwrap();
         let ms = slow.elapsed_ms.unwrap();
         assert!((100..1200).contains(&ms), "{ms} ms");
@@ -835,7 +921,7 @@ mod tests {
         let mut watch = Recorder::default();
         let opts = opts(&[("locale", "fr")]);
         let (report, _) =
-            suite(&global(dir.path()), None, &opts, 1, &mut watch, std::future::ready(()))
+            suite(&global(dir.path()), &Which::All, &opts, 1, &mut watch, std::future::ready(()))
                 .await
                 .unwrap();
         let plan = watch.plan.unwrap();
