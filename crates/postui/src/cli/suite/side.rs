@@ -6,7 +6,7 @@
 use super::{SuiteResult, evaluate};
 use crate::cli::checks::shown;
 use crate::cli::run::{Session, prepare_one, refused, shown_url};
-use crate::http::{RawResponse, send_raw};
+use crate::http::{Failure, RawResponse, SendError, send_raw};
 use postui_core::checks::{Outcome, Timing};
 use postui_core::model::Compare;
 use std::sync::Arc;
@@ -41,7 +41,7 @@ pub(super) enum Step {
 
 /// What a send gives back: its status, times, size, checks and, when the
 /// side keeps responses, the response; or why nothing came back, unmasked.
-type Sent = Result<(u16, Timing, usize, Vec<Outcome>, Option<Kept>), String>;
+type Sent = Result<(u16, Timing, usize, Vec<Outcome>, Option<Kept>), SendError>;
 
 /// One side's queue: what it has started, what is in flight, and the
 /// warnings its prepares gave.
@@ -116,6 +116,7 @@ impl SideRun {
             elapsed_ms: None,
             size: None,
             error: None,
+            failure: None,
             checks: Vec::new(),
         };
         let s = &mut self.s;
@@ -124,14 +125,15 @@ impl SideRun {
             // and absolute, as an error does (R22).
             Err(e) => {
                 let at = e.file.map(|f| format!("{}: ", f.display())).unwrap_or_default();
-                result.error = Some(format!("{at}{}", e.message.trim_end()));
+                result.fail(Failure::NotSent, format!("{at}{}", e.message.trim_end()));
                 Compare::default()
             }
             // The file read; only the variables failed: it keeps its method
             // and URL as written.
             Ok((read, Err(message))) => {
                 let (method, url, error) = refused(&s.mask, &read, &message);
-                (result.method, result.url, result.error) = (Some(method), Some(url), Some(error));
+                (result.method, result.url) = (Some(method), Some(url));
+                result.fail(Failure::NotSent, error);
                 read.compare
             }
             Ok((read, Ok((request, prepare_warnings)))) => {
@@ -159,7 +161,7 @@ impl SideRun {
                             let kept = keep.then_some(Kept { status, headers, body });
                             Ok((status, timing, size, outcomes, kept))
                         }
-                        Err(message) => Err(message),
+                        Err(e) => Err(e),
                     };
                     (index, result, compare, sent)
                 });
@@ -188,7 +190,7 @@ impl SideRun {
                 result.checks = shown(&outcomes, &self.s.mask);
                 kept = response;
             }
-            Err(message) => result.error = Some(self.s.mask.apply(&message)),
+            Err(e) => result.fail(e.kind, self.s.mask.apply(&e.message)),
         }
         Some(Ok(Landed { index, result, kept, compare }))
     }

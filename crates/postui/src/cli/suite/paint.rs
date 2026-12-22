@@ -475,6 +475,7 @@ mod tests {
             elapsed_ms: status.map(|_| 120),
             size: status.map(|_| 512),
             error: error.map(Into::into),
+            failure: None,
             checks: Vec::new(),
         }
     }

@@ -359,6 +359,7 @@ mod tests {
             elapsed_ms: Some(120),
             size: Some(512),
             error: None,
+            failure: None,
             checks: Vec::new(),
         }
     }

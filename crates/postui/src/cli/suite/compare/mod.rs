@@ -873,6 +873,7 @@ impl Reported for CompareReport {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::http::Failure;
     use postui_core::prepare::SECRET_MASK;
     use std::path::Path;
     use std::sync::Mutex;
@@ -1135,6 +1136,7 @@ mod tests {
             assert!(!r.passed());
             let under = r.under(&report.labels);
             assert!(under.iter().any(|l| l.starts_with("v2: ")), "{under:?}");
+            assert_eq!(r.sides[1].failure, Some(Failure::NoResponse), "{under:?}");
         }
         assert_eq!(report.status(), ExitCode::from(FAILED));
         let text = report.text();
@@ -1168,7 +1170,34 @@ mod tests {
         assert_eq!(r.sides[1].status, None);
         let error = r.sides[1].error.as_deref().unwrap_or_default();
         assert!(error.contains("only_v1"), "{error}");
+        assert_eq!(r.sides[1].failure, Some(Failure::NotSent));
         assert!(r.comparison.is_none());
+    }
+
+    /// #365: a side that times out carries that to its cell, not only the
+    /// error's text; the JSON has the keys it had.
+    #[tokio::test]
+    async fn a_side_that_times_out() {
+        // Takes connections and never answers.
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", silent.local_addr().unwrap());
+        let (a, _) = arrivals(Duration::ZERO).await;
+        let dir = tempfile::tempdir().unwrap();
+        two_sided(dir.path(), &a.uri(), &base, &[("r", "")]);
+        let mut b = against("v2");
+        b.b.timeout = Some(Duration::from_millis(300));
+        let report = run(dir.path(), &opts("v1"), &b, 1, &mut QuietCompare).await;
+        let [r] = report.results.as_slice() else { panic!("{}", report.results.len()) };
+        assert_eq!((r.sides[0].status, r.sides[0].failure), (Some(200), None));
+        assert_eq!((r.sides[1].status, r.sides[1].failure), (None, Some(Failure::Timeout)));
+        let json = serde_json::to_value(&report).unwrap();
+        let side = json["results"][0]["sides"][1].as_object().unwrap();
+        let mut keys: Vec<&str> = side.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            ["checks", "elapsed_ms", "error", "passed", "size", "status", "ttfb_ms", "url"]
+        );
     }
 
     /// C9: the per-side totals count only the requests whose checks passed
@@ -1704,6 +1733,7 @@ mod tests {
             elapsed_ms: Some(ms),
             size: Some(0),
             error: None,
+            failure: None,
             checks: Vec::new(),
         };
         let result = |a, b| CompareResult {

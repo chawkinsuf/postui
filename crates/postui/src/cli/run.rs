@@ -654,7 +654,7 @@ pub async fn run(
     }
     match send_raw(s.clients.for_request(&request), &request).await {
         Ok(raw) => record(&mut report, &s, raw, &read.checks, jq, output, g.json),
-        Err(message) => report.error = Some(mask.apply(&message)),
+        Err(e) => report.error = Some(mask.apply(&e.message)),
     }
     Ok(report)
 }
