@@ -429,6 +429,7 @@ mod tests {
     use super::super::{Shown, ShownDifference, SideOf, totals_of};
     use super::*;
     use crate::cli::checks::checked;
+    use crate::http::Failure;
     use postui_core::compare::Strictness;
     use postui_core::model::Method;
     use std::path::PathBuf;
@@ -473,6 +474,7 @@ mod tests {
             elapsed_ms: Some(120),
             size: Some(512),
             error: None,
+            failure: None,
             checks: Vec::new(),
         }
     }
@@ -1595,7 +1597,7 @@ mod tests {
     }
 
     /// Four requests that each have something to go under their row: a
-    /// difference, a failed check on both sides, a side not sent, and a
+    /// difference, a failed check on both sides, a side refused, and a
     /// file that can't be read.
     fn troubled() -> Vec<CompareResult> {
         let differs = Shown {
@@ -1615,20 +1617,22 @@ mod tests {
         missing.status = Some(404);
         missing.checks = checked(&[200], &[], 404, "");
         let failed = CompareResult { sides: [missing.clone(), missing], ..matched(1) };
-        let unsent = SuiteResult {
+        let refused = SuiteResult {
             status: None,
             ttfb_ms: None,
             elapsed_ms: None,
             size: None,
             error: Some("connection refused".into()),
+            failure: Some(Failure::NoResponse),
             ..ok(2)
         };
-        let not_sent =
-            CompareResult { sides: [ok(2), unsent.clone()], comparison: None, ..matched(2) };
+        let unanswered =
+            CompareResult { sides: [ok(2), refused.clone()], comparison: None, ..matched(2) };
         let broken = SuiteResult {
             method: None,
             error: Some("main/req-03.toml: TOML parse error\nat line 1".into()),
-            ..unsent
+            failure: Some(Failure::NotSent),
+            ..refused
         };
         let unread = CompareResult {
             request: "main/req-03".into(),
@@ -1636,7 +1640,7 @@ mod tests {
             sides: [broken.clone(), broken],
             comparison: None,
         };
-        vec![differing, failed, not_sent, unread]
+        vec![differing, failed, unanswered, unread]
     }
 
     /// Lands and finishes each of `results` in order, then ends the view;
@@ -1700,7 +1704,7 @@ mod tests {
                 "  ✗ GET    req-01  ✗ 404  120 ms  │ ✗ 404  120 ms                 match",
                 "      v1: check failed: status 404, expected 200",
                 "      v2: check failed: status 404, expected 200",
-                "  ✗ GET    req-02  ✓ 200  120 ms  │ ! not sent    ",
+                "  ✗ GET    req-02  ✓ 200  120 ms  │ ! no response ",
                 "      v2: connection refused",
                 "  !        req-03  main/req-03.toml: TOML parse error",
                 "      at line 1",
@@ -1720,7 +1724,7 @@ mod tests {
                 "main",
                 "  ✗ GET    req-00  ✓ 200  120 ms  │ ✓ 200  120 ms   equal         differs  5 fields",
                 "  ✗ GET    req-01  ✗ 404  120 ms  │ ✗ 404  120 ms                 match",
-                "  ✗ GET    req-02  ✓ 200  120 ms  │ ! not sent    ",
+                "  ✗ GET    req-02  ✓ 200  120 ms  │ ! no response ",
                 "  !        req-03  main/req-03.toml: TOML parse error",
             ]
         );
@@ -1901,7 +1905,7 @@ mod tests {
                 "main",
                 "  ✗ GET    req-00  ✓ 200  120 ms  │ ✓ 200  120 ms   differs",
                 "  ✗ GET    req-01  ✗ 404  120 ms  │ ✗ 404  120 ms   match",
-                "  ✗ GET    req-02  ✓ 200  120 ms  │ ! not sent    ",
+                "  ✗ GET    req-02  ✓ 200  120 ms  │ ! no response ",
                 "  !        req-03  main/req-03.toml: TOML parse error",
             ]
         );
@@ -1920,7 +1924,7 @@ mod tests {
                 "main",
                 "  ✗ GET    re…  ✓ 200  120 ms  │ ✓ 200  120 ms   differs",
                 "  ✗ GET    re…  ✗ 404  120 ms  │ ✗ 404  120 ms   match",
-                "  ✗ GET    re…  ✓ 200  120 ms  │ ! not sent    ",
+                "  ✗ GET    re…  ✓ 200  120 ms  │ ! no response ",
                 "  !        re…  main/req-03.toml: TOML parse error",
             ]
         );

@@ -22,7 +22,7 @@ use super::out::{count, table_under};
 use super::read::{displayed, spaces_of, warnings_text};
 use super::run::{FAILED, RunOpts, Session, session};
 use super::{CliError, Global};
-use crate::http::{ChecksRun, run_checks};
+use crate::http::{ChecksRun, Failure, run_checks};
 use outline::{Listed, SpaceRequests, outline};
 use postui_core::checks::{Outcome, Timing, millis};
 use postui_core::jq::JqDocument;
@@ -121,6 +121,10 @@ pub(super) struct SuiteResult {
     pub(super) elapsed_ms: Option<u64>,
     pub(super) size: Option<usize>,
     pub(super) error: Option<String>,
+    /// What kind of failure `error` is, for a compare run's cell (#365).
+    /// Not in the JSON.
+    #[serde(skip)]
+    pub(super) failure: Option<Failure>,
     /// Each of its `[checks]`, in file order; empty for a request without
     /// any, or one never sent (suite checks spec §2.3).
     pub(super) checks: Vec<ShownCheck>,
@@ -153,8 +157,13 @@ impl SuiteResult {
         self.status.is_some_and(|status| checks::passed(status, &self.checks))
     }
 
-    /// What goes under the row: why it wasn't sent, else a `check failed:`
-    /// line for each check that failed.
+    /// Records that nothing came back, and why.
+    fn fail(&mut self, failure: Failure, error: String) {
+        (self.failure, self.error) = (Some(failure), Some(error));
+    }
+
+    /// What goes under the row: why nothing came back, else a
+    /// `check failed:` line for each check that failed.
     pub(super) fn under(&self) -> Vec<String> {
         let error = self.error.iter().flat_map(|e| e.lines().map(str::to_string));
         error.chain(failure_lines(&self.checks)).collect()
@@ -412,9 +421,9 @@ impl SuiteReport {
     }
 
     /// A heading (naming the jobs when more than one went at once), a row a
-    /// request (status, time, method, slug, URL, size) with why it wasn't
-    /// sent or which checks failed under it, the totals, and where `-o`
-    /// wrote it.
+    /// request (status, time, method, slug, URL, size) with why nothing
+    /// came back or which checks failed under it, the totals, and where
+    /// `-o` wrote it.
     pub fn text(&self) -> String {
         let mut out = format!(
             "suite  environment {}  space {}",

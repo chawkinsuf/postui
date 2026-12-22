@@ -2100,6 +2100,7 @@ dependencies = [
  "directories",
  "edtui",
  "futures",
+ "http",
  "indexmap",
  "postui",
  "postui-core",

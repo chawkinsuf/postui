@@ -17,6 +17,7 @@ use super::super::paint::{
 use super::board::Cell;
 use super::speed::{self, Speed, Times};
 use super::{ComparePlan, CompareResult};
+use crate::http::Failure;
 use crate::ui::cells;
 use postui_core::model::Method;
 use std::time::{Duration, Instant};
@@ -451,7 +452,10 @@ pub(super) fn columns(plan: &ComparePlan, layout: Layout, cols: usize) -> Vec<Ve
 
 /// One side's cell, [`CELL_COL`] wide: `·` waiting, a spinner and the time
 /// in flight, `✓` or `✗` for that side's checks with its status and time,
-/// `! not sent` when nothing came back, `–` skipped.
+/// `–` skipped. A side with no response says how it ended (#365):
+/// `! timeout`, `! no response` for a connection refused or dropped,
+/// `! redirect` for one that can't be followed, or `! not sent` for a
+/// request that never went out.
 fn cell(cell: &Cell, now: Instant, frame: usize) -> Vec<Seg> {
     let rest = |used: usize| plain(" ".repeat(CELL_COL - used));
     match cell {
@@ -468,7 +472,12 @@ fn cell(cell: &Cell, now: Instant, frame: usize) -> Vec<Seg> {
         }
         Cell::Landed(r) => {
             let Some(status) = r.status else {
-                let text = "! not sent";
+                let text = match r.failure {
+                    Some(Failure::Timeout) => "! timeout",
+                    Some(Failure::NoResponse) => "! no response",
+                    Some(Failure::Redirect) => "! redirect",
+                    Some(Failure::NotSent) | None => "! not sent",
+                };
                 return vec![toned(text, Tone::NotSent), rest(cells(text))];
             };
             let mark = if r.passed() { ("✓", Tone::Ok) } else { ("✗", Tone::Bad) };
@@ -704,18 +713,20 @@ mod tests {
             elapsed_ms: Some(ms),
             size: Some(512),
             error: None,
+            failure: None,
             checks: Vec::new(),
         }
     }
 
-    /// Never sent: `error` says why.
-    fn unsent(error: &str) -> SuiteResult {
+    /// Nothing came back: `failure` says how, `error` why.
+    fn failed(failure: Failure, error: &str) -> SuiteResult {
         SuiteResult {
             status: None,
             ttfb_ms: None,
             elapsed_ms: None,
             size: None,
             error: Some(error.into()),
+            failure: Some(failure),
             ..sent(200, 0)
         }
     }
@@ -790,14 +801,18 @@ mod tests {
         let now = Instant::now();
         let cell_text = |c: &Cell| text(&cell(c, now, 2));
         let running = Cell::Running { since: now - Duration::from_millis(2100) };
-        let mut failed = sent(200, 120);
-        failed.checks = checked(&[201], &[], 200, "");
+        let mut unexpected = sent(200, 120);
+        unexpected.checks = checked(&[201], &[], 200, "");
         for (c, shown) in [
             (Cell::Waiting, "·             "),
             (running, "⠹       2.1 s "),
             (Cell::Landed(sent(200, 120)), "✓ 200  120 ms "),
-            (Cell::Landed(failed), "✗ 200  120 ms "),
-            (Cell::Landed(unsent("connection refused")), "! not sent    "),
+            (Cell::Landed(unexpected), "✗ 200  120 ms "),
+            // #365: how a side with no response ended.
+            (Cell::Landed(failed(Failure::Timeout, "timed out")), "! timeout     "),
+            (Cell::Landed(failed(Failure::NoResponse, "refused")), "! no response "),
+            (Cell::Landed(failed(Failure::Redirect, "too many redirects")), "! redirect    "),
+            (Cell::Landed(failed(Failure::NotSent, "unresolved: id")), "! not sent    "),
             (Cell::Skipped, "–             "),
         ] {
             assert_eq!(cell_text(&c), shown);
@@ -1068,12 +1083,13 @@ mod tests {
         );
     }
 
-    /// A side that sent nothing: no comparison, so neither `match` nor
+    /// A side with no response: no comparison, so neither `match` nor
     /// `differs`.
     #[test]
-    fn a_row_with_a_side_not_sent() {
-        let done = result([sent(200, 90), unsent("connection refused")], None);
-        assert_eq!(done_row(&done), "    ✗ GET    Get user    ✓ 200   90 ms  │ ! not sent    ");
+    fn a_row_with_a_side_with_no_response() {
+        let refused = failed(Failure::NoResponse, "connection refused");
+        let done = result([sent(200, 90), refused], None);
+        assert_eq!(done_row(&done), "    ✗ GET    Get user    ✓ 200   90 ms  │ ! no response ");
     }
 
     #[test]
@@ -1101,7 +1117,7 @@ mod tests {
     /// ordinary view's; the rest of the message goes under it.
     #[test]
     fn a_broken_file_is_one_row() {
-        let mut broken = unsent("main/x.toml: TOML parse error\nat line 1");
+        let mut broken = failed(Failure::NotSent, "main/x.toml: TOML parse error\nat line 1");
         broken.method = None;
         let done = result([broken.clone(), broken], None);
         let cells = landed(&done);
@@ -1174,29 +1190,29 @@ mod tests {
 
     /// #355, R8: a row where a side failed its checks gets a blank column of
     /// its width, so `match` and `differs` stay in their column; a row with
-    /// a side not sent has nothing after the cells and no column.
+    /// a side with no response has nothing after the cells and no column.
     #[test]
     fn a_row_not_compared_keeps_the_column_blank() {
         let mut a = sent(404, 35);
         a.checks = checked(&[200], &[], 404, "");
         let mut b = sent(404, 40);
         b.checks = checked(&[200], &[], 404, "");
-        let failed = result([a, b], Some(&[]));
+        let missing = result([a, b], Some(&[]));
         let compared = result([sent(200, 35), sent(200, 40)], Some(&[]));
         for speed in Speed::ALL {
-            let (blank, shown) = (speed_row(&failed, speed), speed_row(&compared, speed));
+            let (blank, shown) = (speed_row(&missing, speed), speed_row(&compared, speed));
             let at = |row: &str| cells(&row[..row.find("match").unwrap()]);
             assert_eq!(at(&blank), at(&shown), "{speed:?}");
             assert_eq!(cells(&blank), cells(&shown), "{speed:?}");
         }
         assert_eq!(
-            speed_row(&failed, Speed::Factor),
+            speed_row(&missing, Speed::Factor),
             "    ✗ GET    Get user    ✗ 404   35 ms  │ ✗ 404   40 ms                 match"
         );
-        let unsent = result([sent(200, 90), unsent("connection refused")], None);
+        let timed_out = result([sent(200, 90), failed(Failure::Timeout, "timed out")], None);
         assert_eq!(
-            speed_row(&unsent, Speed::Both),
-            "    ✗ GET    Get user    ✓ 200   90 ms  │ ! not sent    "
+            speed_row(&timed_out, Speed::Both),
+            "    ✗ GET    Get user    ✓ 200   90 ms  │ ! timeout     "
         );
     }
 
@@ -1298,7 +1314,7 @@ mod tests {
         let mut a = sent(200, 10);
         a.checks = checked(&[201], &[], 200, "");
         let done = result(
-            [a, unsent("connection refused")],
+            [a, failed(Failure::NoResponse, "connection refused")],
             Some(&["status differs: 200 vs 201", "body differs at .v"]),
         );
         for cut in [false, true] {

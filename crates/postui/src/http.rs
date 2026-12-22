@@ -208,11 +208,62 @@ pub struct RawResponse {
     pub content_type: Option<String>,
 }
 
+/// How a send ended without a whole response.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Failure {
+    /// The request never went out: it can't be made.
+    NotSent,
+    /// Nothing arrived for as long as the client waits, before the response
+    /// or partway through its body.
+    Timeout,
+    /// The connection failed (refused, an unknown host, an untrusted
+    /// certificate) or was dropped, before the response or partway through
+    /// its body, or what came back wasn't HTTP.
+    NoResponse,
+    /// The server answered with a redirect that can't be followed: one too
+    /// many, or to a URL the client can't send to.
+    Redirect,
+}
+
+/// Why [`send_raw`] has no response: its kind, and the error as shown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SendError {
+    pub kind: Failure,
+    pub message: String,
+}
+
+impl SendError {
+    /// The request can't be made; `message` says what is wrong with it.
+    fn not_sent(message: String) -> SendError {
+        SendError { kind: Failure::NotSent, message }
+    }
+
+    /// `err`, from a request that was sent or from reading its response.
+    /// reqwest gives a builder error for a redirect to a URL it can't send
+    /// to, so here that is a redirect too.
+    fn of(err: &reqwest::Error, req: &PreparedRequest) -> SendError {
+        let kind = if err.is_timeout() {
+            Failure::Timeout
+        } else if err.is_redirect() || err.is_builder() {
+            Failure::Redirect
+        } else {
+            Failure::NoResponse
+        };
+        SendError { kind, message: error_chain(err, req) }
+    }
+}
+
+/// Whether the client puts a request to `url` on the wire: it refuses any
+/// other scheme, and a URL its own URI type can't hold.
+fn sendable(url: &reqwest::Url) -> bool {
+    matches!(url.scheme(), "http" | "https") && url.as_str().parse::<http::Uri>().is_ok()
+}
+
 /// Sends `req` and shapes the result (or the error chain) for the UI.
 /// Never panics: header/method construction errors and transport errors
 /// alike come back as `Err(String)`.
 pub async fn send(client: &reqwest::Client, req: &PreparedRequest) -> Result<ResponseData, String> {
-    let raw = send_raw(client, req).await?;
+    let raw = send_raw(client, req).await.map_err(|e| e.message)?;
     let size = raw.bytes.len();
     // Valid UTF-8 (the usual case) keeps the buffer; only a bad body copies.
     let body = String::from_utf8(raw.bytes)
@@ -234,29 +285,35 @@ pub async fn send(client: &reqwest::Client, req: &PreparedRequest) -> Result<Res
 pub async fn send_raw(
     client: &reqwest::Client,
     req: &PreparedRequest,
-) -> Result<RawResponse, String> {
+) -> Result<RawResponse, SendError> {
     let method = reqwest::Method::from_bytes(req.method.as_str().as_bytes())
-        .map_err(|e| format!("invalid method: {e}"))?;
-    let mut builder = client.request(method, &req.url);
-    builder = builder
-        .headers(header_map(req.headers.iter().map(|h| (h.name.as_str(), h.value.as_str())))?);
+        .map_err(|e| SendError::not_sent(format!("invalid method: {e}")))?;
+    let headers = header_map(req.headers.iter().map(|h| (h.name.as_str(), h.value.as_str())))
+        .map_err(SendError::not_sent)?;
+    let mut builder = client.request(method, &req.url).headers(headers);
     if let Some(body) = &req.body {
         builder = builder.body(body.clone());
     }
 
+    let request = builder.build().map_err(|e| SendError::not_sent(error_chain(&e, req)))?;
+    // Asked before sending: afterwards, a builder error may be a redirect's.
+    let sendable = sendable(request.url());
+
     let started = Instant::now();
-    let result = builder.send().await;
-    // `send` resolves once the response headers are in — the closest thing
+    let result = client.execute(request).await;
+    // `execute` resolves once the response headers are in — the closest thing
     // reqwest exposes to "first byte".
     let ttfb = started.elapsed();
-    let response = result.map_err(|e| error_chain(&e, req))?;
+    let response = result.map_err(|e| {
+        if sendable { SendError::of(&e, req) } else { SendError::not_sent(error_chain(&e, req)) }
+    })?;
 
     let status = response.status().as_u16();
     let headers: Vec<(String, Vec<u8>)> =
         response.headers().iter().map(|(k, v)| (k.to_string(), v.as_bytes().to_vec())).collect();
     let content_type =
         response.headers().get(reqwest::header::CONTENT_TYPE).map(|v| header_text(v.as_bytes()));
-    let bytes = response.bytes().await.map_err(|e| error_chain(&e, req))?;
+    let bytes = response.bytes().await.map_err(|e| SendError::of(&e, req))?;
     let elapsed = started.elapsed();
 
     Ok(RawResponse {
@@ -541,8 +598,89 @@ mod tests {
         let started = Instant::now();
         let err = send_raw(clients.for_request(&req), &req).await.expect_err("never answered");
         assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
-        assert!(err.contains("timed out"), "{err}");
+        assert!(err.message.contains("timed out"), "{}", err.message);
         server.abort();
+    }
+
+    /// #365: a failed send says how it ended. A timeout and a dropped
+    /// connection are that whether or not the response had started.
+    #[tokio::test]
+    async fn a_failed_send_says_how_it_ended() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let partial = &b"HTTP/1.1 200 OK\r\ncontent-length: 6\r\n\r\nab"[..];
+        let timed = client_with_timeout(Duration::from_millis(300));
+        // What the server sends, and whether it then hangs up or goes quiet.
+        for (reply, hangs_up, kind) in [
+            (&b""[..], false, Failure::Timeout),
+            (partial, false, Failure::Timeout),
+            (&b""[..], true, Failure::NoResponse),
+            (partial, true, Failure::NoResponse),
+            (&b"SSH-2.0-x\r\n"[..], true, Failure::NoResponse),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let server = tokio::spawn(async move {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = vec![0u8; 4096];
+                let _ = sock.read(&mut buf).await.unwrap();
+                sock.write_all(reply).await.unwrap();
+                if !hangs_up {
+                    std::future::pending::<()>().await;
+                }
+            });
+            // Only a server that goes quiet needs the timeout: a hang-up on
+            // a slow machine can't be taken for one.
+            let client = if hangs_up { client() } else { timed.clone() };
+            let req = get(&format!("http://127.0.0.1:{port}/"));
+            let err = send_raw(&client, &req).await.expect_err("no whole response");
+            assert_eq!(err.kind, kind, "{}", err.message);
+            server.abort();
+        }
+        let mut bad_header = get("http://127.0.0.1:1/");
+        bad_header.headers.push(SentHeader {
+            name: "bad name".into(),
+            display_name: "bad name".into(),
+            value: "x".into(),
+            display: "x".into(),
+        });
+        for (req, kind) in [
+            // Nothing listens on port 1.
+            (get("http://127.0.0.1:1/"), Failure::NoResponse),
+            // Requests that can't be made.
+            (get("not a url"), Failure::NotSent),
+            (get("ftp://127.0.0.1:1/"), Failure::NotSent),
+            // Parses as a URL, but is longer than the client can send.
+            (get(&format!("http://127.0.0.1:1/{}", "a".repeat(70_000))), Failure::NotSent),
+            (bad_header, Failure::NotSent),
+        ] {
+            let err = send_raw(&client(), &req).await.expect_err("can't be sent");
+            assert_eq!(err.kind, kind, "{}", err.message);
+        }
+    }
+
+    /// #365: a server that answers with a redirect the client can't follow
+    /// got the request and did respond.
+    #[tokio::test]
+    async fn a_redirect_that_cant_be_followed_is_its_own_kind() {
+        for location in [
+            // Leads back to itself.
+            "/loop",
+            // Schemes the client can't send to.
+            "myapp://callback",
+            "ftp://127.0.0.1/",
+        ] {
+            let server = wiremock::MockServer::start().await;
+            wiremock::Mock::given(wiremock::matchers::any())
+                .respond_with(
+                    wiremock::ResponseTemplate::new(302).insert_header("location", location),
+                )
+                .mount(&server)
+                .await;
+            let err =
+                send_raw(&client(), &get(&server.uri())).await.expect_err("no final response");
+            assert_eq!(err.kind, Failure::Redirect, "{location}: {}", err.message);
+            assert!(!server.received_requests().await.unwrap().is_empty(), "{location}");
+        }
     }
 
     /// The timeout is idle time, not a deadline: a body that keeps coming

@@ -184,6 +184,7 @@ mod tests {
             elapsed_ms: None,
             size: None,
             error: None,
+            failure: None,
             checks: Vec::new(),
         }
     }

@@ -109,7 +109,7 @@ Rows that get no comparison keep the column's width, blank, so `match` /
     ✗ GET    List users  ✓ 200   80 ms  │ ✓ 200  311 ms   3.89× slower  differs
         body differs at .items[3].email (and 4 more)
     ✗ DELETE Remove      ✗ 404   35 ms  │ ✗ 404   40 ms                 match
-    ✗ GET    Stats       ✓ 200   90 ms  │ ! not sent
+    ✗ GET    Stats       ✓ 200   90 ms  │ ! no response
     ⠹ PUT    Update      ✓ 200  200 ms  │ ⠹       2.1 s
 ```
 

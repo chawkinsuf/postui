@@ -350,7 +350,7 @@ and has what differs under it; --brief prints the rows alone.
                             structure)
   --brief                   in a compare run, print the rows only, a line a
                             request: nothing under a row says what differs,
-                            which check failed or why a side was not sent
+                            which check failed or why a side has no response
   --select-a, --select-b <sel>=<opt>
                             as --select, on side A or side B only
   --var-a, --var-b <name>=<value>

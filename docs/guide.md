@@ -320,6 +320,18 @@ one row's factor carries the network's jitter and can tip the other way on
 the next run with nothing changed; the total row's factor is the steadiest
 number a run gives.
 
+A side with no response says how it ended in place of its status and time,
+with the full reason under the row:
+
+- `! timeout`: nothing arrived for as long as `--timeout` allows (30 seconds
+  unless you change it), before the response or partway through its body.
+- `! no response`: the connection was refused or dropped, or couldn't be
+  made at all (an unknown host or an untrusted certificate, for example).
+- `! redirect`: the server answered with a redirect that can't be followed:
+  a loop, or one to an address that isn't `http` or `https`.
+- `! not sent`: the request never went out, for example because a
+  `{{variable}}` has no value on that side.
+
 On a terminal too narrow for the rows they don't wrap, and their columns
 still line up: how much differs is left out first, then the names are
 shortened, all alike, to about 12 characters, then the time column is
@@ -345,7 +357,7 @@ postui suite --env v1 --against v2 --brief
 ```
 
 Nothing goes under a row then: not what differs, not a failed check, not
-why a side was not sent. Run it again without `--brief`, or with `--json`,
+the full reason a side has no response. Run it again without `--brief`, or with `--json`,
 to see those. `--json` is the same with `--brief` or without. In `-i`, the
 Details row (`shown` or `hidden`) sets it.
 

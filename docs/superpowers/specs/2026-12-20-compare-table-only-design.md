@@ -54,7 +54,7 @@ main
     ✗ DELETE Remove user  ✗ 404   35 ms  │ ✗ 404   40 ms   match
         v1: check failed: status 404, expected 200
         v2: check failed: status 404, expected 200
-    ✗ GET    Stats        ✓ 200   90 ms  │ ! not sent
+    ✗ GET    Stats        ✓ 200   90 ms  │ ! no response
         v2: connection refused
 
  FAIL   5 requests · 1 passed · 4 failed · 1.2 s
@@ -70,7 +70,7 @@ main
     ✗ GET    List users   ✓ 200   80 ms  │ ✓ 200  310 ms   differs  1 header, 5 fields
     ✗ POST   Create user  ✓ 201  100 ms  │ ✓ 200  110 ms   differs  status, 1 field
     ✗ DELETE Remove user  ✗ 404   35 ms  │ ✗ 404   40 ms   match
-    ✗ GET    Stats        ✓ 200   90 ms  │ ! not sent
+    ✗ GET    Stats        ✓ 200   90 ms  │ ! no response
 
  FAIL   5 requests · 1 passed · 4 failed · 1.2 s
         v1 0.30 s · v2 0.55 s  (3 requests that passed their checks on both sides)

@@ -432,7 +432,7 @@ main
     ✗ DELETE Remove user   ✗ 404   35 ms │ ✗ 404   40 ms  match
         v1: check failed: status 404, expected 200
         v2: check failed: status 404, expected 200
-    ✗ GET    Stats         ✓ 200   90 ms │ ! not sent
+    ✗ GET    Stats         ✓ 200   90 ms │ ! no response
         v2: connection refused
     ⠹ PUT    Update user   ✓ 200  0.2 s  │ ⠹      2.1 s
     · GET    Search        ✓ 200   60 ms │ ·
@@ -584,8 +584,29 @@ main
   failed its checks as well as the match status", you): `·` waiting; a
   spinner and the running time in flight; `✓` or `✗` for that side's
   checks, then its status and time, colored as today (the time red when
-  `max_elapsed_ms` failed); `! not sent` when it was never sent or the
-  send failed, with the reason under the row.
+  `max_elapsed_ms` failed); a label for how it ended when it has no
+  response, with the reason under the row.
+- *2026-12-21, task #365* (you: "what does "! not sent" mean? it seems to
+  come up when a request is taking a while, but it sure seems like it was
+  sent"). **A side with no response** used to read `! not sent` whatever
+  the cause. It now says how it ended:
+
+  | Label | When | From |
+  |---|---|---|
+  | `! timeout` | nothing arrived for as long as `--timeout` allows | the word: you, "so it should say "! timeout"?"; what it covers: mine (approved) |
+  | `! no response` | the connection was refused or dropped | mine (approved) |
+  | `! redirect` | the server answered with a redirect that can't be followed: too many, or to a URL the client can't send to | mine |
+  | `! not sent` | the request never went out: a variable with no value, a URL or header that can't be sent | mine (approved) |
+
+  A response that starts and then stalls partway through its body is
+  `! timeout`, and one whose connection drops partway is `! no response`:
+  such a side has no whole response to show or compare (mine). A failed
+  host lookup or TLS handshake and a reply that isn't HTTP are
+  `! no response` too (mine). A redirect gets its own label because the
+  server did answer, and with `--brief` the label is all there is. The kind
+  comes from the send itself (`http::SendError`), not from the error's
+  text. `--plain` and `-o` keep `error` with the reason under it, and the
+  JSON has no new key (mine).
 - **The row's icon:** `·` until either side starts, a spinner until
   both sides have landed, then `✓` when the request passes (§7), else
   `✗`. A broken request file is one `!` row with its error, as today.
