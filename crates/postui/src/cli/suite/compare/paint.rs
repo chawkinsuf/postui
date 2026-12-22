@@ -11,9 +11,9 @@
 use super::super::super::checks::total_failed;
 use super::super::outline::Line;
 use super::super::paint::{
-    METHOD_COL, NAME_CAP, NUM_COL, SPINNER, STATUS_COL, Seg, Tone, clip, clip_middle, line_row,
-    pad_left, pad_right, plain, printable, requests_words, seg, space_words, status_tone, time,
-    toned, width,
+    METHOD_COL, NAME_CAP, NUM_COL, SPINNER, STATUS_COL, Seg, Tone, after_gap, clip, clip_middle,
+    line_row, pad_left, pad_right, plain, printable, requests_words, seg, space_words, status_tone,
+    time, toned, width,
 };
 use super::board::Cell;
 use super::speed::{self, Speed, Times};
@@ -460,10 +460,12 @@ fn cell(cell: &Cell, now: Instant, frame: usize) -> Vec<Seg> {
         Cell::Skipped => vec![toned("–", Tone::Dim), rest(1)],
         Cell::Running { since } => {
             let ms = now.saturating_duration_since(*since).as_millis() as u64;
+            let [gap, time] = after_gap(&time(ms), NUM_COL, Some(Tone::Spin));
             vec![
                 toned(SPINNER[frame % SPINNER.len()], Tone::Spin),
-                plain(" ".repeat(1 + STATUS_COL + 2)),
-                toned(pad_left(&time(ms), NUM_COL), Tone::Spin),
+                plain(" ".repeat(1 + STATUS_COL)),
+                gap,
+                time,
                 rest(1 + 1 + STATUS_COL + 2 + NUM_COL),
             ]
         }
@@ -480,12 +482,13 @@ fn cell(cell: &Cell, now: Instant, frame: usize) -> Vec<Seg> {
             let mark = if r.passed() { ("✓", Tone::Ok) } else { ("✗", Tone::Bad) };
             let ms = r.elapsed_ms.map(time).unwrap_or_default();
             let time_tone = if total_failed(&r.checks) { Tone::Bad } else { Tone::Dim };
+            let [gap, time] = after_gap(&ms, NUM_COL, Some(time_tone));
             vec![
                 toned(mark.0, mark.1),
                 plain(" "),
                 toned(format!("{status:>STATUS_COL$}"), status_tone(status, &r.checks)),
-                plain("  "),
-                toned(pad_left(&ms, NUM_COL), time_tone),
+                gap,
+                time,
                 rest(1 + 1 + STATUS_COL + 2 + NUM_COL),
             ]
         }
@@ -630,7 +633,8 @@ pub(super) fn bar(
         toned("░".repeat(BAR_COL - filled), Tone::Dim),
         plain(format!("  {done:>digits$} of {total}")),
         toned(" · ", Tone::Dim),
-        toned(pad_left(&time(wall.as_millis() as u64), NUM_COL), Tone::Dim),
+        // A run can take over 100 s, a column more than a row's time.
+        toned(pad_left(&time(wall.as_millis() as u64), NUM_COL + 1), Tone::Dim),
     ];
     if finished {
         row.extend([plain("  "), toned("done", Tone::Ok)]);
@@ -798,12 +802,17 @@ mod tests {
         let now = Instant::now();
         let cell_text = |c: &Cell| text(&cell(c, now, 2));
         let running = Cell::Running { since: now - Duration::from_millis(2100) };
+        let long = Cell::Running { since: now - Duration::from_millis(123_400) };
         let mut unexpected = sent(200, 120);
         unexpected.checks = checked(&[201], &[], 200, "");
         for (c, shown) in [
             (Cell::Waiting, "·             "),
             (running, "⠹       2.1 s "),
             (Cell::Landed(sent(200, 120)), "✓ 200  120 ms "),
+            // #367: from 100 s a time takes a column of the gap before it.
+            (Cell::Landed(sent(200, 12_000)), "✓ 200  12.0 s "),
+            (Cell::Landed(sent(200, 123_400)), "✓ 200 123.4 s "),
+            (long, "⠹     123.4 s "),
             (Cell::Landed(unexpected), "✗ 200  120 ms "),
             // #365: how a side with no response ended.
             (Cell::Landed(failed(Failure::Timeout, "timed out")), "! timeout     "),
@@ -2078,15 +2087,21 @@ mod tests {
         let wall = Duration::from_millis(4900);
         assert_eq!(
             text(&bar("v1", 2, 0, 40, wall, false)),
-            " v1  ░░░░░░░░░░░░░░░░░░░░   0 of 40 ·  4.9 s"
+            " v1  ░░░░░░░░░░░░░░░░░░░░   0 of 40 ·   4.9 s"
         );
         assert_eq!(
             text(&bar("v1", 2, 34, 40, wall, false)),
-            " v1  █████████████████░░░  34 of 40 ·  4.9 s"
+            " v1  █████████████████░░░  34 of 40 ·   4.9 s"
         );
         assert_eq!(
             text(&bar("B", 2, 40, 40, wall, true)),
-            " B   ████████████████████  40 of 40 ·  4.9 s  done"
+            " B   ████████████████████  40 of 40 ·   4.9 s  done"
+        );
+        // Room for a time under 1000 s, so both sides' lines stay in line.
+        let long = Duration::from_millis(123_400);
+        assert_eq!(
+            text(&bar("B", 2, 40, 40, long, true)),
+            " B   ████████████████████  40 of 40 · 123.4 s  done"
         );
         // Rounded: 1 of 40 is half a cell.
         assert_eq!(text(&bar("v1", 2, 1, 40, wall, false)).matches('█').count(), 1);

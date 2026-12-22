@@ -5,12 +5,13 @@
 //! `--speed` says which of them show (R2). Nothing here decides a match, a
 //! pass or the exit status (R7).
 
-use super::super::paint::{Seg, Tone, pad_left, pad_right, plain, seg, time, toned};
+use super::super::paint::{Seg, Tone, after_gap, pad_left, pad_right, plain, seg, time, toned};
 use serde::Serialize;
 
 /// The factor column's width: the number in 4, `×`, a space, `slower`.
 const FACTOR_COL: usize = 12;
-/// The difference column's width: `+`/`-` and a time as a cell shows it.
+/// The difference column's width: `+`/`-` and a time under 100 s as a cell
+/// shows it.
 const DIFF_COL: usize = 7;
 
 /// What a compare run shows of the two times (`--speed`, R2, R6).
@@ -153,10 +154,10 @@ impl Times {
         [self.a, self.b].map(self.sum_form())
     }
 
-    /// The live view's difference, right in [`DIFF_COL`], in the cells'
-    /// time form (`+1.2 s`).
+    /// The live view's difference with the gap before it, right in
+    /// [`DIFF_COL`], in the cells' time form (`+1.2 s`).
     fn diff_cell(self) -> Vec<Seg> {
-        vec![seg(pad_left(&self.diff(time), DIFF_COL), self.tone(), 0)]
+        after_gap(&self.diff(time), DIFF_COL, self.tone()).into()
     }
 }
 
@@ -180,8 +181,7 @@ pub(super) fn column(times: Option<Times>, speed: Speed) -> Vec<Seg> {
         out.extend(times.map_or_else(|| blank(FACTOR_COL), Times::factor_cell));
     }
     if speed.diff() {
-        out.push(plain("  "));
-        out.extend(times.map_or_else(|| blank(DIFF_COL), Times::diff_cell));
+        out.extend(times.map_or_else(|| blank(2 + DIFF_COL), Times::diff_cell));
     }
     out
 }
@@ -313,12 +313,22 @@ mod tests {
         assert_eq!(column(pair, Speed::Diff), "  +231 ms");
         assert_eq!(column(Some(t(1442, 2641)), Speed::Diff), "   +1.2 s");
         assert_eq!(column(Some(t(41, 41)), Speed::Diff), "     0 ms");
+        assert_eq!(column(Some(t(41, 12_041)), Speed::Diff), "  +12.0 s");
+        // #367: from 100 s a column of the gap before it.
+        assert_eq!(column(Some(t(41, 123_441)), Speed::Both), "  3011× slower +123.4 s");
         assert_eq!(column(pair, Speed::Both), "  2.89× slower  +231 ms");
         assert_eq!(column(pair, Speed::Off), "");
         // A row gains 14 columns with `factor`, 9 with `diff`, 23 with
         // `both` and none with `none`, compared or not.
         for (speed, width) in Speed::ALL.into_iter().zip([14, 9, 23, 0]) {
-            for times in [pair, Some(t(41, 41)), Some(t(1, 123)), Some(t(1, 9000)), None] {
+            for times in [
+                pair,
+                Some(t(41, 41)),
+                Some(t(1, 123)),
+                Some(t(1, 9000)),
+                Some(t(20, 123_420)),
+                None,
+            ] {
                 assert_eq!(cells(&column(times, speed)), width, "{speed:?} {times:?}");
             }
         }

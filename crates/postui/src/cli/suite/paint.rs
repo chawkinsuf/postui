@@ -9,7 +9,7 @@ use super::super::out::count;
 use super::outline::Line;
 use super::{Plan, SuiteResult};
 use crate::ui::{cells, ellipsize_start, graphemes, take_cells};
-use postui_core::compare::{short_size, three_digits};
+use postui_core::compare::short_size;
 use postui_core::model::Method;
 use std::time::{Duration, Instant};
 
@@ -72,8 +72,9 @@ pub(super) const NAME_CAP: usize = 32;
 /// Method column width: `OPTIONS` is the longest and is seven, but the
 /// sidebar's rows pad to six (spec §5.1).
 pub(super) const METHOD_COL: usize = 6;
-/// Width of the time and size columns: every [`time`] under 1000 s and
-/// every [`size`] under 1000 MB fits it (spec §5.1's fixed-width forms).
+/// Width of the time and size columns: every [`time`] under 100 s and
+/// every [`size`] under 1000 MB fits it (spec §5.1's forms). A longer time
+/// goes through [`after_gap`].
 pub(super) const NUM_COL: usize = 6;
 /// Width of the status column.
 pub(super) const STATUS_COL: usize = 3;
@@ -214,14 +215,22 @@ pub(super) fn pad_left(text: &str, cols: usize) -> String {
     format!("{}{text}", " ".repeat(cols.saturating_sub(cells(text))))
 }
 
-/// `ms` as the rows show a time, at most 6 columns under 1000 s: `120 ms`,
-/// `2.3 s`, `12 s`, `123 s` (R18).
+/// The two-space gap, then `text` right in `cols` display columns. A text
+/// one column wider takes a column of the gap, so what follows it stays in
+/// line.
+pub(super) fn after_gap(text: &str, cols: usize, tone: Option<Tone>) -> [Seg; 2] {
+    let gap = if cells(text) > cols { " " } else { "  " };
+    [plain(gap), seg(pad_left(text, cols), tone, 0)]
+}
+
+/// `ms` as the rows show a time: `120 ms`, `2.3 s`, `12.0 s`, `123.4 s`.
+/// Seconds always have a decimal point and milliseconds never do, so the
+/// eye can tell them apart (#367).
 pub(super) fn time(ms: u64) -> String {
     if ms < 1000 {
         return format!("{ms} ms");
     }
-    let secs = ms as f64 / 1000.0;
-    three_digits(secs, "s").unwrap_or_else(|| format!("{} s", secs.round() as u64))
+    format!("{:.1} s", ms as f64 / 1000.0)
 }
 
 /// `bytes` as the rows show a size (R18), the rule core's comparison lines
@@ -326,8 +335,7 @@ fn row_of(
             let ms = now.saturating_duration_since(*since).as_millis() as u64;
             row.push(plain("  "));
             row.push(plain(" ".repeat(STATUS_COL)));
-            row.push(plain("  "));
-            row.push(toned(pad_left(&time(ms), NUM_COL), Tone::Spin));
+            row.extend(after_gap(&time(ms), NUM_COL, Some(Tone::Spin)));
             if let Some(url) = url {
                 // The gap belongs to the URL, so a clipped-away URL leaves
                 // no trailing spaces. 10 columns line it up with a final
@@ -343,12 +351,11 @@ fn row_of(
                 return row;
             };
             row.push(toned(format!("{status:>STATUS_COL$}"), status_tone(status, &r.checks)));
-            row.push(plain("  "));
             // The short form rounds a time over 1 s, failed or not; the
             // check's line gives its exact milliseconds.
             let ms = r.elapsed_ms.map(time).unwrap_or_default();
             let time_tone = if total_failed(&r.checks) { Tone::Bad } else { Tone::Dim };
-            row.push(toned(pad_left(&ms, NUM_COL), time_tone));
+            row.extend(after_gap(&ms, NUM_COL, Some(time_tone)));
             row.push(plain("  "));
             let bytes = r.size.map(size).unwrap_or_default();
             row.push(toned(pad_left(&bytes, NUM_COL), Tone::Dim));
@@ -597,6 +604,26 @@ mod tests {
         assert!(paint(&band, false).ends_with("https://dev/users/42"));
     }
 
+    /// #367: a time from 100 s on is a column wider and takes it from the
+    /// gap before it, so the columns after it stay in line.
+    #[test]
+    fn a_long_time_keeps_the_columns_in_line() {
+        let line = request(1, Some(Method::Get), "Chat");
+        let shown = |ms: u64| {
+            let mut r = result(Some(200), None);
+            r.elapsed_ms = Some(ms);
+            paint(&row(&line, &RowState::Done(r), 4), false)
+        };
+        assert_eq!(shown(120), "  ✓ GET    Chat  200  120 ms   512 B  https://dev/users/42");
+        assert_eq!(shown(12_000), "  ✓ GET    Chat  200  12.0 s   512 B  https://dev/users/42");
+        assert_eq!(shown(123_400), "  ✓ GET    Chat  200 123.4 s   512 B  https://dev/users/42");
+        let now = Instant::now();
+        let state = |ms| RowState::Running { since: now - Duration::from_millis(ms), url: None };
+        let running = |ms| paint(&line_row(&line, Some(&state(ms)), 4, now, 0), false);
+        assert_eq!(running(12_000), "  ⠋ GET    Chat       12.0 s");
+        assert_eq!(running(123_400), "  ⠋ GET    Chat      123.4 s");
+    }
+
     fn long_row() -> Vec<Seg> {
         let mut r = result(Some(200), None);
         r.url = Some("https://example.com/a/very/long/path/that/goes/on/and/on".into());
@@ -619,17 +646,21 @@ mod tests {
         }
     }
 
-    /// Spec 2026-11-13 §5.1's fixed-width forms (R18): a decimal only under
-    /// 10, and the next unit from 1000 of one, so every realistic time and
-    /// size fits the 6-column field.
+    /// Spec 2026-11-13 §5.1's forms: a time in seconds always has a decimal
+    /// (#367), a size only under 10 of its unit. Every size under 1000 MB
+    /// and every time under 100 s fits the 6-column field; a time under
+    /// 1000 s takes one column more.
     #[test]
     fn time_and_size_forms() {
         assert_eq!(time(120), "120 ms");
         assert_eq!(time(999), "999 ms");
         assert_eq!(time(2300), "2.3 s");
-        assert_eq!(time(9960), "10 s");
-        assert_eq!(time(12_300), "12 s");
-        assert_eq!(time(123_400), "123 s");
+        assert_eq!(time(1000), "1.0 s");
+        assert_eq!(time(9960), "10.0 s");
+        assert_eq!(time(12_300), "12.3 s");
+        assert_eq!(time(15_000), "15.0 s");
+        assert_eq!(time(123_400), "123.4 s");
+        assert_eq!(time(1_200_000), "1200.0 s");
         assert_eq!(size(512), "512 B");
         assert_eq!(size(999), "999 B");
         assert_eq!(size(1000), "1.0 KB");
@@ -640,8 +671,10 @@ mod tests {
         assert_eq!(size(1_023_488), "1.0 MB");
         assert_eq!(size(14 * 1024 * 1024), "14 MB");
         assert_eq!(size(1000 * 1024 * 1024), "1.0 GB");
-        for ms in (0..1_000_000).step_by(7) {
-            assert!(cells(&time(ms)) <= NUM_COL, "{ms}: {}", time(ms));
+        for ms in (0..999_950).step_by(7) {
+            let cols = if ms < 99_950 { NUM_COL } else { NUM_COL + 1 };
+            assert!(cells(&time(ms)) <= cols, "{ms}: {}", time(ms));
+            assert_eq!(time(ms).contains('.'), ms >= 1000, "{ms}: {}", time(ms));
         }
         for bytes in (0..1000 * 1024 * 1024).step_by(997) {
             assert!(cells(&size(bytes)) <= NUM_COL, "{bytes}: {}", size(bytes));
