@@ -462,31 +462,43 @@ at the end. Two rules hold all the way through:
    too. Otherwise run it once and keep the JSON, outside the project:
 
    ```
-   postui suite --env a --against b --json -o /tmp/compare.json > /dev/null
-   jq -r '.results[] | select(.passed | not) | .request' /tmp/compare.json
+   postui suite --env a --against b --json -o /tmp/compare.json |
+     jq -r '.error // "\(.totals.failed) of \(.totals.requests) failed", .warnings[]?, (.results[]? | select(.passed | not) | .request)'
    ```
 
+   That prints how many failed, any warnings, and the failed requests; the
+   file has each one's `error`, `checks` and `differences`. If it prints an
+   error instead, nothing was sent; if nothing, the run didn't finish; if a
+   `could not write` warning, the file wasn't saved. A file there is then an
+   earlier run's: don't read it.
+
    In a text report, the failures are the rows that say `differs`, the rows
-   with `-` where `match` would be (a side had no response), and the rows
-   that say `match` with `-` before it: both sides failed alike, by a status
-   of 400 or more or by a check. Count them against `N failed` in the
-   totals line. If the counts differ, or the report was made with `--brief`
-   and has no reasons, run the ones you can't read by name.
+   with `-` where `match` would be (a side had no response, or the file
+   can't be read), and the rows that say `match` with `-` before it (one
+   side or both failed a check, or both answered 400 or more). The
+   `<side>: …` lines under a row say which side failed and why. Count the
+   failures against `N failed` in the totals line. If the counts differ
+   (`--speed none` leaves out the `-` before `match`), make the full run
+   yourself. A `--brief` report has no lines under its rows: run its
+   failures by name to see them.
 
    The heading gives the environments and `--compare`, not `--select`,
    `--var` or their one-side forms. Use the same ones in every later run:
    ask the user for the command if they didn't give it.
 2. **Sort the failures by cause before you fix anything.** One cause often
    fails many requests. Each is one of:
-   - a real bug in B: yours to fix;
+   - a real bug in B: yours to fix. A check that only B fails (too slow,
+     say), or a request that only B drops or times out on, is one too,
+     though its row says `match` or `-`;
    - noise, a value that changes on every call (a timestamp, a request id):
      a candidate for the skip lists, so ask. To see whether a field is
      noise, compare a request with itself: `postui suite <slug> --env a
-     --compare exact`;
+     --compare exact`. A field that differs there is noise; one that matches
+     can still be (a time in whole seconds, say);
    - an intended change: the user's call. Ask;
-   - the same failure on both sides, or a side with no response (an unset
-     variable, a server that is down): not a difference between the systems.
-     Tell the user what it is.
+   - not B's doing: the same failure on both sides, a failure on A alone, an
+     unset variable, a file that can't be read, a server that is down. Tell
+     the user what it is.
 
    Give the user the questions together, then go on with the real bugs.
 3. **Fix one cause, then check one request it failed:**
@@ -507,9 +519,10 @@ at the end. Two rules hold all the way through:
    postui suite main/users/list main/users/get --env a --against b
    ```
 
-5. **One full run at the end**, with the first run's command, to see that no
-   fix broke a request that matched. Report what passes, what still fails
-   and why, and every skip or check the user agreed to change.
+5. **One full run at the end**, step 1's command with the first run's
+   options, to see that no fix broke a request that matched. Report what
+   passes, what still fails and why, and every skip or check the user agreed
+   to change.
 
 A skip or a check the user agrees to is an edit of the project: wrap it in
 `postui edit begin` and `postui edit end`.
