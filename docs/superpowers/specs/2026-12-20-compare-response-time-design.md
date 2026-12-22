@@ -69,7 +69,7 @@ main
     ✓ GET    Stats       ✓ 200   42 ms  │ ✓ 200   41 ms   1.02× faster  match
     ✓ GET    Get user    ✓ 200  162 ms  │ ✓ 200  173 ms   1.07× slower  match
     ✓ GET    List users  ✓ 200  122 ms  │ ✓ 200  353 ms   2.89× slower  match
-    ✓ GET    Report      ✓ 200   1.4 s  │ ✓ 200   2.6 s   1.83× slower  match
+    ✓ GET    Report      ✓ 200  1.4 s   │ ✓ 200  2.6 s    1.83× slower  match
     ✓ GET    Search      ✓ 200  642 ms  │ ✓ 200  191 ms   3.36× faster  match
 
  OK   7 requests · 7 passed · 0 failed · 3.6 s
@@ -80,11 +80,11 @@ main
 With the difference:
 
 ```
-    ✓ GET    Health      ✓ 200   83 ms  │ ✓ 200   98 ms    +15 ms  match
-    ✓ GET    Ping        ✓ 200   41 ms  │ ✓ 200   41 ms      0 ms  match
-    ✓ GET    Stats       ✓ 200   42 ms  │ ✓ 200   41 ms     -1 ms  match
-    ✓ GET    Report      ✓ 200   1.4 s  │ ✓ 200   2.6 s    +1.2 s  match
-    ✓ GET    Search      ✓ 200  642 ms  │ ✓ 200  191 ms   -451 ms  match
+    ✓ GET    Health      ✓ 200   83 ms  │ ✓ 200   98 ms     +15 ms  match
+    ✓ GET    Ping        ✓ 200   41 ms  │ ✓ 200   41 ms       0 ms  match
+    ✓ GET    Stats       ✓ 200   42 ms  │ ✓ 200   41 ms      -1 ms  match
+    ✓ GET    Report      ✓ 200  1.4 s   │ ✓ 200  2.6 s     +1.2 s   match
+    ✓ GET    Search      ✓ 200  642 ms  │ ✓ 200  191 ms    -451 ms  match
 
         v2 1.00 s slower than v1 overall · slower on 4 requests · faster on 2 · equal on 1
 ```
@@ -92,10 +92,10 @@ With the difference:
 With both:
 
 ```
-    ✓ GET    Health      ✓ 200   83 ms  │ ✓ 200   98 ms   1.18× slower   +15 ms  match
-    ✓ GET    Ping        ✓ 200   41 ms  │ ✓ 200   41 ms   equal            0 ms  match
-    ✓ GET    List users  ✓ 200  122 ms  │ ✓ 200  353 ms   2.89× slower  +231 ms  match
-    ✓ GET    Search      ✓ 200  642 ms  │ ✓ 200  191 ms   3.36× faster  -451 ms  match
+    ✓ GET    Health      ✓ 200   83 ms  │ ✓ 200   98 ms   1.18× slower    +15 ms  match
+    ✓ GET    Ping        ✓ 200   41 ms  │ ✓ 200   41 ms   equal             0 ms  match
+    ✓ GET    List users  ✓ 200  122 ms  │ ✓ 200  353 ms   2.89× slower   +231 ms  match
+    ✓ GET    Search      ✓ 200  642 ms  │ ✓ 200  191 ms   3.36× faster   -451 ms  match
 
         v2 1.40× and 1.00 s slower than v1 overall · slower on 4 requests · faster on 2 · equal on 1
 ```
@@ -110,7 +110,7 @@ Rows that get no comparison keep the column's width, blank, so `match` /
         body differs at .items[3].email (and 4 more)
     ✗ DELETE Remove      ✗ 404   35 ms  │ ✗ 404   40 ms                 match
     ✗ GET    Stats       ✓ 200   90 ms  │ ! no response
-    ⠹ PUT    Update      ✓ 200  200 ms  │ ⠹       2.1 s
+    ⠹ PUT    Update      ✓ 200  200 ms  │ ⠹      2.1 s
 ```
 
 The plain text (`--plain`, a pipe, `-o`), the same columns in ASCII, at
@@ -171,13 +171,17 @@ of sending each request several times stays.
   `equal` padded to 12. Past 9999× the number takes the columns it needs
   and that row is wider; it needs 1 ms against 10 s.
 - **Difference:** `+`/`-` then the time as a cell shows it (`time()`),
-  right-aligned in 7 columns; `0 ms` when equal. From 100 s (`+123.4 s`)
-  it takes a column of the gap before it (#367). The plain text gives
-  whole milliseconds, as its cells do (`+1199 ms`).
+  in 8 columns, lined up on the space before the unit as the cells'
+  times are (#368), so an `s` has a blank after it; `0 ms` when equal.
+  From 100 s (`+123.4 s`) it takes a column of the gap before it, and
+  from 1000 s its space is a column further right. It was right-aligned
+  in 7; the column more gives the total row's `+21.86 s` its space in
+  line with the rows' (mine). The plain text gives whole milliseconds,
+  as its cells do (`+1199 ms`).
 - **The column:** two spaces after side B's cell, the factor, two spaces,
   the difference, each only when the option shows it. So a row is 14
-  columns wider with `factor`, 9 with `diff`, 23 with `both`, as wide as
-  today with `none`.
+  columns wider with `factor`, 10 with `diff`, 24 with `both` (9 and 23
+  before #368), as wide as today with `none`.
 - **The totals line:** the per-side sums' own form, two decimals of a
   second (`1.00 s`), in the live view; whole milliseconds in the plain
   text. `v2 1.40× slower than v1 overall`, `v2 1.00 s slower than v1

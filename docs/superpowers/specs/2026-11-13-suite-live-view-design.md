@@ -130,12 +130,12 @@ main
   users/
     ✓ GET    Get user        200  120 ms   512 B  https://dev/users/42
     ✗ DELETE Remove user     404   35 ms     9 B  https://dev/users/7
-    ⠹ PUT    Update user          2.1 s           https://dev/users/42
+    ⠹ PUT    Update user         2.1 s            https://dev/users/42
   ✓ POST   List            201   80 ms   1.2 KB https://dev/list
   ! POST   Search          {{query}} has no value
-  ⠼ GET    Stats                0.4 s           https://dev/stats
+  ⠼ GET    Stats               0.4 s            https://dev/stats
 admin
-  ⠧ GET    Health               0.1 s           https://dev/health
+  ⠧ GET    Health              0.1 s            https://dev/health
   · PATCH  Flags
   · GET    Audit log
 
@@ -158,8 +158,16 @@ admin
   seconds always has a decimal point, `1.0 s`, `12.0 s`, `123.4 s`, and
   one in milliseconds never does; you: "use `.0` for even numbers so there
   is always a decimal point in the number". It was whole from 10 s. One
-  decimal at every length, and a time from 100 s on taking a column of the
-  gap before it so the columns stay in line, are mine.)
+  decimal at every length is mine.)
+  (#368, 2026-12-21: times line up on the space before their unit, the
+  numbers ending in one column and the units starting in one; you: "I
+  think it will look better if the times between s and ms are aligned on
+  the space", for the compare table. The rest is mine: this table too,
+  so the two read alike; a row in `ms` stays as it was, and an `s` has
+  its blank after it; from 10 s a time takes a column of the gap before
+  it. From 100 s (`123.4 s`) its space is a column further right, and
+  another for each digit more, since the status keeps one blank after
+  it; the size and the URL still stay in their columns.)
 - **A row that never went out** (prepare refused, broken file, send error)
   shows `!` and the message in place of status/time/size; a broken file
   has no method or URL, as today.

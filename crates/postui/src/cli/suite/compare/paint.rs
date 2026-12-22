@@ -11,9 +11,9 @@
 use super::super::super::checks::total_failed;
 use super::super::outline::Line;
 use super::super::paint::{
-    METHOD_COL, NAME_CAP, NUM_COL, SPINNER, STATUS_COL, Seg, Tone, after_gap, clip, clip_middle,
-    line_row, pad_left, pad_right, plain, printable, requests_words, seg, space_words, status_tone,
-    time, toned, width,
+    METHOD_COL, NAME_CAP, SPINNER, STATUS_COL, Seg, TIME_SPACE, Tone, clip, clip_middle, line_row,
+    pad_left, pad_right, plain, printable, requests_words, seg, space_words, status_tone, time,
+    to_space, toned, width,
 };
 use super::board::Cell;
 use super::speed::{self, Speed, Times};
@@ -26,8 +26,9 @@ use std::time::{Duration, Instant};
 /// A side's cell is this wide in every state, so the `│` and side B's cell
 /// keep their column.
 const CELL_COL: usize = 14;
-/// Where a cell's time ends: its mark, status and time ([`cell`]).
-const TIME_END: usize = 1 + 1 + STATUS_COL + 2 + NUM_COL;
+/// Where the space in a cell's time is: after its mark, its status and the
+/// time's number ([`cell`]).
+const CELL_SPACE: usize = 1 + 1 + STATUS_COL + TIME_SPACE;
 /// The bar's cells.
 const BAR_COL: usize = 20;
 
@@ -454,20 +455,19 @@ pub(super) fn columns(plan: &ComparePlan, layout: Layout, cols: usize) -> Vec<Ve
 /// `! redirect` for one that can't be followed, or `! not sent` for a
 /// request that never went out.
 fn cell(cell: &Cell, now: Instant, frame: usize) -> Vec<Seg> {
-    let rest = |used: usize| plain(" ".repeat(CELL_COL - used));
+    let rest = |used: usize| plain(" ".repeat(CELL_COL.saturating_sub(used)));
     match cell {
         Cell::Waiting => vec![toned("·", Tone::Dim), rest(1)],
         Cell::Skipped => vec![toned("–", Tone::Dim), rest(1)],
         Cell::Running { since } => {
             let ms = now.saturating_duration_since(*since).as_millis() as u64;
-            let [gap, time] = after_gap(&time(ms), NUM_COL, Some(Tone::Spin));
-            vec![
+            let mut cell = vec![
                 toned(SPINNER[frame % SPINNER.len()], Tone::Spin),
                 plain(" ".repeat(1 + STATUS_COL)),
-                gap,
-                time,
-                rest(1 + 1 + STATUS_COL + 2 + NUM_COL),
-            ]
+            ];
+            cell.extend(to_space(&time(ms), TIME_SPACE, Some(Tone::Spin)));
+            cell.push(rest(width(&cell)));
+            cell
         }
         Cell::Landed(r) => {
             let Some(status) = r.status else {
@@ -482,15 +482,14 @@ fn cell(cell: &Cell, now: Instant, frame: usize) -> Vec<Seg> {
             let mark = if r.passed() { ("✓", Tone::Ok) } else { ("✗", Tone::Bad) };
             let ms = r.elapsed_ms.map(time).unwrap_or_default();
             let time_tone = if total_failed(&r.checks) { Tone::Bad } else { Tone::Dim };
-            let [gap, time] = after_gap(&ms, NUM_COL, Some(time_tone));
-            vec![
+            let mut cell = vec![
                 toned(mark.0, mark.1),
                 plain(" "),
                 toned(format!("{status:>STATUS_COL$}"), status_tone(status, &r.checks)),
-                gap,
-                time,
-                rest(1 + 1 + STATUS_COL + 2 + NUM_COL),
-            ]
+            ];
+            cell.extend(to_space(&ms, TIME_SPACE, Some(time_tone)));
+            cell.push(rest(width(&cell)));
+            cell
         }
     }
 }
@@ -632,23 +631,25 @@ pub(super) fn bar(
         toned("█".repeat(filled), Tone::Spin),
         toned("░".repeat(BAR_COL - filled), Tone::Dim),
         plain(format!("  {done:>digits$} of {total}")),
-        toned(" · ", Tone::Dim),
-        // A run can take over 100 s, a column more than a row's time.
-        toned(pad_left(&time(wall.as_millis() as u64), NUM_COL + 1), Tone::Dim),
+        toned(" ·", Tone::Dim),
     ];
+    let time = to_space(&time(wall.as_millis() as u64), TIME_SPACE, Some(Tone::Dim));
+    // Two spaces after an `ms`, so `done` has one column too.
+    let gap = (TIME_SPACE + 5).saturating_sub(width(&time));
+    row.extend(time);
     if finished {
-        row.extend([plain("  "), toned("done", Tone::Ok)]);
+        row.extend([plain(" ".repeat(gap)), toned("done", Tone::Ok)]);
     }
     row
 }
 
 /// The total row at the foot of the table (#363), bold: each side's time
 /// summed over the `counted` requests that passed their checks on both
-/// sides (§7), ending where the times of that side's cells end, the rows'
-/// `│`, then side B's sum against side A's in the time column. Its label
-/// says how many it counts when that is not all `of` the run's. A column
-/// `layout` leaves out of the rows is left out here too. `None` with no
-/// request to count, or with neither side's cells drawn.
+/// sides (§7), its space in the column of the times' in that side's cells
+/// (#368), the rows' `│`, then side B's sum against side A's in the time
+/// column. Its label says how many it counts when that is not all `of` the
+/// run's. A column `layout` leaves out of the rows is left out here too.
+/// `None` with no request to count, or with neither side's cells drawn.
 pub(super) fn total_row(
     sums: Times,
     counted: usize,
@@ -661,21 +662,24 @@ pub(super) fn total_row(
     let label = total_label(counted, of);
     let texts = sums.sums();
     let mut row = vec![plain("  "), toned(&label, Tone::Bold)];
+    // Where the side's cell starts. The first sum has the name's room too,
+    // and the label is in it.
+    let mut start = ROW_GAPS + layout.lead + layout.shift + cells(SIDE_GAPS[0]);
+    let to_cell_end = |row: &[Seg], start: usize| {
+        plain(" ".repeat((start + CELL_COL).saturating_sub(width(row))))
+    };
     for (nth, side) in layout.sides().enumerate() {
-        // The first sum has the name's room too, and the label is in it.
-        let room = if nth == 0 {
-            let start = ROW_GAPS + layout.lead + layout.shift + cells(SIDE_GAPS[0]);
-            (start + TIME_END).saturating_sub(width(&row))
-        } else {
-            row.push(plain(" ".repeat(CELL_COL - TIME_END)));
+        if nth > 0 {
+            row.push(to_cell_end(&row, start));
             row.push(toned(SIDE_GAPS[1], Tone::Dim));
-            TIME_END
-        };
-        row.push(toned(pad_left(&texts[side], room), Tone::Bold));
+            start = width(&row);
+        }
+        let space = (start + CELL_SPACE).saturating_sub(width(&row));
+        row.extend(to_space(&texts[side], space, Some(Tone::Bold)));
     }
     let speed = speed::total(sums, layout.speed());
     if !speed.is_empty() {
-        row.push(plain(" ".repeat(CELL_COL - TIME_END)));
+        row.push(to_cell_end(&row, start));
         row.extend(speed);
     }
     Some(row)
@@ -807,11 +811,13 @@ mod tests {
         unexpected.checks = checked(&[201], &[], 200, "");
         for (c, shown) in [
             (Cell::Waiting, "·             "),
-            (running, "⠹       2.1 s "),
+            (running, "⠹      2.1 s  "),
             (Cell::Landed(sent(200, 120)), "✓ 200  120 ms "),
-            // #367: from 100 s a time takes a column of the gap before it.
-            (Cell::Landed(sent(200, 12_000)), "✓ 200  12.0 s "),
+            // #368: times line up on their space, to 100 s.
+            (Cell::Landed(sent(200, 4100)), "✓ 200  4.1 s  "),
+            (Cell::Landed(sent(200, 12_000)), "✓ 200 12.0 s  "),
             (Cell::Landed(sent(200, 123_400)), "✓ 200 123.4 s "),
+            (Cell::Landed(sent(200, 1_200_000)), "✓ 200 1200.0 s"),
             (long, "⠹     123.4 s "),
             (Cell::Landed(unexpected), "✗ 200  120 ms "),
             // #365: how a side with no response ended.
@@ -1107,7 +1113,7 @@ mod tests {
         ];
         let both = Layout::whole(16, Speed::Both);
         let r = row(&request("Update"), Some(&cells), None, false, both, now, 2);
-        assert_eq!(text(&r), "    ⠹ GET    Update  ✓ 200  200 ms  │ ⠹       2.1 s ");
+        assert_eq!(text(&r), "    ⠹ GET    Update  ✓ 200  200 ms  │ ⠹      2.1 s  ");
         assert_eq!(r[1].tone, Some(Tone::Spin));
         let waiting = [Cell::Waiting, Cell::Waiting];
         let r = row(&request("Search"), Some(&waiting), None, false, both, now, 2);
@@ -1175,8 +1181,8 @@ mod tests {
             rows,
             [
                 "    ✓ GET    Get user    ✓ 200  122 ms  │ ✓ 200  353 ms   2.89× slower  match",
-                "    ✓ GET    Get user    ✓ 200  122 ms  │ ✓ 200  353 ms   +231 ms  match",
-                "    ✓ GET    Get user    ✓ 200  122 ms  │ ✓ 200  353 ms   2.89× slower  +231 ms  \
+                "    ✓ GET    Get user    ✓ 200  122 ms  │ ✓ 200  353 ms    +231 ms  match",
+                "    ✓ GET    Get user    ✓ 200  122 ms  │ ✓ 200  353 ms   2.89× slower   +231 ms  \
                  match",
                 "    ✓ GET    Get user    ✓ 200  122 ms  │ ✓ 200  353 ms   match",
             ]
@@ -1184,12 +1190,12 @@ mod tests {
         let equal = result([sent(200, 41), sent(200, 41)], Some(&[]));
         assert_eq!(
             speed_row(&equal, Speed::Both),
-            "    ✓ GET    Get user    ✓ 200   41 ms  │ ✓ 200   41 ms   equal            0 ms  match"
+            "    ✓ GET    Get user    ✓ 200   41 ms  │ ✓ 200   41 ms   equal             0 ms  match"
         );
         let faster = result([sent(200, 1442), sent(200, 191)], Some(&["body differs at .v"]));
         assert_eq!(
             speed_row(&faster, Speed::Both),
-            "    ✗ GET    Get user    ✓ 200   1.4 s  │ ✓ 200  191 ms   7.55× faster   -1.3 s  differs  \
+            "    ✗ GET    Get user    ✓ 200  1.4 s   │ ✓ 200  191 ms   7.55× faster   -1.3 s   differs  \
              1 field"
         );
     }
@@ -1269,20 +1275,20 @@ mod tests {
             };
             assert_eq!(
                 column(122, 353, Speed::Both),
-                "  \x1b[1;31m2.89×\x1b[0m\x1b[90m slower\x1b[0m  \x1b[1;31m+231 ms\x1b[0m"
+                "  \x1b[1;31m2.89×\x1b[0m\x1b[90m slower\x1b[0m   \x1b[1;31m+231 ms\x1b[0m"
             );
             assert_eq!(
                 column(642, 191, Speed::Both),
-                "  \x1b[1;32m3.36×\x1b[0m\x1b[90m faster\x1b[0m  \x1b[1;32m-451 ms\x1b[0m"
+                "  \x1b[1;32m3.36×\x1b[0m\x1b[90m faster\x1b[0m   \x1b[1;32m-451 ms\x1b[0m"
             );
-            assert_eq!(column(122, 353, Speed::Diff), "  \x1b[1;31m+231 ms\x1b[0m");
-            assert_eq!(column(41, 41, Speed::Both), "  equal            0 ms");
+            assert_eq!(column(122, 353, Speed::Diff), "   \x1b[1;31m+231 ms\x1b[0m");
+            assert_eq!(column(41, 41, Speed::Both), "  equal             0 ms");
             assert_eq!(column(122, 353, Speed::Off), "");
         }
         let mut failed = sent(404, 35);
         failed.checks = checked(&[200], &[], 404, "");
         let blank = result([failed, sent(200, 90)], Some(&["status differs"]));
-        assert_eq!(painted_column(&blank, Speed::Both), " ".repeat(23));
+        assert_eq!(painted_column(&blank, Speed::Both), " ".repeat(24));
     }
 
     /// #362: a row cut anywhere in the time column closes every escape code
@@ -1904,7 +1910,7 @@ mod tests {
         let running = Cell::Running { since: now - Duration::from_millis(2100) };
         for (cell, shown) in [
             (Cell::Landed(sent(200, 52)), "✓ 200   52 ms  │ ·"),
-            (running, "⠋       2.1 s  │ ·"),
+            (running, "⠋      2.1 s   │ ·"),
             (Cell::Waiting, "·              │ ·"),
         ] {
             let cells = [cell, Cell::Waiting];
@@ -2087,28 +2093,33 @@ mod tests {
         let wall = Duration::from_millis(4900);
         assert_eq!(
             text(&bar("v1", 2, 0, 40, wall, false)),
-            " v1  ░░░░░░░░░░░░░░░░░░░░   0 of 40 ·   4.9 s"
+            " v1  ░░░░░░░░░░░░░░░░░░░░   0 of 40 ·  4.9 s"
         );
         assert_eq!(
             text(&bar("v1", 2, 34, 40, wall, false)),
-            " v1  █████████████████░░░  34 of 40 ·   4.9 s"
+            " v1  █████████████████░░░  34 of 40 ·  4.9 s"
         );
         assert_eq!(
             text(&bar("B", 2, 40, 40, wall, true)),
-            " B   ████████████████████  40 of 40 ·   4.9 s  done"
+            " B   ████████████████████  40 of 40 ·  4.9 s   done"
         );
-        // Room for a time under 1000 s, so both sides' lines stay in line.
-        let long = Duration::from_millis(123_400);
-        assert_eq!(
-            text(&bar("B", 2, 40, 40, long, true)),
-            " B   ████████████████████  40 of 40 · 123.4 s  done"
-        );
+        // As the rows' times (#368), with `done` in one column.
+        for (ms, time) in [
+            (120, "  120 ms"),
+            (12_000, " 12.0 s "),
+            (123_400, " 123.4 s"),
+            (1_200_000, " 1200.0 s"),
+        ] {
+            let shown = text(&bar("B", 2, 40, 40, Duration::from_millis(ms), true));
+            assert_eq!(shown, format!(" B   ████████████████████  40 of 40 ·{time:<10}done"));
+        }
         // Rounded: 1 of 40 is half a cell.
         assert_eq!(text(&bar("v1", 2, 1, 40, wall, false)).matches('█').count(), 1);
     }
 
-    /// #363: the total row under a row it sums, with a shift too; a sum
-    /// wider than a cell's time takes the room left of it.
+    /// #363: the total row under a row it sums, its times' space in the
+    /// column of the rows' (#368), with a shift too; a sum wider than a
+    /// cell's time takes the room left of it.
     #[test]
     fn the_total_row() {
         let total = |sums, counted, of, layout| total_row(sums, counted, of, layout);
@@ -2122,28 +2133,28 @@ mod tests {
         let both = Layout::whole(20, Speed::Factor);
         assert_eq!(
             shown(sums, 40, both),
-            "  total                        14.29 s  │       36.15 s   2.53× slower"
+            "  total                       14.29 s   │      36.15 s    2.53× slower"
         );
         assert_eq!(
             shown(sums, 36, both),
-            "  total of 36                  14.29 s  │       36.15 s   2.53× slower"
+            "  total of 36                 14.29 s   │      36.15 s    2.53× slower"
         );
         assert_eq!(
             shown(sums, 36, Layout { shift: 3, ..both }),
-            "  total of 36                     14.29 s  │       36.15 s   2.53× slower"
+            "  total of 36                    14.29 s   │      36.15 s    2.53× slower"
         );
         assert_eq!(
             shown(Times { a: 3_600_000, b: 41 }, 36, whole(20)),
-            "  total of 36                3600.00 s  │        0.04 s"
+            "  total of 36               3600.00 s   │       0.04 s"
         );
         // Columns left out of the rows are left out of it.
         assert_eq!(
             shown(sums, 36, timed(20, 1, Speed::Factor)),
-            "  total of 36                  14.29 s  │       36.15 s"
+            "  total of 36                 14.29 s   │      36.15 s"
         );
         assert_eq!(
             shown(sums, 36, timed(20, 2, Speed::Factor)),
-            "  total of 36                  14.29 s"
+            "  total of 36                 14.29 s"
         );
         assert_eq!(total(sums, 36, 40, timed(20, 3, Speed::Factor)), None);
         assert_eq!(total(Times { a: 0, b: 0 }, 0, 40, both), None);
@@ -2160,10 +2171,12 @@ mod tests {
         let bold = |text: &str| format!("\x1b[1m{text}\x1b[0m");
         let sides = |b: &str| {
             format!(
-                "  {}{} \x1b[90m │ \x1b[0m{}   ",
+                "  {}{}{} \x1b[90m │ \x1b[0m{}{}   ",
                 bold("total"),
-                bold(&format!("{}200 ms", " ".repeat(14))),
-                bold(&format!("{}{b}", " ".repeat(7)))
+                " ".repeat(14),
+                bold("200 ms"),
+                " ".repeat(7),
+                bold(b)
             )
         };
         assert_eq!(

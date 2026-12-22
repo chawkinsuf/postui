@@ -1453,7 +1453,7 @@ mod tests {
         assert!(text.contains(&format!("{}\r\n", matched_row(1))), "{text:?}");
         assert!(
             text.contains(
-                "\r\n  total                  14.29 s  │       36.15 s   2.53× slower\r\n\r\n  \
+                "\r\n  total                 14.29 s   │      36.15 s    2.53× slower\r\n\r\n  \
                  OK   2 requests · 2 passed · 0 failed · 14.7 s\r\n\
                  written to /tmp/r.txt\n\nwarnings\n  a warning\n"
             ),
@@ -1461,10 +1461,10 @@ mod tests {
         );
     }
 
-    /// #363: the total row's sums end where the rows' times do and its `│`
-    /// is theirs, at every width, shifted or not, whatever columns are left
-    /// out; what the rows leave out it leaves out, and with neither side's
-    /// cells drawn there is no row. It never wraps.
+    /// #363: the total row's sums have their space where the rows' times
+    /// do (#368) and its `│` is theirs, at every width, shifted or not,
+    /// whatever columns are left out; what the rows leave out it leaves out,
+    /// and with neither side's cells drawn there is no row. It never wraps.
     #[test]
     fn the_total_row_keeps_the_rows_columns() {
         for speed in Speed::ALL {
@@ -1493,10 +1493,11 @@ mod tests {
                     assert!(cells(total) <= usize::from(cols), "{at}: {total:?}");
                     assert_eq!(total, total.trim_end(), "{at}");
                     let end = |line: &str, pat: &str| column_of(line, pat).map(|c| c + cells(pat));
-                    assert_eq!(end(total, "0.48 s"), end(row, "120 ms"), "{at}: {total:?}");
+                    assert_eq!(end(total, "0.48"), end(row, "120"), "{at}: {total:?}");
                     assert_eq!(column_of(total, "│"), column_of(row, "│"), "{at}: {total:?}");
-                    assert_eq!(end(total, "1.44 s"), end(row, "360 ms"), "{at}: {total:?}");
+                    assert_eq!(end(total, "1.44"), end(row, "360"), "{at}: {total:?}");
                     assert_eq!(end(total, "slower"), end(row, "slower"), "{at}: {total:?}");
+                    assert_eq!(end(total, "+0.96"), end(row, "+240"), "{at}: {total:?}");
                 }
             }
         }
@@ -1548,7 +1549,7 @@ mod tests {
         let (_, text) = finish(Speed::Both, vec![matched(0)]);
         assert!(
             text.contains(
-                "\r\n  total                   120 ms  │        120 ms   equal            0 ms\r\n"
+                "\r\n  total                   120 ms  │        120 ms   equal             0 ms\r\n"
             ),
             "{text:?}"
         );

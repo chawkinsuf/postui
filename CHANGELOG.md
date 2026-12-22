@@ -82,6 +82,8 @@ change the project file format.
 - A time in seconds in `postui suite`'s table and totals now always has a
   decimal point (`12.0 s`, where it was `12 s`), so it doesn't read as
   milliseconds.
+- Times in `postui suite`'s table now line up on the space before `s` or
+  `ms`, so the numbers end in one column.
 - `0 failed` in `postui suite`'s progress and total lines is now grey
   instead of red.
 - An empty status check on the request's Checks tab now always reads
