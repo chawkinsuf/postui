@@ -1648,25 +1648,11 @@ fn suite_compare_plain_text() {
         "{text}"
     );
     assert!(text.contains("\n2 requests, 1 passed, 1 failed, "), "{text}");
+    // #363: the total row, each side's sum under its times and the factor
+    // of the two (#355), then the totals line, the last.
     let lines: Vec<&str> = text.lines().collect();
-    let [.., sums, speed] = lines.as_slice() else { panic!("{text}") };
-    assert!(
-        sums.starts_with("v1 ")
-            && sums.contains(" ms, v2 ")
-            && sums.ends_with(" ms over the 2 requests that passed their checks on both sides"),
-        "{text}"
-    );
-    // #355: side B's time against side A's, with the counts of the two.
-    // Two sums that land on the same millisecond read `v2 and v1 equal`.
-    let overall = speed.starts_with("v2 and v1 equal overall, ")
-        || (speed.starts_with("v2 ") && speed.contains(" v1 overall, "));
-    assert!(overall, "{text}");
-    let counted: usize = ["slower on ", "faster on ", "equal on "]
-        .iter()
-        .filter_map(|what| speed.split(what).nth(1))
-        .map(|rest| rest.split([' ', ',']).next().unwrap().parse::<usize>().unwrap())
-        .sum();
-    assert_eq!(counted, 2, "{text}");
+    let [.., "", total, "", _] = lines.as_slice() else { panic!("{text}") };
+    assert_eq!(unfactored(total), [["#", "ms", "#", "ms", "#x", "total"]], "{text}");
     let sorted = |mut seen: Vec<String>| {
         seen.sort();
         seen
@@ -1693,7 +1679,8 @@ fn suite_compare_plain_text() {
         [["200", "#", "ms", "200", "#", "ms", "match", "GET", "main/same"]],
         "{text}"
     );
-    assert!(text.trim_end().ends_with("passed their checks on both sides"), "{text}");
+    let total = text.lines().find(|line| line.ends_with("  total")).unwrap();
+    assert_eq!(untimed(total), [["#", "ms", "#", "ms", "total"]], "{text}");
 
     // Task #353: `--brief` prints the rows alone, on stdout and in `-o`'s
     // file; the totals are as they were.
@@ -1704,7 +1691,9 @@ fn suite_compare_plain_text() {
     assert_eq!(std::fs::read(&file).unwrap(), out.stdout);
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
     assert_eq!(unfactored(row_of(&text, "main/diff")), [diff_row], "{text}");
-    assert!(!text.lines().any(|line| line.starts_with("    ")), "{text}");
+    // Past the rows and a blank line comes the total row (#363).
+    let mut rows = text.lines().take_while(|line| !line.is_empty());
+    assert!(!rows.any(|line| line.starts_with("    ")), "{text}");
     assert!(!text.contains("only on") && !text.contains("body differs"), "{text}");
     assert!(text.contains("\n2 requests, 1 passed, 1 failed, "), "{text}");
     // An ordinary run has no such rows: a mistake, and nothing is sent.

@@ -1,5 +1,5 @@
 //! The compare live view's header, column header, rows, the lines under a
-//! final row, the two progress bars and the finish's per-side line, as
+//! final row, the two progress bars and the finish's total row, as
 //! styled segments (suite compare spec 2026-12-20 §11). A row is the
 //! ordinary view's icon, method and name, then each side's cell and whether
 //! the two match, and after `differs` how much does (task #353); the cells
@@ -15,9 +15,8 @@ use super::super::paint::{
     pad_left, pad_right, plain, printable, seg, status_tone, time, toned, width,
 };
 use super::board::Cell;
-use super::speed::{self, Speed};
+use super::speed::{self, Speed, Times};
 use super::{ComparePlan, CompareResult};
-use crate::cli::out::count;
 use crate::ui::cells;
 use postui_core::model::Method;
 use std::time::{Duration, Instant};
@@ -25,6 +24,8 @@ use std::time::{Duration, Instant};
 /// A side's cell is this wide in every state, so the `│` and side B's cell
 /// keep their column.
 const CELL_COL: usize = 14;
+/// Where a cell's time ends: its mark, status and time ([`cell`]).
+const TIME_END: usize = 1 + 1 + STATUS_COL + 2 + NUM_COL;
 /// The bar's cells.
 const BAR_COL: usize = 20;
 
@@ -631,31 +632,49 @@ pub(super) fn bar(
     row
 }
 
-/// The finish's second line: each side's time summed over the `requests`
-/// that passed their checks on both sides (§7).
-pub(super) fn side_totals(labels: &[String; 2], ms: [u64; 2], requests: usize) -> Vec<Seg> {
-    let indent = plain(" ".repeat(8));
-    if requests == 0 {
-        return vec![indent, toned("(no request passed its checks on both sides)", Tone::Dim)];
+/// The total row at the foot of the table (#363), bold: each side's time
+/// summed over the `counted` requests that passed their checks on both
+/// sides (§7), ending where the times of that side's cells end, the rows'
+/// `│`, then side B's sum against side A's in the time column. Its label
+/// says how many it counts when that is not all `of` the run's. A column
+/// `layout` leaves out of the rows is left out here too. `None` with no
+/// request to count, or with neither side's cells drawn.
+pub(super) fn total_row(
+    sums: Times,
+    counted: usize,
+    of: usize,
+    layout: Layout,
+) -> Option<Vec<Seg>> {
+    if counted == 0 || layout.sides().next().is_none() {
+        return None;
     }
-    let side = |at: usize| plain(format!("{} {:.2} s", labels[at], ms[at] as f64 / 1000.0));
-    let their = if requests == 1 { "its" } else { "their" };
-    vec![
-        indent,
-        side(0),
-        toned(" · ", Tone::Dim),
-        side(1),
-        toned(
-            format!("  ({} that passed {their} checks on both sides)", count(requests, "request")),
-            Tone::Dim,
-        ),
-    ]
+    let label = total_label(counted, of);
+    let texts = sums.sums();
+    let mut row = vec![plain("  "), toned(&label, Tone::Bold)];
+    for (nth, side) in layout.sides().enumerate() {
+        // The first sum has the name's room too, and the label is in it.
+        let room = if nth == 0 {
+            let start = ROW_GAPS + layout.lead + layout.shift + cells(SIDE_GAPS[0]);
+            (start + TIME_END).saturating_sub(width(&row))
+        } else {
+            row.push(plain(" ".repeat(CELL_COL - TIME_END)));
+            row.push(toned(SIDE_GAPS[1], Tone::Dim));
+            TIME_END
+        };
+        row.push(toned(pad_left(&texts[side], room), Tone::Bold));
+    }
+    let speed = speed::total(sums, layout.speed());
+    if !speed.is_empty() {
+        row.push(plain(" ".repeat(CELL_COL - TIME_END)));
+        row.extend(speed);
+    }
+    Some(row)
 }
 
-/// The finish's line under [`side_totals`]: side B's time against side
-/// A's (#355, R12), indented as it is, plain (R13).
-pub(super) fn speed_totals(summary: String) -> Vec<Seg> {
-    vec![plain(" ".repeat(8)), plain(summary)]
+/// What the total row is called: `total` when it counts every request `of`
+/// the run, else `total of` how many it does.
+pub(super) fn total_label(counted: usize, of: usize) -> String {
+    if counted == of { "total".to_string() } else { format!("total of {counted}") }
 }
 
 #[cfg(test)]
@@ -666,6 +685,7 @@ mod tests {
     use super::super::super::paint::{fit, paint};
     use super::super::{Shown, ShownDifference};
     use super::*;
+    use crate::cli::out::count;
     use postui_core::checks::Timing;
     use postui_core::compare::Strictness;
     use postui_core::model::Checks;
@@ -1269,14 +1289,6 @@ mod tests {
             assert_eq!(shown, text(&cut), "{cols}");
             assert_eq!(crate::ui::cells(&shown), cols, "{cols}");
         }
-    }
-
-    #[test]
-    fn the_speed_totals_line() {
-        assert_eq!(
-            text(&speed_totals("v2 1.40× slower than v1 overall".into())),
-            "        v2 1.40× slower than v1 overall"
-        );
     }
 
     /// §11: under a final row, each side's send error and failed checks,
@@ -2059,16 +2071,74 @@ mod tests {
         assert_eq!(text(&bar("v1", 2, 1, 40, wall, false)).matches('█').count(), 1);
     }
 
+    /// #363: the total row under a row it sums, with a shift too; a sum
+    /// wider than a cell's time takes the room left of it.
     #[test]
-    fn side_totals_both_ways() {
+    fn the_total_row() {
+        let total = |sums, counted, of, layout| total_row(sums, counted, of, layout);
+        let shown = |sums, counted, layout| text(&total(sums, counted, 40, layout).unwrap());
+        let sums = Times { a: 14_290, b: 36_150 };
+        let done = result([sent(200, 120), sent(200, 131)], Some(&[]));
         assert_eq!(
-            text(&side_totals(&labels(), [14_290, 36_150], 36)),
-            "        v1 14.29 s · v2 36.15 s  (36 requests that passed their checks on both sides)"
+            speed_row(&done, Speed::Factor),
+            "    ✓ GET    Get user    ✓ 200  120 ms  │ ✓ 200  131 ms   1.09× slower  match"
+        );
+        let both = Layout::whole(20, Speed::Factor);
+        assert_eq!(
+            shown(sums, 40, both),
+            "  total                        14.29 s  │       36.15 s   2.53× slower"
         );
         assert_eq!(
-            text(&side_totals(&labels(), [0, 0], 0)),
-            "        (no request passed its checks on both sides)"
+            shown(sums, 36, both),
+            "  total of 36                  14.29 s  │       36.15 s   2.53× slower"
         );
+        assert_eq!(
+            shown(sums, 36, Layout { shift: 3, ..both }),
+            "  total of 36                     14.29 s  │       36.15 s   2.53× slower"
+        );
+        assert_eq!(
+            shown(Times { a: 3_600_000, b: 41 }, 36, whole(20)),
+            "  total of 36                3600.00 s  │        0.04 s"
+        );
+        // Columns left out of the rows are left out of it.
+        assert_eq!(
+            shown(sums, 36, timed(20, 1, Speed::Factor)),
+            "  total of 36                  14.29 s  │       36.15 s"
+        );
+        assert_eq!(
+            shown(sums, 36, timed(20, 2, Speed::Factor)),
+            "  total of 36                  14.29 s"
+        );
+        assert_eq!(total(sums, 36, 40, timed(20, 3, Speed::Factor)), None);
+        assert_eq!(total(Times { a: 0, b: 0 }, 0, 40, both), None);
+    }
+
+    /// #363: the total row is bold, its number green or red as in the rows
+    /// and its `│` dim as theirs is.
+    #[test]
+    fn the_total_row_is_bold() {
+        let painted = |b| {
+            let layout = Layout::whole(9, Speed::Factor);
+            paint(&total_row(Times { a: 200, b }, 2, 2, layout).unwrap(), true)
+        };
+        let bold = |text: &str| format!("\x1b[1m{text}\x1b[0m");
+        let sides = |b: &str| {
+            format!(
+                "  {}{} \x1b[90m │ \x1b[0m{}   ",
+                bold("total"),
+                bold(&format!("{}200 ms", " ".repeat(14))),
+                bold(&format!("{}{b}", " ".repeat(7)))
+            )
+        };
+        assert_eq!(
+            painted(300),
+            format!("{}\x1b[1;31m1.50×\x1b[0m{}", sides("300 ms"), bold(" slower"))
+        );
+        assert_eq!(
+            painted(100),
+            format!("{}\x1b[1;32m2.00×\x1b[0m{}", sides("100 ms"), bold(" faster"))
+        );
+        assert_eq!(painted(200), format!("{}{}", sides("200 ms"), bold("equal")));
     }
 
     /// `match` is green and `differs` red.

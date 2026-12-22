@@ -214,7 +214,8 @@ line is replaced by the totals line, and nothing is redrawn after:
 ```
 
 - A badge on a colored background: ` OK ` green when nothing failed,
-  ` FAIL ` red otherwise, ` CANCELLED ` (§5.4).
+  ` FAIL ` red otherwise, ` CANCELLED ` (§5.4). `N failed` is red, and
+  grey at 0, here and on the progress line (*2026-12-21, task #363*, mine).
 - **Just the totals line**, no recap of the failures: they stay where they
   happened in the list (you picked T over a recap).
 - Then, as the plain output does: `written to <file>` with `-o`, and the

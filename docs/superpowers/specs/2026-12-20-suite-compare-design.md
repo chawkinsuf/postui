@@ -613,7 +613,8 @@ main
 
   The badge and first line as today (wall-clock time). The second line
   is the per-side totals of §7. Then `written to <file>` and the
-  warnings, as today.
+  warnings, as today. (Replaced by #363, the last block of this section:
+  the per-side totals are a row of the table, over the badge's line.)
 - *2026-12-20, #355* (where: mine (approved), 1: A; both forms and the
   option: you, "A and B, an option for either or both or none i guess";
   `equal` only when exactly equal: you, "why not just always show x times
@@ -626,6 +627,7 @@ main
   nothing after its cells. **A third finish line** gives side B against
   side A over the per-side sums and the counts:
   `v2 1.40× slower than v1 overall · slower on 4 requests · faster on 2 · equal on 1`.
+  (Replaced by #363's total row, the last block of this section.)
   No colour on either (*since 2026-12-21, task #362*, the column's
   numbers are green when side B is faster and red when it is slower: you,
   "oh the number can be green and red for faster and slower"). The rules,
@@ -683,7 +685,8 @@ main
     only then, its room going back to the names; the order above. The
     note names only whole columns, as before. The cost, accepted: long
     names are cut on an 80-column terminal more often.
-  - **The header line and the totals** still wrap on a narrow terminal
+  - **The header line and the totals** (since #363 the badge's line; the
+    total row follows the rows' layout) still wrap on a narrow terminal
     (mine): the header line has in full what the column header clips
     (#354, "leave the full header at the top"), and fitting either is not
     what the user picked.
@@ -958,6 +961,50 @@ main
     `clip_middle_keeps_both_ends` and
     `a_value_too_long_for_the_shift_is_cut_in_the_middle`.
 
+- *2026-12-21, task #363.* The user: "The summary output is cluttered and
+  doesnt have any formatting." (you). Three layouts went to the ticket
+  (comment 1610) and the answer was `1: A, 2: A` (comment 1613), bare
+  picks. **The finish is a total row at the foot of the table, then the
+  badge's line** (mine (approved), 1: A; not picked: a block of a line a
+  side under the badge's line, and one short line there):
+
+  ```
+    ✓ GET    health      ✓ 200   85 ms  │ ✓ 200   99 ms   1.16× slower  match
+    ✗ GET    list-users  ✓ 200  124 ms  │ ✓ 200  355 ms   2.86× slower  differs  1 field
+    ✓ GET    search      ✓ 200  644 ms  │ ✓ 200  193 ms   3.34× faster  match
+
+    total of 5                  1.54 s  │        1.90 s   1.23× slower
+
+    FAIL   6 requests · 4 passed · 2 failed · 2.0 s
+  ```
+
+  - **The row** (mine (approved)): bold, each side's total of §7 under its
+    own column, side B's against side A's in the time column, its number
+    green or red as in the rows. `total of 5` says how many requests are
+    counted, those that passed their checks on both sides; it is `total`
+    when they are all of the run's. The costs named with the option: the
+    screen no longer says why only 5 count (the guide does), a column
+    hidden for width hides its total too, and after a long run the header
+    naming the sides may have scrolled off.
+  - **The counts are gone** from the text, `slower on 4 requests · faster
+    on 1` (mine (approved), 2: A): each row says it. The JSON keeps them.
+  - `0 failed` is grey, not red, on an ordinary run's line too, and on the
+    line an ordinary run shows while it goes (mine; the ticket named the
+    finish's line only).
+  - `--speed` decides what the row compares, as it does for the rows, and
+    `--brief` has the same finish (mine).
+  - **The place** (mine): each sum ends where the times in its column end,
+    and the `│` is the rows', shifted or not. The word `slower` is bold,
+    not dim as in the rows; the `│` is dim.
+  - **The form** (mine): seconds to two decimals; whole milliseconds when
+    both sums are under a second. The difference has the same unit.
+  - **No row** (mine) when no request passed its checks on both sides, or
+    when the terminal is too narrow for either side's column. The line
+    `(no request passed its checks on both sides)` is gone.
+  - **An interrupted run** (mine): the row counts what both sides
+    finished, out of all the run's requests, the number the `CANCELLED`
+    line gives.
+
 ## 12. Plain text and JSON
 
 Only a compare run gets these; an ordinary run's output is unchanged.
@@ -1051,6 +1098,21 @@ flag or without.
   not compared), and the third line under the totals. The JSON ignores
   `--speed`: each result has `"faster": "a" | "b" | "same"` (`null` when
   not compared), and `totals` has `"faster": {"a": …, "b": …, "same": …}`.
+- *2026-12-21, #363:* the plain text has §11's total row in place of the
+  two lines under the totals: a row of the same table after a blank line,
+  each sum under its side's times, the time columns, and `total` or `total
+  of N` where the rows have the slug (the same content without colour:
+  mine; the label's place: mine). The totals line is then the last line
+  before `written to`. The JSON is unchanged.
+
+  ```
+    200  80 ms    200  310 ms   3.88x slower  differs  GET     main/users/list    5 fields
+    404  35 ms    404  40 ms    -             match    DELETE  main/users/remove
+
+         1540 ms       1900 ms  1.23x slower                   total of 5
+
+  6 requests, 4 passed, 2 failed, 2013 ms
+  ```
 
 ## 13. The picker: `-i`
 
@@ -1293,10 +1355,11 @@ the live view; the picker; the docs.
 | C23 | The picker gets a Compare row and two-value rows stepped together or one side at a time; one selected side for the whole form, moved by Tab: both, B, A | you: "set them for both at once if they are the same or to test them individually if needed"; the one side and Tab's order: you (task #351, §13); the rest of the form: mine |
 | C24 | An ordinary run is unchanged | mine |
 | C25 | A column header over the two sides' cells says which side has which settings (#354) | you: "add a header to the columns when the suite compare is running so it's more clear which side is which settings"; at most a few lines ("set a limit for how many rows we show as a table header. Maybe 3 or 5?"), long names clipped ("just use an ellipsis if it's too long"; since task #358 a value is not held to its cell: "just make the header rows full width"; since task #361 the header's `│` is in the rows' column: "clearly the \| in the header should be aligned with the \| in the table", H7), the header line unchanged ("leave the full header at the top even if it might repeat something in the table headers"): you; its lines, five as the limit and the plain text's label line: mine. Its place (task #358, §11 H1 to H8): at the top of the table, and a copy at the head of the band once that one has scrolled off, with a blank line each side (you: "Just put a header at the top of the table … just write a new header line or something that sticks. And put some space around it"; how scrolled off is told, the copy's form and nothing at the finish: mine); was the head of the band and under the rows at the finish (mine, not approved) |
-| C26 | A time column on each row and a line under the totals compare side B's time with side A's: a factor, a difference, both or none by `--speed`, default the factor; `equal` only when exactly equal (#355) | where: mine (approved), 1: A; both forms and the option: you, "A and B, an option for either or both or none i guess"; no band: you, "why not just always show x times slower / fast. if its exactly equal, it could say so."; the default: mine (approved), 1: A; the rest: mine (`2026-12-20-compare-response-time-design.md`) |
+| C26 | A time column on each row and the total row (#363; was a line under the totals) compare side B's time with side A's: a factor, a difference, both or none by `--speed`, default the factor; `equal` only when exactly equal (#355) | where: mine (approved), 1: A; both forms and the option: you, "A and B, an option for either or both or none i guess"; no band: you, "why not just always show x times slower / fast. if its exactly equal, it could say so."; the default: mine (approved), 1: A; the rest: mine (`2026-12-20-compare-response-time-design.md`) |
 | C27 | A row that differs says how much (`status, 1 header, 5 fields`); `--brief` prints the table only (task #353, `2026-12-20-compare-table-only-design.md`, T1 to T12) | you: "an option to just keep the simple table as the output instead of including the details of why they differ"; the rest as that spec's table says |
 | C28 | On a narrow terminal every compare run's rows line up, one line each, with `--brief` or without: what doesn't fit is left out whole, with a `hidden for width` note, as #353's T11 (task #356, §11). Names shrink to 12 columns of name before the time column is left out (amended 2026-12-20, #356 review round 2; cost: long names cut more often at 80 columns) | the rule for both: mine (approved), "Same as --brief"; you, on #353: "honestly, i might want that even without —brief."; names before the time column: mine (approved), "Names shrink first"; the 12: mine; the lines under a row left whole, the rest of the order and leaving the header line and totals as they are: mine |
 | C29 | Status codes that start with a different digit are the only difference reported: headers and body are not compared, in every output, `exact` and `shape` alike; the status line says so (task #364, §8, §10) | that comparing the bodies there adds noise: you; the different first digit, the headers too, `--json` too: mine (approved), 1: A, 2: A, 3: A; the line's words: mine |
+| C30 | The finish is a bold total row at the foot of the table, each side's total under its column, then the badge's line; `total of N` when not every request counts (task #363, §11) | you: "The summary output is cluttered and doesnt have any formatting."; the row, and dropping the slower and faster counts: mine (approved), 1: A, 2: A; the rest: mine |
 
 ## 18. `mine` choices, for veto
 

@@ -16,9 +16,7 @@ use super::super::live::{FileNote, after_totals, put, wipe};
 use super::super::outline::Line;
 use super::super::paint::{Badge, Seg, Tone, fit, paint, printable, totals, width};
 use super::board::CompareBoard;
-use super::paint::{
-    Layout, bar, floor, head_lines, header, heads, lead, row, side_totals, speed_totals, under,
-};
+use super::paint::{Layout, bar, floor, head_lines, header, heads, lead, row, total_row, under};
 use super::{ComparePlan, CompareReport, CompareResult, CompareWatch, Reported, Speed, at};
 use crate::ui::cells;
 use crossterm::cursor::{Hide, Show};
@@ -109,10 +107,9 @@ impl<W: Write> CompareLive<W> {
     }
 
     /// Ends the view: a cancelled run's unfinished rows are skipped, every
-    /// line still in the band prints for good, then a blank line, the
-    /// totals line, each side's time over the requests that passed their
-    /// checks on both and side B's against side A's (#355), what became of
-    /// `-o`'s file, the warnings, and the cursor comes back (§11).
+    /// line still in the band prints for good, then the total row
+    /// ([`total_row`]), the totals line, what became of `-o`'s file, the
+    /// warnings, and the cursor comes back (§11).
     pub(in crate::cli) fn finish(&mut self, report: &CompareReport, file: FileNote) {
         let cancelled = report.cancelled();
         if cancelled {
@@ -129,11 +126,7 @@ impl<W: Write> CompareLive<W> {
         };
         let elapsed = Duration::from_millis(report.elapsed_ms());
         let end = totals(badge, self.total, counts.passed, counts.failed, counts.skipped, elapsed);
-        let (requests, ms) = report.compared();
-        let sides = side_totals(report.labels(), ms, requests);
-        let mut lines = vec![end, sides];
-        lines.extend(report.speed_summary(true).map(speed_totals));
-        self.redraw(Some(&lines));
+        self.redraw(Some((report, &end)));
         let mut buf = after_totals(file, &report.warnings).into_bytes();
         if self.hidden {
             let _ = queue!(buf, Show);
@@ -176,8 +169,11 @@ impl<W: Write> CompareLive<W> {
     }
 
     /// Wipes the band, prints the lines that just became final, then draws
-    /// the band again, or a blank line and `end` in its place when the run
-    /// is over. Each list line is laid out and fitted to the terminal's
+    /// the band again. When the run is over `end` is its report and the
+    /// totals line, and the total row, laid out as the rows are (#363), and
+    /// that line take the band's place, a blank line over each.
+    ///
+    /// Each list line is laid out and fitted to the terminal's
     /// width as a band line is, so a row does not shift when it prints for
     /// good and the list stays a table, a line a request (task #353, T3a,
     /// T11; #356): a line that wrapped would break it. The layout has set
@@ -199,7 +195,7 @@ impl<W: Write> CompareLive<W> {
     /// height less that count. The view can't see how a terminal draws, so
     /// it counts the most rows a line under a row could take, and the copy
     /// may come while the header at the top is still on the screen.
-    fn redraw(&mut self, end: Option<&[Vec<Seg>]>) {
+    fn redraw(&mut self, end: Option<(&CompareReport, &[Seg])>) {
         let mut buf = Vec::new();
         wipe(&mut buf, self.drawn);
         let now = Instant::now();
@@ -238,13 +234,16 @@ impl<W: Write> CompareLive<W> {
             }
         }
         self.drawn = match end {
-            Some(end) => {
+            Some((report, line)) => {
                 // The copy goes with the band: the table's column header is
                 // the one at its top (#358, H6).
-                put(&mut buf, "");
-                for line in end {
-                    put(&mut buf, &paint(line, self.color));
+                let (requests, sums) = report.compared();
+                if let Some(total) = total_row(sums, requests, self.total, layout) {
+                    put(&mut buf, "");
+                    put(&mut buf, &paint(&total, self.color));
                 }
+                put(&mut buf, "");
+                put(&mut buf, &paint(line, self.color));
                 0
             }
             None => {
@@ -773,8 +772,8 @@ mod tests {
 
     /// #358 (H1, H2, H6): the column header is printed once at the top of
     /// the table, over the list's first line. While it is on the screen
-    /// the band has none, and the finish prints none: the blank line and
-    /// the totals follow the last rows.
+    /// the band has none, and the finish prints none: the blank line, the
+    /// total row (#363) and the totals follow the last rows.
     #[test]
     fn the_column_header_is_at_the_top_of_the_table() {
         let mut out = Vec::new();
@@ -786,7 +785,8 @@ mod tests {
         });
         live.finish(&report(results, false, Vec::new()), FileNote::None);
         let end = last_band(live.out);
-        assert!(end.starts_with("\r\n  OK   3 requests · "), "{end:?}");
+        assert!(end.starts_with("\r\n  total "), "{end:?}");
+        assert!(end.contains("equal\r\n\r\n  OK   3 requests · "), "{end:?}");
         let text = String::from_utf8(live.out.clone()).unwrap();
         assert_eq!(text.matches(HEADER).count(), 1, "{text:?}");
         // On the screen: the header over the list, the rows under it.
@@ -824,7 +824,9 @@ mod tests {
             live.finish(&report(results, false, Vec::new()), FileNote::None);
             each_line_once(&live.finals, n);
             let end = last_band(live.out);
-            assert!(end.starts_with(&format!("\r\n  OK   {n} requests · ")), "{n}: {end:?}");
+            assert!(end.starts_with("\r\n  total "), "{n}: {end:?}");
+            let line = format!("equal\r\n\r\n  OK   {n} requests · ");
+            assert!(end.contains(&line), "{n}: {end:?}");
         }
     }
 
@@ -1427,12 +1429,12 @@ mod tests {
         }
     }
 
-    /// §11: the finish is the totals line, then each side's time over the
-    /// requests that passed their checks on both sides, then side B's
-    /// against side A's (#355), then what became of `-o`'s file and the
+    /// §11, #363: the finish is the total row, each side's time over the
+    /// requests that passed their checks on both sides under its column,
+    /// then the totals line, then what became of `-o`'s file and the
     /// warnings.
     #[test]
-    fn the_finish_has_both_total_lines() {
+    fn the_finish_has_the_total_row_then_the_totals_line() {
         let mut out = Vec::new();
         let mut live = live(&mut out, false, 80, 24);
         live.begin(&plan(2, 1));
@@ -1443,24 +1445,86 @@ mod tests {
         live.finish(&report, FileNote::Written(PathBuf::from("/tmp/r.txt")));
         drop(live);
         let text = String::from_utf8(out).unwrap();
+        // The last row, for the columns.
+        assert!(text.contains(&format!("{}\r\n", matched_row(1))), "{text:?}");
         assert!(
             text.contains(
-                "\r\n  OK   2 requests · 2 passed · 0 failed · 15 s\r\n        v1 14.29 s · \
-                 v2 36.15 s  (2 requests that passed their checks on both sides)\r\n        \
-                 v2 2.53× slower than v1 overall · equal on 2 requests\r\n\
+                "\r\n  total                  14.29 s  │       36.15 s   2.53× slower\r\n\r\n  \
+                 OK   2 requests · 2 passed · 0 failed · 15 s\r\n\
                  written to /tmp/r.txt\n\nwarnings\n  a warning\n"
             ),
             "{text:?}"
         );
     }
 
-    /// #355: with `none` the finish has no line for the times, nor with no
-    /// request compared; the rows have no time column.
+    /// #363: the total row's sums end where the rows' times do and its `│`
+    /// is theirs, at every width, shifted or not, whatever columns are left
+    /// out; what the rows leave out it leaves out, and with neither side's
+    /// cells drawn there is no row. It never wraps.
     #[test]
-    fn the_finish_without_a_speed_line() {
+    fn the_total_row_keeps_the_rows_columns() {
+        for speed in Speed::ALL {
+            for long in [false, true] {
+                for cols in 20..=120u16 {
+                    let at = format!("{speed:?} {long} {cols}");
+                    let (mut plan, mut results) = deep_run_at(speed);
+                    if long {
+                        let names = ["customer-portal-staging-blue", "customer-portal-staging-g"];
+                        plan.envs = names.map(|name| Some(name.to_string()));
+                        plan.labels = names.map(str::to_string);
+                    }
+                    for result in &mut results {
+                        result.sides[1].elapsed_ms = Some(360);
+                    }
+                    let (finals, text) = run_plan(&plan, cols, results);
+                    let total = text.lines().find(|line| line.starts_with("  total "));
+                    let row = &finals[3];
+                    if !row.contains("120 ms") {
+                        assert_eq!(total, None, "{at}");
+                        let end = last_band(text.as_bytes());
+                        assert!(end.starts_with("\r\n  FAIL "), "{at}: {end:?}");
+                        continue;
+                    }
+                    let total = total.unwrap_or_else(|| panic!("{at}: {text:?}"));
+                    assert!(cells(total) <= usize::from(cols), "{at}: {total:?}");
+                    assert_eq!(total, total.trim_end(), "{at}");
+                    let end = |line: &str, pat: &str| column_of(line, pat).map(|c| c + cells(pat));
+                    assert_eq!(end(total, "0.48 s"), end(row, "120 ms"), "{at}: {total:?}");
+                    assert_eq!(column_of(total, "│"), column_of(row, "│"), "{at}: {total:?}");
+                    assert_eq!(end(total, "1.44 s"), end(row, "360 ms"), "{at}: {total:?}");
+                    assert_eq!(end(total, "slower"), end(row, "slower"), "{at}: {total:?}");
+                }
+            }
+        }
+    }
+
+    /// #363: the total row says how many requests it counts when that is
+    /// not all of them, those skipped by a cancel included, and there is no
+    /// row when it counts none.
+    #[test]
+    fn the_total_row_counts_what_passed_on_both_sides() {
+        let (_, text) = run_of(false, 100, troubled());
+        let end = last_band(text.as_bytes());
+        assert!(
+            end.starts_with(
+                "\r\n  total of 1              120 ms  │        120 ms   equal\r\n\r\n  FAIL   4 \
+                 requests · 0 passed · 4 failed · "
+            ),
+            "{end:?}"
+        );
+        let (_, text) = run_of(false, 100, troubled().split_off(1));
+        assert!(!text.contains("total"), "{text:?}");
+        let end = last_band(text.as_bytes());
+        assert!(end.starts_with("\r\n  FAIL   3 requests"), "{end:?}");
+    }
+
+    /// #355: with `none` the total row has no comparison of the two, and
+    /// with no request there is no row; the rows have no time column.
+    #[test]
+    fn the_finish_without_a_speed() {
         let finish = |speed: Speed, results: Vec<CompareResult>| {
             let mut out = Vec::new();
-            let mut live = live(&mut out, false, 80, 24);
+            let mut live = live(&mut out, false, 100, 24);
             live.begin(&ComparePlan { speed, ..plan(results.len(), 1) });
             let n = results.len();
             drive(&mut live, n, 0, &mut |_| {});
@@ -1473,14 +1537,19 @@ mod tests {
         };
         let (finals, text) = finish(Speed::Off, vec![matched(0)]);
         assert_eq!(finals[1], "  ✓ GET    req-00  ✓ 200  120 ms  │ ✓ 200  120 ms   match");
-        assert!(!text.contains("overall"), "{text:?}");
+        assert!(
+            text.contains("\r\n  total                   120 ms  │        120 ms\r\n"),
+            "{text:?}"
+        );
         let (_, text) = finish(Speed::Both, vec![matched(0)]);
         assert!(
-            text.contains("\r\n        v2 and v1 equal overall · equal on 1 request\r\n"),
+            text.contains(
+                "\r\n  total                   120 ms  │        120 ms   equal            0 ms\r\n"
+            ),
             "{text:?}"
         );
         let (_, text) = finish(Speed::Both, Vec::new());
-        assert!(!text.contains("overall"), "{text:?}");
+        assert!(!text.contains("total"), "{text:?}");
     }
 
     /// §11, as the ordinary view: a cancelled run's unfinished rows are
@@ -1512,8 +1581,15 @@ mod tests {
         );
         let text = String::from_utf8(out).unwrap();
         // #358: nothing but the blank line comes between the skipped rows
-        // and the totals.
-        assert!(text.contains("skipped\r\n\r\n  CANCELLED "), "{text:?}");
+        // and the finish, whose total row counts the one that finished of
+        // the three (#363).
+        assert!(
+            text.contains(
+                "skipped\r\n\r\n  total of 1              120 ms  │        120 ms   equal\r\n\r\n  \
+                 CANCELLED "
+            ),
+            "{text:?}"
+        );
         assert!(text.contains("3 requests · 1 passed · 0 failed · 2 skipped"), "{text:?}");
         assert!(text.contains("not written to /tmp/r.txt: cancelled\n"), "{text:?}");
     }
