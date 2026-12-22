@@ -298,7 +298,7 @@ stays over the rows still to finish.
 The table ends with a total row, each side's time summed under its column:
 
 ```
-  total of 5                  1.54 s  │        1.90 s   1.23× slower
+  total of 5                 1.54 s   │       1.90 s    1.23× slower
 
   FAIL   6 requests · 4 passed · 2 failed · 2.0 s
 ```

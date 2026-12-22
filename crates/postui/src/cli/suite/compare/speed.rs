@@ -5,14 +5,20 @@
 //! `--speed` says which of them show (R2). Nothing here decides a match, a
 //! pass or the exit status (R7).
 
-use super::super::paint::{Seg, Tone, after_gap, pad_left, pad_right, plain, seg, time, toned};
+use super::super::paint::{
+    Seg, Tone, pad_left, pad_right, plain, seg, time, to_space, toned, width,
+};
 use serde::Serialize;
 
 /// The factor column's width: the number in 4, `×`, a space, `slower`.
 const FACTOR_COL: usize = 12;
-/// The difference column's width: `+`/`-` and a time under 100 s as a cell
-/// shows it.
-const DIFF_COL: usize = 7;
+/// How far on the space before a difference's unit is ([`to_space`]): the
+/// two columns of gap, then `+`/`-` and a time's number under 100 s, as a
+/// cell shows it (`+12.0`) or as the total row does under 10 s.
+const DIFF_SPACE: usize = 7;
+/// The difference column's width with its gap: room for the unit's space and
+/// `ms` too.
+const DIFF_COL: usize = DIFF_SPACE + 3;
 
 /// What a compare run shows of the two times (`--speed`, R2, R6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -154,10 +160,12 @@ impl Times {
         [self.a, self.b].map(self.sum_form())
     }
 
-    /// The live view's difference with the gap before it, right in
-    /// [`DIFF_COL`], in the cells' time form (`+1.2 s`).
+    /// The live view's difference with the gap before it, [`DIFF_COL`]
+    /// wide, in the cells' time form (`+1.2 s`).
     fn diff_cell(self) -> Vec<Seg> {
-        after_gap(&self.diff(time), DIFF_COL, self.tone()).into()
+        let mut cell = Vec::from(to_space(&self.diff(time), DIFF_SPACE, self.tone()));
+        cell.push(plain(" ".repeat(DIFF_COL.saturating_sub(width(&cell)))));
+        cell
     }
 }
 
@@ -181,7 +189,7 @@ pub(super) fn column(times: Option<Times>, speed: Speed) -> Vec<Seg> {
         out.extend(times.map_or_else(|| blank(FACTOR_COL), Times::factor_cell));
     }
     if speed.diff() {
-        out.extend(times.map_or_else(|| blank(2 + DIFF_COL), Times::diff_cell));
+        out.extend(times.map_or_else(|| blank(DIFF_COL), Times::diff_cell));
     }
     out
 }
@@ -235,8 +243,8 @@ pub(super) fn total(sums: Times, speed: Speed) -> Vec<Seg> {
         }
     }
     if speed.diff() {
-        let diff = pad_left(&sums.diff(sums.sum_form()), DIFF_COL);
-        out.extend([plain("  "), seg(diff, sums.tone().or(Some(Tone::Bold)), 0)]);
+        let tone = sums.tone().or(Some(Tone::Bold));
+        out.extend(to_space(&sums.diff(sums.sum_form()), DIFF_SPACE, tone));
     }
     out
 }
@@ -310,23 +318,24 @@ mod tests {
         assert_eq!(column(Some(t(41, 41)), Speed::Factor), "  equal       ");
         assert_eq!(column(Some(t(10, 123)), Speed::Factor), "  12.3× slower");
         assert_eq!(column(Some(t(1, 123)), Speed::Factor), "   123× slower");
-        assert_eq!(column(pair, Speed::Diff), "  +231 ms");
-        assert_eq!(column(Some(t(1442, 2641)), Speed::Diff), "   +1.2 s");
-        assert_eq!(column(Some(t(41, 41)), Speed::Diff), "     0 ms");
-        assert_eq!(column(Some(t(41, 12_041)), Speed::Diff), "  +12.0 s");
-        // #367: from 100 s a column of the gap before it.
-        assert_eq!(column(Some(t(41, 123_441)), Speed::Both), "  3011× slower +123.4 s");
-        assert_eq!(column(pair, Speed::Both), "  2.89× slower  +231 ms");
+        // #368: the differences line up on the space before their unit.
+        assert_eq!(column(pair, Speed::Diff), "   +231 ms");
+        assert_eq!(column(Some(t(1442, 2641)), Speed::Diff), "   +1.2 s ");
+        assert_eq!(column(Some(t(41, 41)), Speed::Diff), "      0 ms");
+        assert_eq!(column(Some(t(41, 12_041)), Speed::Diff), "  +12.0 s ");
+        assert_eq!(column(Some(t(41, 123_441)), Speed::Both), "  3011× slower +123.4 s ");
+        assert_eq!(column(pair, Speed::Both), "  2.89× slower   +231 ms");
         assert_eq!(column(pair, Speed::Off), "");
-        // A row gains 14 columns with `factor`, 9 with `diff`, 23 with
+        // A row gains 14 columns with `factor`, 10 with `diff`, 24 with
         // `both` and none with `none`, compared or not.
-        for (speed, width) in Speed::ALL.into_iter().zip([14, 9, 23, 0]) {
+        for (speed, width) in Speed::ALL.into_iter().zip([14, 10, 24, 0]) {
             for times in [
                 pair,
                 Some(t(41, 41)),
                 Some(t(1, 123)),
                 Some(t(1, 9000)),
                 Some(t(20, 123_420)),
+                Some(t(1000, 1_201_000)),
                 None,
             ] {
                 assert_eq!(cells(&column(times, speed)), width, "{speed:?} {times:?}");
@@ -352,15 +361,17 @@ mod tests {
     fn the_totals_column() {
         let total = |times, speed| paint(&super::total(times, speed), false);
         assert_eq!(total(t(2534, 3538), Speed::Factor), "  1.40× slower");
+        // Its space is in the rows' column (#368).
         assert_eq!(total(t(2534, 3538), Speed::Diff), "  +1.00 s");
         assert_eq!(total(t(2534, 3538), Speed::Both), "  1.40× slower  +1.00 s");
         assert_eq!(total(t(2534, 3538), Speed::Off), "");
         assert_eq!(total(t(3000, 100), Speed::Both), "  30.0× faster  -2.90 s");
         assert_eq!(total(t(500, 500), Speed::Factor), "  equal");
-        assert_eq!(total(t(500, 500), Speed::Both), "  equal            0 ms");
-        assert_eq!(total(t(500, 740), Speed::Diff), "  +240 ms");
+        assert_eq!(total(t(500, 500), Speed::Both), "  equal             0 ms");
+        assert_eq!(total(t(500, 740), Speed::Diff), "   +240 ms");
+        assert_eq!(total(t(14_290, 36_150), Speed::Diff), " +21.86 s");
         // Wider than the rows' column: it runs on.
-        assert_eq!(total(t(2000, 200_000), Speed::Diff), "  +198.00 s");
+        assert_eq!(total(t(2000, 200_000), Speed::Diff), " +198.00 s");
     }
 
     /// #363: both sums and their difference in one unit, seconds once

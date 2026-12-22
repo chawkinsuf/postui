@@ -71,10 +71,15 @@ pub(super) const NAME_CAP: usize = 32;
 /// Method column width: `OPTIONS` is the longest and is seven, but the
 /// sidebar's rows pad to six (spec §5.1).
 pub(super) const METHOD_COL: usize = 6;
-/// Width of the time and size columns: every [`time`] under 100 s and
-/// every [`size`] under 1000 MB fits it (spec §5.1's forms). A longer time
-/// goes through [`after_gap`].
-pub(super) const NUM_COL: usize = 6;
+/// Width of the time and size columns: every [`time`] under a second and
+/// every [`size`] under 1000 MB fits it (spec §5.1's forms).
+const NUM_COL: usize = 6;
+/// How far after a row's status its time's space is ([`to_space`]): the two
+/// columns of gap, then three digits.
+pub(super) const TIME_SPACE: usize = 5;
+/// How far after a row's status its size ends: the gap and the time, then
+/// the gap and the size.
+const SIZE_END: usize = 2 * (2 + NUM_COL);
 /// Width of the status column.
 pub(super) const STATUS_COL: usize = 3;
 
@@ -214,12 +219,14 @@ pub(super) fn pad_left(text: &str, cols: usize) -> String {
     format!("{}{text}", " ".repeat(cols.saturating_sub(cells(text))))
 }
 
-/// The two-space gap, then `text` right in `cols` display columns. A text
-/// one column wider takes a column of the gap, so what follows it stays in
-/// line.
-pub(super) fn after_gap(text: &str, cols: usize, tone: Option<Tone>) -> [Seg; 2] {
-    let gap = if cells(text) > cols { " " } else { "  " };
-    [plain(gap), seg(pad_left(text, cols), tone, 0)]
+/// `text`, a time, after the blanks that put the space before its unit
+/// `cols` columns on, so times in `s` and in `ms` line up on it (#368). A
+/// number too long for that still gets one blank, and its space is further
+/// on. An `s` ends a column before an `ms`: the caller pads what comes next.
+pub(super) fn to_space(text: &str, cols: usize, tone: Option<Tone>) -> [Seg; 2] {
+    let number = text.split(' ').next().unwrap_or_default();
+    let blank = cols.saturating_sub(cells(number)).max(1);
+    [plain(" ".repeat(blank)), seg(text, tone, 0)]
 }
 
 /// `ms` as the rows show a time: `120 ms`, `2.3 s`, `12.0 s`, `123.4 s`.
@@ -334,12 +341,14 @@ fn row_of(
             let ms = now.saturating_duration_since(*since).as_millis() as u64;
             row.push(plain("  "));
             row.push(plain(" ".repeat(STATUS_COL)));
-            row.extend(after_gap(&time(ms), NUM_COL, Some(Tone::Spin)));
+            let time = to_space(&time(ms), TIME_SPACE, Some(Tone::Spin));
+            let gap = (SIZE_END + 2).saturating_sub(width(&time));
+            row.extend(time);
             if let Some(url) = url {
                 // The gap belongs to the URL, so a clipped-away URL leaves
-                // no trailing spaces. 10 columns line it up with a final
-                // row's (`"  "`, size, `"  "`).
-                row.push(seg(format!("{}{url}", " ".repeat(10)), Some(Tone::Dim), 1));
+                // no trailing spaces. It lines the URL up with a final
+                // row's.
+                row.push(seg(format!("{}{url}", " ".repeat(gap)), Some(Tone::Dim), 1));
             }
         }
         RowState::Done(r) => {
@@ -354,10 +363,11 @@ fn row_of(
             // check's line gives its exact milliseconds.
             let ms = r.elapsed_ms.map(time).unwrap_or_default();
             let time_tone = if total_failed(&r.checks) { Tone::Bad } else { Tone::Dim };
-            row.extend(after_gap(&ms, NUM_COL, Some(time_tone)));
-            row.push(plain("  "));
+            let time = to_space(&ms, TIME_SPACE, Some(time_tone));
+            let room = SIZE_END.saturating_sub(width(&time));
+            row.extend(time);
             let bytes = r.size.map(size).unwrap_or_default();
-            row.push(toned(pad_left(&bytes, NUM_COL), Tone::Dim));
+            row.push(toned(pad_left(&bytes, room), Tone::Dim));
             match (band, failure_lines(&r.checks).next()) {
                 (true, Some(failure)) => row.push(seg(format!("  {failure}"), Some(Tone::Bad), 1)),
                 _ => {
@@ -589,24 +599,45 @@ mod tests {
         assert!(paint(&band, false).ends_with("https://dev/users/42"));
     }
 
-    /// #367: a time from 100 s on is a column wider and takes it from the
-    /// gap before it, so the columns after it stay in line.
+    /// #368: times line up on the space before their unit. From 100 s the
+    /// space is further right, and at every length what comes after the
+    /// time stays in its column.
     #[test]
-    fn a_long_time_keeps_the_columns_in_line() {
+    fn times_line_up_on_their_space() {
         let line = request(1, Some(Method::Get), "Chat");
         let shown = |ms: u64| {
             let mut r = result(Some(200), None);
             r.elapsed_ms = Some(ms);
             paint(&row(&line, &RowState::Done(r), 4), false)
         };
-        assert_eq!(shown(120), "  ✓ GET    Chat  200  120 ms   512 B  https://dev/users/42");
-        assert_eq!(shown(12_000), "  ✓ GET    Chat  200  12.0 s   512 B  https://dev/users/42");
-        assert_eq!(shown(123_400), "  ✓ GET    Chat  200 123.4 s   512 B  https://dev/users/42");
+        for (ms, time) in [
+            (7, "    7 ms "),
+            (120, "  120 ms "),
+            (4100, "  4.1 s  "),
+            (12_000, " 12.0 s  "),
+            (123_400, " 123.4 s "),
+            (1_200_000, " 1200.0 s"),
+        ] {
+            assert_eq!(
+                shown(ms),
+                format!("  ✓ GET    Chat  200{time}  512 B  https://dev/users/42")
+            );
+        }
         let now = Instant::now();
-        let state = |ms| RowState::Running { since: now - Duration::from_millis(ms), url: None };
-        let running = |ms| paint(&line_row(&line, Some(&state(ms)), 4, now, 0), false);
-        assert_eq!(running(12_000), "  ⠋ GET    Chat       12.0 s");
-        assert_eq!(running(123_400), "  ⠋ GET    Chat      123.4 s");
+        let running = |ms, url: Option<&str>| {
+            let since = now - Duration::from_millis(ms);
+            let state = RowState::Running { since, url: url.map(Into::into) };
+            paint(&line_row(&line, Some(&state), 4, now, 0), false)
+        };
+        // With no URL after it a time has no trailing space.
+        assert_eq!(running(120, None), "  ⠋ GET    Chat       120 ms");
+        assert_eq!(running(4100, None), "  ⠋ GET    Chat       4.1 s");
+        assert_eq!(running(12_000, None), "  ⠋ GET    Chat      12.0 s");
+        assert_eq!(running(123_400, None), "  ⠋ GET    Chat      123.4 s");
+        let url_at = |ms| cells(running(ms, Some("http://x")).split_once("http").unwrap().0);
+        for ms in [7, 4100, 12_000, 123_400, 1_200_000] {
+            assert_eq!(url_at(ms), url_at(120), "{ms}");
+        }
     }
 
     fn long_row() -> Vec<Seg> {
@@ -625,8 +656,8 @@ mod tests {
 
     /// Spec 2026-11-13 §5.1's forms: a time in seconds always has a decimal
     /// (#367), a size only under 10 of its unit. Every size under 1000 MB
-    /// and every time under 100 s fits the 6-column field; a time under
-    /// 1000 s takes one column more.
+    /// and every time under 100 s fits 6 columns; a time under 1000 s takes
+    /// one more.
     #[test]
     fn time_and_size_forms() {
         assert_eq!(time(120), "120 ms");
@@ -788,7 +819,7 @@ mod tests {
         let now = Instant::now();
         let state = RowState::Running { since: now - Duration::from_millis(2100), url: None };
         let r = line_row(&request(1, Some(Method::Put), "Update"), Some(&state), 6, now, 0);
-        assert!(paint(&r, false).contains("   2.1 s"));
+        assert!(paint(&r, false).ends_with("       2.1 s"));
     }
 
     /// The URL of a running row starts in the column a finished row's does

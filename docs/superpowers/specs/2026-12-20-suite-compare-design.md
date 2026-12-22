@@ -994,7 +994,7 @@ main
     ✗ GET    list-users  ✓ 200  124 ms  │ ✓ 200  355 ms   2.86× slower  differs  1 field
     ✓ GET    search      ✓ 200  644 ms  │ ✓ 200  193 ms   3.34× faster  match
 
-    total of 5                  1.54 s  │        1.90 s   1.23× slower
+    total of 5                 1.54 s   │       1.90 s    1.23× slower
 
     FAIL   6 requests · 4 passed · 2 failed · 2.0 s
   ```
@@ -1014,9 +1014,10 @@ main
     finish's line only).
   - `--speed` decides what the row compares, as it does for the rows, and
     `--brief` has the same finish (mine).
-  - **The place** (mine): each sum ends where the times in its column end,
-    and the `│` is the rows', shifted or not. The word `slower` is bold,
-    not dim as in the rows; the `│` is dim.
+  - **The place** (mine): each sum's space before its unit is in the
+    column of its rows' (#368, below), and the `│` is the rows', shifted
+    or not. The word `slower` is bold, not dim as in the rows; the `│` is
+    dim.
   - **The form** (mine): seconds to two decimals; whole milliseconds when
     both sums are under a second. The difference has the same unit.
   - **No row** (mine) when no request passed its checks on both sides, or
@@ -1025,6 +1026,25 @@ main
   - **An interrupted run** (mine): the row counts what both sides
     finished, out of all the run's requests, the number the `CANCELLED`
     line gives.
+
+- *2026-12-21, task #368.* **Times line up on the space before their
+  unit** (you: "I think it will look better if the times between s and ms
+  are aligned on the space"), in both sides' cells, while a request runs
+  too, in the total row, in the difference column and on the two
+  progress lines:
+
+  ```
+    ✓ GET    health      ✓ 200   85 ms  │ ✓ 200  4.1 s   48.2× slower  match
+    ✓ GET    report      ✓ 200 12.0 s   │ ✓ 200  644 ms  18.6× faster  match
+  ```
+
+  The rest is mine. A cell is as wide as before and a time in `ms` stays
+  where it was: an `s` has the blank after it, and a time from 10 s takes
+  a column of the gap before it. From 100 s the space is a column further
+  right, and another for each digit more, since the status keeps one
+  blank after it; the `│` and all after it stay in line up to 10000 s. A
+  difference in the total row has its space in line under 100 s. The
+  plain text is all `ms` and unchanged.
 
 ## 12. Plain text and JSON
 
