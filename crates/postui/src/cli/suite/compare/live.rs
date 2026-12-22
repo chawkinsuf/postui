@@ -1452,7 +1452,7 @@ mod tests {
         assert!(
             text.contains(
                 "\r\n  total                  14.29 s  │       36.15 s   2.53× slower\r\n\r\n  \
-                 OK   2 requests · 2 passed · 0 failed · 15 s\r\n\
+                 OK   2 requests · 2 passed · 0 failed · 14.7 s\r\n\
                  written to /tmp/r.txt\n\nwarnings\n  a warning\n"
             ),
             "{text:?}"
