@@ -300,11 +300,11 @@ shows the request filled in.
 ## A compare run
 
 ```
-postui suite [--env E] [--against E] [--compare exact|shape] [--brief]
+postui suite [<slug>... | --space S]
+             [--env E] [--against E] [--compare exact|shape] [--brief]
              [--select SELECTOR=OPTION]... [--select-a …]... [--select-b …]...
              [--var NAME=VALUE]... [--var-a …]... [--var-b …]...
-             [--speed factor|diff|both|none]
-             [--space S] [-j N] [--plain] [--json] [-o FILE] [--timeout SECS]
+             [--speed factor|diff|both|none] [-j N] [--plain] [--json] [-o FILE] [--timeout SECS]
 ```
 
 - A `suite` given `--against` or `--compare` sends every request on two
@@ -316,6 +316,11 @@ postui suite [--env E] [--against E] [--compare exact|shape] [--brief]
   given once a side: `--select region=east --select-a region=west` is an
   error. A one-side flag needs `--against` or `--compare`. Without flags,
   each side has the user's saved selections for its environment.
+- With slugs, only those requests are sent, each once and in sidebar order;
+  everything else is as in a full run. The heading says `requests (named)`
+  in place of the space, and the JSON has `"named": true`. A slug that isn't
+  in the project sends nothing and exits 2. No slug at all is a full run, so
+  don't build the list in a script that may come out empty.
 - `-j N` is N at once on each side, and neither side waits for the other.
 - Every request is sent twice, once a side: a request that creates, changes
   or deletes something does it on both. Two sides on one server share its
@@ -391,6 +396,7 @@ postui suite [--env E] [--against E] [--compare exact|shape] [--brief]
     "compare": "exact",
     "sides": [{"label": "v1", "environment": "v1"}, {"label": "v2", "environment": "v2"}],
     "space": null,
+    "named": false,
     "jobs": 3,
     "results": [
       {
@@ -434,3 +440,89 @@ postui suite [--env E] [--against E] [--compare exact|shape] [--brief]
   A result's `faster` is the side with the smaller `elapsed_ms` (`a`, `b`,
   or `same` when equal), `null` unless both sides passed their checks;
   `totals.faster` counts them.
+
+## Working through compare failures
+
+The job: side B should answer as side A does, a full compare run found
+requests that don't match, and you are to fix them. Send as little as you
+can: one full run at the start, named requests while you work, one full run
+at the end. Two rules hold all the way through:
+
+- **Never add a skip or loosen a check just to make a request pass** without
+  asking the user. That covers `skip`, `skip_headers`, `--compare shape` in
+  place of `exact`, and a removed or wider `[checks]` entry. Say what it
+  would hide.
+- **Ask before you repeat a request that creates, changes or deletes data.**
+  Each check runs it on both systems, and a full run sends every such
+  request too. The method is a hint (`POST`, `PUT`, `PATCH`, `DELETE`), but
+  a `POST` can be a search: read the request.
+
+1. **Start from one full run.** If the user already ran it, read their
+   report instead of running it again; `-o` saves it as text from a live run
+   too. Otherwise run it once and keep the JSON, outside the project:
+
+   ```
+   postui suite --env a --against b --json -o /tmp/compare.json |
+     jq -r '.error // "\(.totals.failed) of \(.totals.requests) failed", .warnings[]?, (.results[]? | select(.passed | not) | .request)'
+   ```
+
+   That prints how many failed, any warnings, and the failed requests; the
+   file has each one's `error`, `checks` and `differences`. If it prints an
+   error instead, nothing was sent; if nothing, the run didn't finish; if a
+   `could not write` warning, the file wasn't saved. A file there is then an
+   earlier run's: don't read it.
+
+   In a text report, the failures are the rows that say `differs`, the rows
+   with `-` where `match` would be (a side had no response, or the file
+   can't be read), and the rows that say `match` with `-` before it (one
+   side or both failed a check, or both answered 400 or more). The
+   `<side>: …` lines under a row say which side failed and why. Count the
+   failures against `N failed` in the totals line. If the counts differ
+   (`--speed none` leaves out the `-` before `match`), make the full run
+   yourself. A `--brief` report has no lines under its rows: run its
+   failures by name to see them.
+
+   The heading gives the environments and `--compare`, not `--select`,
+   `--var` or their one-side forms. Use the same ones in every later run:
+   ask the user for the command if they didn't give it.
+2. **Sort the failures by cause before you fix anything.** One cause often
+   fails many requests. Each is one of:
+   - a real bug in B: yours to fix. A check that only B fails (too slow,
+     say), or a request that only B drops or times out on, is one too,
+     though its row says `match` or `-`;
+   - noise, a value that changes on every call (a timestamp, a request id):
+     a candidate for the skip lists, so ask. To see whether a field is
+     noise, compare a request with itself: `postui suite <slug> --env a
+     --compare exact`. A field that differs there is noise; one that matches
+     can still be (a time in whole seconds, say);
+   - an intended change: the user's call. Ask;
+   - not B's doing: the same failure on both sides, a failure on A alone, an
+     unset variable, a file that can't be read, a server that is down. Tell
+     the user what it is.
+
+   Give the user the questions together, then go on with the real bugs.
+3. **Fix one cause, then check one request it failed:**
+
+   ```
+   postui suite main/users/get --env a --against b
+   ```
+
+   To see a side's full response, `postui run main/users/get --env b` (`-v`
+   for the headers), with that side's `--select` and `--var`. The report
+   shows only the first few differences and short values; `--json` lists up
+   to 100 a request. Restart or redeploy B first if it needs that to pick up
+   your fix.
+4. **Run the ones that failed, by name**, once the causes are fixed. Leave
+   out those waiting on the user's answer:
+
+   ```
+   postui suite main/users/list main/users/get --env a --against b
+   ```
+
+5. **One full run at the end**, step 1's command with the first run's
+   options, to see that no fix broke a request that matched. Report what
+   passes, what still fails and why, and every skip or check the user agreed
+   to change.
+
+A skip or a check the user agrees to is an edit of the project: wrap it in
+`postui edit begin` and `postui edit end`.

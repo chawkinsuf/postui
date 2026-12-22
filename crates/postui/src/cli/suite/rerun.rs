@@ -6,7 +6,7 @@
 //! It is one line whatever the values hold, quoted for a POSIX shell.
 
 use super::compare::{self, CompareOpts, Speed};
-use super::set_up;
+use super::{Which, set_up};
 use crate::cli::run::RunOpts;
 use crate::cli::{DEFAULT_TIMEOUT, Global};
 use postui_core::compare::Strictness;
@@ -15,7 +15,7 @@ use std::path::Path;
 /// A run's settings, once the form has given its own.
 pub(in crate::cli) struct Rerun<'a> {
     pub g: &'a Global,
-    pub space: Option<&'a str>,
+    pub which: &'a Which,
     /// Side A's, in a compare run.
     pub opts: &'a RunOpts,
     pub compare: Option<&'a CompareOpts>,
@@ -37,10 +37,10 @@ impl Rerun<'_> {
     pub(in crate::cli) fn command(&self, program: &str) -> Option<String> {
         let s = match self.compare {
             Some(compare) => {
-                let ([a, _], _) = compare::set_up(self.g, self.space, self.opts, compare).ok()?;
+                let ([a, _], _) = compare::set_up(self.g, self.which, self.opts, compare).ok()?;
                 a
             }
-            None => set_up(self.g, self.space, self.opts).ok()?.0,
+            None => set_up(self.g, self.which, self.opts).ok()?.0,
         };
         // By declaration as well: the mask passes over a secret too short to
         // mask. Both sides read the one `variables.toml`.
@@ -59,10 +59,16 @@ impl Rerun<'_> {
         let mut words = Words { words: Vec::new(), variables: Vec::new(), hide };
         let program = words.text(None, program, "program");
         words.words.extend([program, "suite".to_string()]);
+        if let Which::Named(names) = self.which {
+            for name in names {
+                let name = words.text(None, name, "request");
+                words.words.push(name);
+            }
+        }
         if let Some(project) = &self.g.project {
             words.value("-p", project, "project");
         }
-        if let Some(space) = self.space {
+        if let Some(space) = self.which.space() {
             words.value("--space", space, "space");
         }
         if let Some(env) = &self.opts.env {
@@ -248,12 +254,12 @@ mod tests {
 
     /// The line for `command`'s settings, with `hide`.
     fn line_of(command: &Command, hide: Hide) -> String {
-        let Command::Suite { g, space, opts, compare, output, jobs, plain, .. } = command else {
+        let Command::Suite { g, which, opts, compare, output, jobs, plain, .. } = command else {
             panic!("{command:?}")
         };
         let rerun = Rerun {
             g,
-            space: space.as_deref(),
+            which,
             opts,
             compare: compare.as_deref(),
             jobs: *jobs,
@@ -271,7 +277,7 @@ mod tests {
     /// reads (`typed`, `against`, `selects_b`, `interactive`), the picks and
     /// variables in any order.
     fn settings(command: &Command) -> String {
-        let Command::Suite { g, space, opts, compare, output, jobs, plain, .. } = command else {
+        let Command::Suite { g, which, opts, compare, output, jobs, plain, .. } = command else {
             panic!("{command:?}")
         };
         let sorted = |opts: &RunOpts| {
@@ -285,7 +291,7 @@ mod tests {
             names.sort();
             (c.strictness, sorted(&c.b), names, c.speed, c.brief)
         });
-        format!("{:#?}", (g, space, sorted(opts), compare, output, jobs, plain))
+        format!("{:#?}", (g, which, sorted(opts), compare, output, jobs, plain))
     }
 
     /// Each command line's own run, whatever it was typed as, is the run
@@ -300,6 +306,8 @@ mod tests {
             &["--var", "s=`id` \"$(id)\" \\ !x #y ; {a,b} <z> | w", "--var", "n=名前"],
             &["--timeout", "0", "--plain", "--show-secrets", "-o", "out dir/r.txt"],
             &["--timeout", "5", "--json"],
+            &["main/b", "main/users/get", "main/b", "--env", "dev"],
+            &["main/b", "--env", "v1", "--against", "v2", "--jobs", "2"],
             &["--env", "v1", "--against", "v2"],
             &["--env", "v1", "--against", "v1"],
             &["--compare", "exact"],
@@ -347,6 +355,10 @@ mod tests {
         assert_eq!(
             line(&["--space", "admin", "--env", "dev", "--select", "region=eu west", "-j", "3"]),
             "postui suite --space admin --env dev --select region='eu west' --jobs 3"
+        );
+        assert_eq!(
+            line(&["-i", "--env", "v1", "main/b", "--against", "v2", "main/a"]),
+            "postui suite main/b main/a --env v1 --against v2"
         );
         // One environment: `--compare` is what makes it a compare run.
         assert_eq!(
@@ -470,12 +482,12 @@ mod tests {
             "-o",
             "out/s3.txt",
         ]);
-        let Command::Suite { g, space, opts, compare, output, jobs, plain, .. } = &typed else {
+        let Command::Suite { g, which, opts, compare, output, jobs, plain, .. } = &typed else {
             panic!()
         };
         let rerun = Rerun {
             g,
-            space: space.as_deref(),
+            which,
             opts,
             compare: compare.as_deref(),
             jobs: *jobs,
@@ -521,7 +533,7 @@ mod tests {
             let Command::Suite { g, opts, compare, .. } = command(&args) else { panic!() };
             let rerun = Rerun {
                 g: &g,
-                space: None,
+                which: &Which::All,
                 opts: &opts,
                 compare: compare.as_deref(),
                 jobs: 1,
@@ -562,10 +574,10 @@ mod tests {
         let root = dir.path().to_str().unwrap();
         let shown = |args: &[&str]| {
             let args = [&["-p", root], args].concat();
-            let Command::Suite { g, space, opts, compare, .. } = command(&args) else { panic!() };
-            let (space, compare) = (space.as_deref(), compare.as_deref());
+            let Command::Suite { g, which, opts, compare, .. } = command(&args) else { panic!() };
+            let (which, compare) = (&which, compare.as_deref());
             let (jobs, output, plain) = (1, None, false);
-            Rerun { g: &g, space, opts: &opts, compare, jobs, output, plain }.command("postui")
+            Rerun { g: &g, which, opts: &opts, compare, jobs, output, plain }.command("postui")
         };
         let stopped: &[&[&str]] = &[
             &["--env", "bad"],
@@ -575,6 +587,8 @@ mod tests {
             &["--env", "v1", "--compare", "exact", "--var-b", "tokne=x"],
             &["--env", "v1", "--space", "gone"],
             &["--env", "v1", "--compare", "exact", "--space", "gone"],
+            &["--env", "v1", "main/gone"],
+            &["--env", "v1", "--compare", "exact", "main/gone"],
         ];
         for args in stopped {
             assert_eq!(shown(args), None, "{args:?}");

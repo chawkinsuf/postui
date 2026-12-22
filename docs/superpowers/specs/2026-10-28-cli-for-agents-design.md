@@ -224,6 +224,21 @@ drops them all as before #229 (#228's territory). See `2026-11-01-jq-stream-erro
 - Runs every request in the project, or in space S, **one at a time in
   sidebar order** (later requests may rely on earlier ones). (mine)
   *Amended 2026-11-13 (#301, you):* one at a time stays the default; --jobs N lifts it on request. See 2026-11-13-suite-live-view-design.md.
+  *Amended 2026-12-21 (#366):* `postui suite <request>...` sends only the
+  requests named. The need is the user's: to "let the agent verify things
+  without running all the requests over and over, including ones that arent
+  failing" (you). The command's shape is mine (approved); the rest is mine:
+  - a name is matched as `run` matches it, by the same code; one that is no
+    request sends nothing and exits 2, and the error lists every such name;
+  - they go in sidebar order, each once, whatever order they were typed in;
+  - a named request whose file is broken is that request's failed result,
+    as in a full run;
+  - names and `--space` together are refused;
+  - a `--var` is checked against the whole project's requests, so a full
+    run's command still runs with names added to it;
+  - the plain heading says `requests (named)` where the space goes, the live
+    view's header `2 named requests`, and the JSON `"named": true` (`false`
+    on every other run) beside `"space": null`.
 - One result per request: slug, method, status (or the send/prepare
   error), `elapsed` ms, size. Then totals. A request that fails to
   prepare (unresolved variable) is reported and skipped; the suite goes

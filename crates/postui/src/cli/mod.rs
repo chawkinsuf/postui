@@ -18,12 +18,13 @@ pub mod target;
 
 use mask::Mask;
 use postui_core::compare::Strictness;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
 pub use run::{Filter, RunOpts, Shown};
+pub use suite::Which;
 pub use suite::compare::{CompareOpts, Speed};
 
 /// The `--timeout` a send gets when none is given.
@@ -77,7 +78,8 @@ pub enum Command {
     },
     Suite {
         g: Global,
-        space: Option<String>,
+        /// `--space`, the requests named, or neither: all of them.
+        which: Which,
         /// Side A's, in a compare run.
         opts: RunOpts,
         /// `--against`/`--compare`: a compare run, its side B and whether
@@ -309,7 +311,8 @@ fails.
 
 const SUITE_USAGE: &str = concat!(
     "\
-usage: postui suite [-p <dir|name>] [--space <space>] [--env <env>]
+usage: postui suite [<request>... | --space <space>]
+                    [-p <dir|name>] [--env <env>]
                     [--against <env>] [--compare exact|shape] [--brief]
                     [--select <sel>=<opt>]... [--var <name>=<value>]...
                     [--select-a …]... [--select-b …]...
@@ -318,9 +321,11 @@ usage: postui suite [-p <dir|name>] [--space <space>] [--env <env>]
                     [-j <n>] [-i] [--plain]
                     [-o <file>] [--timeout <secs>] [--show-secrets] [--json]
 
-Sends every request of the project (or of one space) in sidebar order, one
-at a time unless --jobs asks for more, and prints each one's status and
-time, then the totals. A request that can't be read or prepared is reported
+Sends every request of the project (of one space, or only the ones named) in
+sidebar order, one at a time unless --jobs asks for more, and prints each
+one's status and time, then the totals. <request> is a slug as `postui
+requests` lists it; one named twice is sent once, and when one isn't in the
+project nothing is sent. A request that can't be read or prepared is reported
 and the suite goes on. A request fails on a status of 400 or more, or on its
 [checks] (status, time limits, jq filters; a status check replaces the 400
 rule). Nothing is written to the project, except that -i keeps its picks
@@ -331,7 +336,10 @@ With --against or --compare it is a compare run: every request is sent on
 two sides, A (--env) and B (--against, else A's environment), and fails
 when the two responses differ as well. --jobs counts the requests in flight
 on each side. A row that differs says how much (status, 1 header, 5 fields)
-and has what differs under it; --brief prints the rows alone.
+and has what differs under it; --brief prints the rows alone. To check only
+the requests that failed again, name them:
+
+  postui suite main/users/list main/users/get --env v1 --against v2
 
 ",
     project_flag!(),
@@ -369,7 +377,8 @@ and has what differs under it; --brief prints the rows alone.
                             and options for each side and a Details row
                             (hidden is --brief). It starts from what the
                             last -i run used, kept in .postui/suite.toml; an
-                            option given here wins over that. The run then
+                            option given here wins over that, and requests
+                            named here are the ones sent. The run then
                             starts with the command that does the same
                             again without -i
   --plain                   plain text even at a terminal
@@ -514,6 +523,8 @@ enum Positional {
     Dir,
     /// `run`'s request slug.
     Request,
+    /// `suite`'s request slugs, as many as given.
+    Requests,
     /// `vars`' variable or selector name.
     Name,
 }
@@ -523,7 +534,7 @@ impl Positional {
     fn noun(self) -> &'static str {
         match self {
             Positional::Dir => "directory",
-            Positional::Request => "request",
+            Positional::Request | Positional::Requests => "request",
             Positional::Name => "name",
         }
     }
@@ -539,7 +550,7 @@ const SPECS: [Spec; 13] = [
     Spec { name: "init",     flags: &["--json", "--name"],                                                                                                                                      positional: Some(Positional::Dir),     usage: INIT_USAGE },
     Spec { name: "run",      flags: &["--project", "--json", "--env", "--select", "--var", "--show-secrets", "--timeout", "--jq", "--view", "--output", "--dry-run", "--include", "--verbose"], positional: Some(Positional::Request), usage: RUN_USAGE },
     Spec { name: "suite",    flags: &["--project", "--json", "--space", "--env", "--select", "--var", "--show-secrets", "--timeout", "--output", "--jobs", "--interactive", "--plain",
-                                      "--against", "--compare", "--select-a", "--select-b", "--var-a", "--var-b", "--speed", "--brief"],                                                        positional: None,                      usage: SUITE_USAGE },
+                                      "--against", "--compare", "--select-a", "--select-b", "--var-a", "--var-b", "--speed", "--brief"],                                                        positional: Some(Positional::Requests), usage: SUITE_USAGE },
     Spec { name: "edit begin",  flags: &["--project", "--json", "--note"],                                                                                                                      positional: None,                      usage: EDIT_BEGIN_USAGE },
     Spec { name: "edit end",    flags: &["--project", "--json", "--force"],                                                                                                                     positional: None,                      usage: EDIT_END_USAGE },
     Spec { name: "edit status", flags: &["--project", "--json"],                                                                                                                                positional: None,                      usage: EDIT_STATUS_USAGE },
@@ -626,8 +637,9 @@ pub fn parse(args: &[OsString]) -> Result<Parsed, String> {
     // run's; the rest ignore the value.
     let (opts, compare) = sides(&options, run_opts(&options)?)?;
     let g = Global { project: options.project, json: options.json };
-    let positional =
-        |what: &str| options.positional.clone().ok_or(format!("{} needs a {what}", spec.name));
+    let positional = |what: &str| {
+        options.positional.first().cloned().ok_or(format!("{} needs a {what}", spec.name))
+    };
     Ok(Parsed::Run(match spec.name {
         "projects" => Command::Projects { json: g.json },
         "show" => Command::Show(g),
@@ -636,7 +648,7 @@ pub fn parse(args: &[OsString]) -> Result<Parsed, String> {
             g,
             env: options.env,
             show_secrets: options.show_secrets,
-            name: match &options.positional {
+            name: match options.positional.first() {
                 Some(name) => Some(name.to_str().ok_or("the name is not UTF-8")?.to_string()),
                 None => None,
             },
@@ -649,7 +661,16 @@ pub fn parse(args: &[OsString]) -> Result<Parsed, String> {
         },
         "suite" => Command::Suite {
             g,
-            space: options.space,
+            which: match (options.space, options.positional.as_slice()) {
+                (Some(_), [_, ..]) => {
+                    return Err("--space and request names both pick what to send; give one".into());
+                }
+                (Some(space), []) => Which::Space(space),
+                (None, []) => Which::All,
+                (None, names) => {
+                    Which::Named(names.iter().map(|name| slug(name)).collect::<Result<_, _>>()?)
+                }
+            },
             opts,
             compare,
             output: options.output.map(PathBuf::from),
@@ -677,8 +698,7 @@ pub fn parse(args: &[OsString]) -> Result<Parsed, String> {
         }
         "skill show" => Command::SkillShow,
         _ => {
-            let request = positional("request")?;
-            let request = request.to_str().ok_or("the request's slug is not UTF-8")?.to_string();
+            let request = slug(&positional("request")?)?;
             let output = options.output.map(PathBuf::from);
             if options.dry_run && output.is_some() {
                 return Err("-o needs a send; it can't go with --dry-run".into());
@@ -709,6 +729,11 @@ pub fn parse(args: &[OsString]) -> Result<Parsed, String> {
             Command::Run { g, request, opts, filter, output, dry_run: options.dry_run, shown }
         }
     }))
+}
+
+/// A request's slug as `run` and `suite` take it.
+fn slug(given: &OsStr) -> Result<String, String> {
+    given.to_str().map(str::to_string).ok_or("the request's slug is not UTF-8".to_string())
 }
 
 /// The options `run` and `suite` share, with `--timeout` read: whole
@@ -826,9 +851,10 @@ struct Options {
     env: Option<String>,
     show_secrets: bool,
     name: Option<String>,
-    /// The command's one positional argument, as the OS gave it
-    /// (`init`'s directory, `run`'s request, `vars`' name).
-    positional: Option<OsString>,
+    /// The command's positional arguments, as the OS gave them (`init`'s
+    /// directory, `run`'s request, `vars`' name): one at most, but for
+    /// `suite`'s requests.
+    positional: Vec<OsString>,
     selects: Vec<(String, String)>,
     vars: Vec<(String, String)>,
     /// `--select-a` … `--var-b`: one side's, as given; [`sides`] checks
@@ -871,10 +897,10 @@ fn scan(spec: &Spec, args: &[&OsString]) -> Result<Options, String> {
             let Some(what) = spec.positional else {
                 return Err(format!("unexpected argument '{text}'"));
             };
-            if o.positional.is_some() {
+            if what != Positional::Requests && !o.positional.is_empty() {
                 return Err(format!("one {} at most; '{text}' is a second", what.noun()));
             }
-            o.positional = Some(match arg.to_str() {
+            o.positional.push(match arg.to_str() {
                 Some(s) if what == Positional::Dir => {
                     crate::config::expand_tilde(s).into_os_string()
                 }
@@ -1044,7 +1070,7 @@ pub async fn run(cmd: Command) -> ExitCode {
                 Err(e) => out::fail(&e, g.json),
             }
         }
-        Command::Suite { g, space, opts, compare, output, jobs, plain, interactive, typed } => {
+        Command::Suite { g, which, opts, compare, output, jobs, plain, interactive, typed } => {
             use std::io::IsTerminal;
             // Lossy: a value that isn't UTF-8 is still set, and isn't `dumb`.
             let env = |name: &str| std::env::var_os(name).map(|v| v.to_string_lossy().into_owned());
@@ -1059,59 +1085,54 @@ pub async fn run(cmd: Command) -> ExitCode {
             // The picks replace what the command line gave, both sides' and
             // whether it is a compare run, and the run goes on from there as
             // if they had been given on it (spec §7; suite compare spec §13).
-            let (space, opts, jobs, compare) = if interactive {
+            let (which, opts, jobs, compare) = if interactive {
                 let color = no_color.as_deref().is_none_or(str::is_empty);
                 let given = compare.as_deref();
-                match suite::pick(&g, space.as_deref(), &opts, given, jobs, typed, color).await {
-                    Ok(suite::Picked::Run { space, opts, jobs, compare }) => {
-                        (space, opts, jobs, compare)
+                match suite::pick(&g, &which, &opts, given, jobs, typed, color).await {
+                    Ok(suite::Picked::Run { which, opts, jobs, compare }) => {
+                        (which, opts, jobs, compare)
                     }
                     Ok(suite::Picked::Cancelled(code)) => return ExitCode::from(code),
                     Err(e) => return out::fail(&e, g.json),
                 }
             } else {
-                (space, opts, jobs, compare)
+                (which, opts, jobs, compare)
             };
             let mode = suite::mode(g.json, plain, stdout_tty, term.as_deref(), no_color.as_deref());
             if interactive {
-                let (space, output) = (space.as_deref(), output.as_deref());
-                let compare = compare.as_deref();
-                let rerun =
-                    suite::Rerun { g: &g, space, opts: &opts, compare, jobs, output, plain };
+                let (output, compare) = (output.as_deref(), compare.as_deref());
+                let rerun = suite::Rerun {
+                    g: &g,
+                    which: &which,
+                    opts: &opts,
+                    compare,
+                    jobs,
+                    output,
+                    plain,
+                };
                 print_rerun(&rerun);
             }
             if let Some(compare) = &compare {
                 if let suite::Mode::Live { color } = mode {
-                    let (space, output) = (space.as_deref(), output.as_deref());
-                    return live_compare(&g, space, &opts, compare, output, jobs, color).await;
+                    let output = output.as_deref();
+                    return live_compare(&g, &which, &opts, compare, output, jobs, color).await;
                 }
                 let watch = &mut suite::QuietCompare;
                 let cancel = std::future::pending();
-                return match suite::compare_suite(
-                    &g,
-                    space.as_deref(),
-                    &opts,
-                    compare,
-                    jobs,
-                    watch,
-                    cancel,
-                )
-                .await
+                return match suite::compare_suite(&g, &which, &opts, compare, jobs, watch, cancel)
+                    .await
                 {
                     Ok((report, mask)) => print_report(report, &mask, g.json, output.as_deref()),
                     Err(e) => out::fail(&e, g.json),
                 };
             }
             if let suite::Mode::Live { color } = mode {
-                return live_suite(&g, space.as_deref(), &opts, output.as_deref(), jobs, color)
-                    .await;
+                return live_suite(&g, &which, &opts, output.as_deref(), jobs, color).await;
             }
             // JSON, or the plain text: printed once at the end, as before
             // the live view (spec 2026-11-13 §4).
             let watch = &mut suite::Quiet;
-            match suite::suite(&g, space.as_deref(), &opts, jobs, watch, std::future::pending())
-                .await
-            {
+            match suite::suite(&g, &which, &opts, jobs, watch, std::future::pending()).await {
                 Ok((report, mask)) => print_report(report, &mask, g.json, output.as_deref()),
                 Err(e) => out::fail(&e, g.json),
             }
@@ -1197,7 +1218,7 @@ fn print_report<R: suite::Reported>(
 /// command's; the view has printed nothing by then.
 async fn live_suite(
     g: &Global,
-    space: Option<&str>,
+    which: &Which,
     opts: &RunOpts,
     output: Option<&std::path::Path>,
     jobs: usize,
@@ -1205,7 +1226,7 @@ async fn live_suite(
 ) -> ExitCode {
     let mut live = suite::Live::new(std::io::stdout(), color, terminal_size());
     let cancel = ctrl_c_cancels().await;
-    let (mut report, mask) = match suite::suite(g, space, opts, jobs, &mut live, cancel).await {
+    let (mut report, mask) = match suite::suite(g, which, opts, jobs, &mut live, cancel).await {
         Ok(done) => done,
         Err(e) => return out::fail(&e, g.json),
     };
@@ -1220,7 +1241,7 @@ async fn live_suite(
 /// 2026-12-20 §11).
 async fn live_compare(
     g: &Global,
-    space: Option<&str>,
+    which: &Which,
     opts: &RunOpts,
     compare: &CompareOpts,
     output: Option<&std::path::Path>,
@@ -1229,7 +1250,7 @@ async fn live_compare(
 ) -> ExitCode {
     let mut live = suite::CompareLive::new(std::io::stdout(), color, terminal_size());
     let cancel = ctrl_c_cancels().await;
-    let run = suite::compare_suite(g, space, opts, compare, jobs, &mut live, cancel).await;
+    let run = suite::compare_suite(g, which, opts, compare, jobs, &mut live, cancel).await;
     let (mut report, mask) = match run {
         Ok(done) => done,
         Err(e) => return out::fail(&e, g.json),
@@ -1591,6 +1612,27 @@ mod tests {
         assert_eq!(err(&["show", "-i"]), "unknown option '-i'");
         // `run`'s `-i` is still `--include`.
         assert_eq!(run_parts(&["run", "a", "-i"]).2, Shown::Include);
+    }
+
+    /// Task #366: `suite` takes any number of request names, anywhere on the
+    /// line, or `--space`, not both.
+    #[test]
+    fn suite_takes_request_names_or_a_space() {
+        let which = |args: &[&str]| match command(args) {
+            Command::Suite { which, .. } => which,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(which(&["suite"]), Which::All);
+        assert_eq!(which(&["suite", "--space", "admin"]), Which::Space("admin".into()));
+        assert_eq!(
+            which(&["suite", "main/b", "--env", "v1", "main/a", "-i", "--against", "v2"]),
+            Which::Named(vec!["main/b".into(), "main/a".into()])
+        );
+        // An empty name (an unset shell variable in quotes) is a name, not
+        // the whole project.
+        assert_eq!(which(&["suite", ""]), Which::Named(vec![String::new()]));
+        let both = "--space and request names both pick what to send; give one";
+        assert_eq!(parsed(&["suite", "main/a", "--space", "main"]).unwrap_err(), both);
     }
 
     /// Suite last settings spec L3: `--jobs` and `--compare` come already

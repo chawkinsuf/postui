@@ -5,6 +5,7 @@
 //! touches a terminal, so the rows are tested as text.
 
 use super::super::checks::{ShownCheck, failure_lines, status_check, total_failed};
+use super::super::out::count;
 use super::outline::Line;
 use super::{Plan, SuiteResult};
 use crate::ui::{cells, ellipsize_start, graphemes, take_cells};
@@ -400,9 +401,8 @@ pub(super) fn header(plan: &Plan) -> Vec<Seg> {
         toned("postui suite", Tone::Bold),
         toned("  env ", Tone::Dim),
         plain(printable(plan.env.as_deref().unwrap_or("(none)"))),
-        toned("  space ", Tone::Dim),
-        plain(printable(plan.space.as_deref().unwrap_or("all"))),
     ];
+    row.extend(space_words(plan.space.as_deref(), plan.named));
     for (selector, option) in &plan.changed {
         row.push(toned(format!("  {} ", printable(selector)), Tone::Dim));
         row.push(plain(printable(option)));
@@ -412,8 +412,23 @@ pub(super) fn header(plan: &Plan) -> Vec<Seg> {
     } else {
         "one at a time".to_string()
     };
-    row.push(toned(format!(" · {} requests · {at_once}", plan.total), Tone::Dim));
+    let sent = requests_words(plan.total, plan.named);
+    row.push(toned(format!(" · {sent} · {at_once}"), Tone::Dim));
     row
+}
+
+/// The header's space, or `all`; nothing for a run of `named` requests,
+/// which [`requests_words`] says.
+pub(super) fn space_words(space: Option<&str>, named: bool) -> Vec<Seg> {
+    if named {
+        return Vec::new();
+    }
+    vec![toned("  space ", Tone::Dim), plain(printable(space.unwrap_or("all")))]
+}
+
+/// How many requests the header says go out.
+pub(super) fn requests_words(total: usize, named: bool) -> String {
+    if named { count(total, "named request") } else { format!("{total} requests") }
 }
 
 /// The line under the list while the run goes.
@@ -651,7 +666,15 @@ mod tests {
     }
 
     fn plan(changed: Vec<(String, String)>, jobs: usize) -> Plan {
-        Plan { env: Some("Dev".into()), space: None, changed, jobs, lines: Vec::new(), total: 9 }
+        Plan {
+            env: Some("Dev".into()),
+            space: None,
+            named: false,
+            changed,
+            jobs,
+            lines: Vec::new(),
+            total: 9,
+        }
     }
 
     /// Spec 2026-11-13 §5.1's forms: a time in seconds always has a decimal

@@ -12,7 +12,8 @@ use super::super::super::checks::total_failed;
 use super::super::outline::Line;
 use super::super::paint::{
     METHOD_COL, NAME_CAP, SPINNER, STATUS_COL, Seg, TIME_SPACE, Tone, clip, clip_middle, line_row,
-    pad_left, pad_right, plain, printable, seg, status_tone, time, to_space, toned, width,
+    pad_left, pad_right, plain, printable, requests_words, seg, space_words, status_tone, time,
+    to_space, toned, width,
 };
 use super::board::Cell;
 use super::speed::{self, Speed, Times};
@@ -42,13 +43,8 @@ pub(super) fn header(plan: &ComparePlan) -> Vec<Seg> {
     let [a, b] = &plan.envs;
     // One name when both sides use one environment.
     let env = if plan.one_env { name(a) } else { format!("{} ↔ {}", name(a), name(b)) };
-    let mut row = vec![
-        toned("postui suite", Tone::Bold),
-        toned("  env ", Tone::Dim),
-        plain(env),
-        toned("  space ", Tone::Dim),
-        plain(plan.space.as_deref().unwrap_or("all")),
-    ];
+    let mut row = vec![toned("postui suite", Tone::Bold), toned("  env ", Tone::Dim), plain(env)];
+    row.extend(space_words(plan.space.as_deref(), plan.named));
     for (selector, a, b) in &plan.differing {
         row.push(toned(format!("  {selector} "), Tone::Dim));
         row.push(plain(format!("{} ↔ {}", name(a), name(b))));
@@ -68,7 +64,8 @@ pub(super) fn header(plan: &ComparePlan) -> Vec<Seg> {
     } else {
         "one at a time".to_string()
     };
-    row.push(toned(format!(" · {} requests · {at_once} each side", plan.total), Tone::Dim));
+    let sent = requests_words(plan.total, plan.named);
+    row.push(toned(format!(" · {sent} · {at_once} each side"), Tone::Dim));
     row
 }
 
@@ -1364,6 +1361,7 @@ mod tests {
             envs: envs.map(|e| e.map(str::to_string)),
             one_env,
             space: None,
+            named: false,
             strictness: Strictness::Exact,
             speed: Speed::Factor,
             jobs,
@@ -1400,6 +1398,13 @@ mod tests {
         assert_eq!(
             text(&header(&p)),
             "postui suite  env dev  space main  compare shape · 40 requests · one at a time each side"
+        );
+        // Requests named on the command line (#366).
+        let mut p = plan([Some("v1"), Some("v2")], 1);
+        (p.named, p.total) = (true, 2);
+        assert_eq!(
+            text(&header(&p)),
+            "postui suite  env v1 ↔ v2  compare exact · 2 named requests · one at a time each side"
         );
         let mut p = plan([Some("v1"), Some("v2")], 3);
         p.differing = vec![("region".into(), Some("east".into()), Some("west".into()))];

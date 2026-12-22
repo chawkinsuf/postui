@@ -88,6 +88,10 @@ defaulted to `exact`). `--env`, `--space` and `--against` are still
 | L12 | A save that fails prints one warning on stderr and the run goes on | mine |
 | L13 | The command line is checked as typed, as today: `--select-a` without `--against` or `--compare` is refused even if the last run was a compare run, and a typed `--env`, `--against` or `--select` the project lacks is refused in the run's words. A typed `--select` is checked in the environment its side starts in, which may be the last run's; the error then names it before the run's words (`in "dev", the last -i run's environment: no such option …`, after `side B: ` when a side is named), and `--env` (side A) or `--against` (side B) typed beside the `--select` moves that side's check and its Environment value there. Side B is checked (and an error names a side) only when the command line typed a compare run; on a side B that comes from the last run, a typed `--select` applies where it fits. A side that typed no `--select` (and, for side B, no `--against`) gets no such check, so an environment from the last run whose file no longer loads is shown as that run's pick, with no selectors of its own, as the form shows any such environment, and running in it gets the run's error. Only a typed `--select` that has to be checked in it is refused, with that error | mine (the last two sentences: review round 1; naming the environment: review round 2) |
 
+*2026-12-21, task #366 (mine):* requests named beside `-i` are not kept, and
+such a run leaves the remembered Space as it was. The command it prints (§6)
+names them, as typed, right after `suite`.
+
 A remembered selector pick acts as a `--select` typed first: it applies
 where its option exists in the side's environment (also after the
 environment is stepped in the form), and a typed `--select` for the same

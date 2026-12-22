@@ -54,6 +54,16 @@ change the project file format.
   that creates or deletes something does it on both sides. postui 0.5.1
   and older can't read a request file or `project.toml` that holds a
   `[compare]` table; a file without one reads as before.
+- `postui suite <request>...` sends only the requests named, by their slugs
+  as `postui requests` lists them, in an ordinary run or a compare run:
+  `postui suite main/users/list main/users/get --against v2` checks two
+  that failed without sending the rest again. The report's heading says
+  `requests (named)`, and its JSON has `"named": true`. A name that isn't in
+  the project stops the run before anything is sent.
+- The agent skill has a recipe for working through the failures of a
+  compare run, from a report you saved with `-o` to a last full run. It has
+  the agent ask you before it leaves anything out of the comparison,
+  loosens a check, or repeats a request that changes data.
 - A `postui suite -i` run starts with the command that does the same run
   again without the picker, to copy and paste. A secret given with `--var`
   is left out of it for the shell to fill in, unless `--show-secrets`.

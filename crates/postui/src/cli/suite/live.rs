@@ -346,7 +346,15 @@ mod tests {
     }
 
     fn plan(n: usize, jobs: usize) -> Plan {
-        Plan { env: None, space: None, changed: Vec::new(), jobs, lines: lines(n), total: n }
+        Plan {
+            env: None,
+            space: None,
+            named: false,
+            changed: Vec::new(),
+            jobs,
+            lines: lines(n),
+            total: n,
+        }
     }
 
     fn ok(index: usize) -> SuiteResult {
@@ -389,6 +397,7 @@ mod tests {
         SuiteReport {
             environment: None,
             space: None,
+            named: false,
             jobs: 1,
             totals: Totals {
                 requests: results.len(),

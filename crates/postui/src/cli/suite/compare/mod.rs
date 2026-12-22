@@ -18,7 +18,7 @@ use speed::{Faster, FasterCounts, Times};
 use super::outline::{Line, SpaceRequests};
 use super::paint::pad_right;
 use super::side::{Kept, Landed, SideRun, Step};
-use super::{NOT_LOCAL, Reported, SuiteResult, listing, nested, slugs_of};
+use super::{NOT_LOCAL, Reported, SuiteResult, Which, chosen, nested, sent_words, slugs_of};
 use crate::cli::checks::ShownCheck;
 use crate::cli::mask::Mask;
 use crate::cli::out::{count, table_under};
@@ -73,6 +73,8 @@ pub(in crate::cli) struct ComparePlan {
     /// environments can show one name, so `envs` doesn't say.
     pub one_env: bool,
     pub space: Option<String>,
+    /// Only the requests named on the command line.
+    pub named: bool,
     pub strictness: Strictness,
     /// What the rows and the finish show of the two times (#355).
     pub speed: Speed,
@@ -394,12 +396,12 @@ impl Pairs {
 }
 
 /// What a compare run needs before its first request: the two sides'
-/// sessions, each masking with both sides' secrets, and the requests of
-/// `space` by space, listed from side A's project. An error here is one the
-/// run can't start for.
+/// sessions, each masking with both sides' secrets, and the requests
+/// `which` picks by space, listed from side A's project. An error here is
+/// one the run can't start for.
 pub(super) fn set_up(
     g: &Global,
-    space: Option<&str>,
+    which: &Which,
     a: &RunOpts,
     compare: &CompareOpts,
 ) -> Result<([Session; 2], Vec<SpaceRequests>), CliError> {
@@ -409,31 +411,29 @@ pub(super) fn set_up(
     // other side's secrets: each side masks with both.
     let mask = Mask::both(&sa.mask, &sb.mask);
     (sa.mask, sb.mask) = (mask.clone(), mask);
-    let spaces = listing(&sa.project, space)?;
-    let slugs = slugs_of(&spaces);
+    let (spaces, slugs) = chosen(&sa, which)?;
     // Before anything is sent on either side.
     sa.check_vars(&slugs, NOT_LOCAL).map_err(|e| on_side("A", e))?;
     sb.check_vars(&slugs, NOT_LOCAL).map_err(|e| on_side("B", e))?;
     Ok(([sa, sb], spaces))
 }
 
-/// Runs the requests of `space` (every space when `None`) on two sides at
-/// once: side A from `a`, side B from `compare.b`, each up to `jobs` at
-/// once and neither waiting on the other (C3, C4). The list is read once,
-/// from side A's project. When `cancel` completes nothing more starts on
-/// either side, what is in flight is dropped, and the report holds only the
-/// requests both sides finished. Both sides' masks, as one, come back
-/// beside the report.
+/// Runs the requests `which` picks on two sides at once: side A from `a`,
+/// side B from `compare.b`, each up to `jobs` at once and neither waiting on
+/// the other (C3, C4). The list is read once, from side A's project. When
+/// `cancel` completes nothing more starts on either side, what is in flight
+/// is dropped, and the report holds only the requests both sides finished.
+/// Both sides' masks, as one, come back beside the report.
 pub async fn compare_suite(
     g: &Global,
-    space: Option<&str>,
+    which: &Which,
     a: &RunOpts,
     compare: &CompareOpts,
     jobs: usize,
     watch: &mut dyn CompareWatch,
     cancel: impl Future<Output = ()>,
 ) -> Result<(CompareReport, Mask), CliError> {
-    let ([sa, sb], spaces) = set_up(g, space, a, compare)?;
+    let ([sa, sb], spaces) = set_up(g, which, a, compare)?;
     let mask = sa.mask.clone();
     let slugs = slugs_of(&spaces);
     let n = slugs.len();
@@ -475,7 +475,8 @@ pub async fn compare_suite(
         labels: labels.clone(),
         envs,
         one_env,
-        space: space.map(|space| mask.apply(&sa.project.space_name(space))),
+        space: which.space().map(|space| mask.apply(&sa.project.space_name(space))),
+        named: which.named(),
         strictness: compare.strictness,
         speed: compare.speed,
         jobs,
@@ -597,7 +598,8 @@ pub async fn compare_suite(
         compare: compare.strictness,
         speed: compare.speed,
         sides: [side(&ra, &labels[0]), side(&rb, &labels[1])],
-        space: space.map(|space| mask.apply(space)),
+        space: which.space().map(|space| mask.apply(space)),
+        named: which.named(),
         jobs,
         results,
         totals,
@@ -665,6 +667,9 @@ pub struct CompareReport {
     speed: Speed,
     sides: [SideOf; 2],
     space: Option<String>,
+    /// Only the requests named on the command line were sent, so a `null`
+    /// `space` isn't the whole project.
+    named: bool,
     /// How many requests each side sent at once at most (`--jobs`).
     jobs: usize,
     #[serde(serialize_with = "results_json")]
@@ -794,8 +799,8 @@ impl Reported for CompareReport {
             format!("{} / {}", environment(a), environment(b))
         };
         let mut out = format!(
-            "suite  environment {environment}  space {}  compare {}",
-            self.space.as_deref().unwrap_or("(all)"),
+            "suite  environment {environment}  {}  compare {}",
+            sent_words(self.space.as_deref(), self.named),
             self.compare.as_str()
         );
         if self.jobs > 1 {
@@ -942,7 +947,9 @@ mod tests {
         jobs: usize,
         watch: &mut dyn CompareWatch,
     ) -> CompareReport {
-        match compare_suite(&global(root), None, a, b, jobs, watch, std::future::pending()).await {
+        match compare_suite(&global(root), &Which::All, a, b, jobs, watch, std::future::pending())
+            .await
+        {
             Ok((report, _)) => report,
             Err(e) => panic!("{}", e.message),
         }
@@ -1313,7 +1320,7 @@ mod tests {
         let mut watch = Recorder::default();
         let (report, _) = match compare_suite(
             &global(dir.path()),
-            None,
+            &Which::All,
             &opts("v1"),
             &against("v2"),
             1,
@@ -1453,7 +1460,7 @@ mod tests {
         let b = CompareOpts { b: east("v2"), ..against("v2") };
         let result = compare_suite(
             &global(dir.path()),
-            None,
+            &Which::All,
             &east("v1"),
             &b,
             1,
@@ -1597,7 +1604,7 @@ mod tests {
         let json = serde_json::to_value(&report).unwrap();
         assert_eq!(json["compare"], "exact");
         assert_eq!(json["sides"][0], serde_json::json!({"label": "v1", "environment": "v1"}));
-        assert_eq!(json["space"], serde_json::Value::Null);
+        assert_eq!((&json["space"], &json["named"]), (&serde_json::Value::Null, &false.into()));
         assert_eq!(json["jobs"], 2);
         let differ = &json["results"][1];
         assert_eq!(differ["request"], "main/b_differ");
