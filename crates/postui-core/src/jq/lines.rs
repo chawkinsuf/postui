@@ -10,16 +10,14 @@ use std::hash::{Hash, Hasher};
 use jaq_json::Val;
 
 use crate::jq::JqDocument;
-use crate::jq::diff::{Masks, write_scalar};
+use crate::jq::diff::{push_masked_key, write_json};
 use crate::jq::path::push_bracket;
-use crate::prepare::SECRET_MASK;
 
-/// The stream's values one after the other, each from depth 0. What `mask`
-/// hides whole is one line.
-pub(crate) fn lines<'a>(doc: &'a JqDocument, mask: Masks) -> Vec<Line<'a>> {
+/// The stream's values one after the other, each from depth 0.
+pub(crate) fn lines(doc: &JqDocument) -> Vec<Line<'_>> {
     let mut out = Vec::new();
     for value in doc.0.iter() {
-        push(value, 0, None, None, mask, &mut out);
+        push(value, 0, None, &mut out);
     }
     out
 }
@@ -46,8 +44,6 @@ enum What<'a> {
     Close(Kind),
     /// Anything on one line: an empty array or object too.
     Value(&'a Val),
-    /// Anything [`Masks::hides`], on one line.
-    Secret(&'a Val),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -56,20 +52,8 @@ enum Kind {
     Object,
 }
 
-/// The lines of `value`, a member's under its `key`; `under` is the nearest
-/// key around it, its own among them.
-fn push<'a>(
-    value: &'a Val,
-    depth: u32,
-    key: Option<&'a Val>,
-    under: Option<&'a Val>,
-    mask: Masks,
-    out: &mut Vec<Line<'a>>,
-) {
+fn push<'a>(value: &'a Val, depth: u32, key: Option<&'a Val>, out: &mut Vec<Line<'a>>) {
     let kind = match value {
-        _ if mask.hides(under, value) => {
-            return out.push(Line { depth, key, what: What::Secret(value) });
-        }
         Val::Arr(items) if !items.is_empty() => Kind::Array,
         Val::Obj(map) if !map.is_empty() => Kind::Object,
         _ => return out.push(Line { depth, key, what: What::Value(value) }),
@@ -78,14 +62,14 @@ fn push<'a>(
     match value {
         Val::Arr(items) => {
             for item in items.iter() {
-                push(item, depth + 1, None, under, mask, out);
+                push(item, depth + 1, None, out);
             }
         }
         Val::Obj(map) => {
             let mut members: Vec<(&Val, &Val)> = map.iter().collect();
             members.sort_by_key(|(key, _)| *key);
             for (key, value) in members {
-                push(value, depth + 1, Some(key), Some(key), mask, out);
+                push(value, depth + 1, Some(key), out);
             }
         }
         _ => {}
@@ -104,19 +88,17 @@ impl Hash for Line<'_> {
             What::Close(kind) => (1u8, kind).hash(state),
             What::Value(value @ Val::Num(_)) if **value == Val::from(0usize) => 2u8.hash(state),
             What::Value(value) => (3u8, value).hash(state),
-            // Zeros in it would hash by their sign.
-            What::Secret(_) => 4u8.hash(state),
         }
     }
 }
 
 impl Line<'_> {
     /// The line as text, indented by two a level, what it holds through
-    /// `mask`, the one [`lines`] was given.
-    pub(crate) fn text(&self, mask: Masks) -> String {
+    /// `mask` before it is written as JSON.
+    pub(crate) fn text(&self, mask: &dyn Fn(&str) -> String) -> String {
         let mut out = "  ".repeat(self.depth as usize);
         if let Some(key) = self.key {
-            write_scalar(key, mask, &mut out);
+            write_json(key, mask, &mut out);
             out.push_str(": ");
         }
         match &self.what {
@@ -124,10 +106,7 @@ impl Line<'_> {
             What::Open(Kind::Object) => out.push('{'),
             What::Close(Kind::Array) => out.push(']'),
             What::Close(Kind::Object) => out.push('}'),
-            What::Value(Val::Arr(_)) => out.push_str("[]"),
-            What::Value(Val::Obj(_)) => out.push_str("{}"),
-            What::Value(value) => write_scalar(value, mask, &mut out),
-            What::Secret(_) => out.push_str(SECRET_MASK),
+            What::Value(value) => write_json(value, mask, &mut out),
         }
         out
     }
@@ -136,7 +115,7 @@ impl Line<'_> {
 /// Where the lines of a body are, asked for from the first on.
 pub(crate) struct Places<'a> {
     lines: &'a [Line<'a>],
-    mask: Masks<'a>,
+    mask: &'a dyn Fn(&str) -> String,
     /// Paths start `value N: `.
     stream: bool,
     /// The line [`Places::at`] is before.
@@ -156,7 +135,11 @@ struct Open {
 }
 
 impl<'a> Places<'a> {
-    pub(crate) fn new(lines: &'a [Line<'a>], stream: bool, mask: Masks<'a>) -> Places<'a> {
+    pub(crate) fn new(
+        lines: &'a [Line<'a>],
+        stream: bool,
+        mask: &'a dyn Fn(&str) -> String,
+    ) -> Places<'a> {
         Places { lines, mask, stream, next: 0, path: String::new(), open: Vec::new(), values: 0 }
     }
 
@@ -183,7 +166,7 @@ impl<'a> Places<'a> {
             What::Open(kind) => {
                 let outer = self.path.len();
                 if let Some(key) = line.key {
-                    self.mask.push_key(&mut self.path, key);
+                    push_masked_key(&mut self.path, key, self.mask);
                 } else if let Some(Open { items: Some(n), .. }) = self.open.last() {
                     push_bracket(&mut self.path, &n.to_string());
                 }
@@ -195,7 +178,7 @@ impl<'a> Places<'a> {
                     self.path.truncate(open.outer);
                 }
             }
-            What::Value(_) | What::Secret(_) => {}
+            What::Value(_) => {}
         }
         // A value is over.
         match self.open.last_mut() {
@@ -215,16 +198,8 @@ mod tests {
         JqDocument::parse(text).expect("fixture is JSON")
     }
 
-    fn plain() -> Masks<'static> {
-        Masks::new(&|text| text.to_string(), &[])
-    }
-
-    fn lines(doc: &JqDocument) -> Vec<Line<'_>> {
-        super::lines(doc, plain())
-    }
-
     fn texts(text: &str) -> Vec<String> {
-        lines(&doc(text)).iter().map(|line| line.text(plain())).collect()
+        lines(&doc(text)).iter().map(|line| line.text(&|text| text.to_string())).collect()
     }
 
     #[test]
@@ -282,7 +257,7 @@ mod tests {
         let places = |text: &str, stream: bool| -> Vec<String> {
             let doc = doc(text);
             let lines = lines(&doc);
-            let mut places = Places::new(&lines, stream, plain());
+            let mut places = Places::new(&lines, stream, &|text| text.to_string());
             (0..=lines.len()).map(|at| places.at(at)).collect()
         };
         assert_eq!(

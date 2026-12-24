@@ -32,7 +32,6 @@ use postui_core::compare::{
     Comparison, Detail, DetailLine, Difference, LineKind, Response, Side, Skips, Strictness, View,
     summary, under_lines,
 };
-use postui_core::jq::diff::SecretPart;
 use postui_core::model::{Compare, Method};
 use serde::{Serialize, Serializer};
 use std::future::Future;
@@ -364,8 +363,6 @@ struct Pairs {
     detail: Detail,
     labels: [String; 2],
     mask: Mask,
-    /// The mask's secrets that are JSON.
-    json_secrets: Arc<[SecretPart]>,
     /// `project.toml`'s `[compare]`, which every request's adds to.
     project: Compare,
     limit: Duration,
@@ -411,12 +408,10 @@ impl Pairs {
                 let skips = Skips::of(&self.project, &compare);
                 let (strictness, limit, detail) = (self.strictness, self.limit, self.detail);
                 let (labels, mask) = (self.labels.clone(), self.mask.clone());
-                let json_secrets = Arc::clone(&self.json_secrets);
                 let compare = move || {
                     let (ra, rb) = (response(&a), response(&b));
                     let labels = [labels[0].as_str(), labels[1].as_str()];
-                    let mask = |text: &str| mask.apply(text);
-                    let view = View { detail, labels, mask: &mask, json_secrets: &json_secrets };
+                    let view = View { detail, labels, mask: &|text| mask.apply(text) };
                     postui_core::compare::compare(strictness, &ra, &rb, &skips, limit, &view)
                 };
                 let turns = Arc::clone(&self.turns);
@@ -574,7 +569,6 @@ pub async fn compare_suite(
             compare.details.detail(compare.details_limit)
         },
         labels: labels.clone(),
-        json_secrets: mask.json_secrets().into(),
         mask: mask.clone(),
         project: meta.compare.clone(),
         limit: meta.jq_limit(),
@@ -1182,85 +1176,66 @@ mod tests {
         }
     }
 
-    /// #370 (D13): a secret that is JSON, echoed as an object, is masked at
-    /// every `--details` and in the JSON.
+    /// #370 (D13): a secret that is JSON is masked where a value's exact
+    /// text is printed, in a list and the JSON, also with a part of it that
+    /// is a secret too. A diff has an object's values on lines of their own,
+    /// which are not the secret's text.
     #[tokio::test]
-    async fn a_secret_that_is_json_is_masked_in_every_report() {
+    async fn a_json_secret_is_masked_where_its_exact_text_is_printed() {
         let (a, b) = (MockServer::start().await, MockServer::start().await);
-        for (server, key) in [(&a, "abcd-one"), (&b, "abcd-two")] {
-            let body = format!(r#"{{"creds":{{"id":"svc","key":"{key}"}},"n":"{key:.4}"}}"#);
-            serve(server, "/r", ResponseTemplate::new(200).set_body_string(body)).await;
-        }
-        let dir = tempfile::tempdir().unwrap();
-        two_sided(dir.path(), &a.uri(), &b.uri(), &[("r", "")]);
-        put(dir.path(), "variables.toml", "[base]\n\n[creds]\nsecret = true\n");
-        put(
-            dir.path(),
-            ".postui/secrets.toml",
-            "[v1]\ncreds = '{\"id\": \"svc\", \"key\": \"abcd-one\"}'\n\n\
-             [v2]\ncreds = '{\"id\": \"svc\", \"key\": \"abcd-two\"}'\n",
-        );
-        for details in Details::ALL {
-            let c = CompareOpts { details, ..against("v2") };
-            let report = run(dir.path(), &opts("v1"), &c, 1, &mut QuietCompare).await;
-            assert_eq!(report.results[0].matched(), Some(false));
-            for shown in [report.text(), serde_json::to_string(&report).unwrap()] {
-                assert!(!shown.contains("abcd-"), "{details:?} {shown}");
-            }
-            if details == Details::Diff {
-                let line = format!("    -   \"creds\": {SECRET_MASK}\n");
-                assert!(report.text().contains(&line), "{}", report.text());
-            }
-        }
-    }
-
-    /// #370 (D13, D13a): what is left of a JSON secret is masked too, on
-    /// each side by itself: with a key added by the server or removed by a
-    /// skip path, or only a part of it. So is a secret with a `"` in it that
-    /// is a key, in the paths.
-    #[tokio::test]
-    async fn a_changed_json_secret_and_a_secret_key_are_masked_in_every_report() {
-        let (a, b) = (MockServer::start().await, MockServer::start().await);
+        let creds = r#"{"id":"svc-one","key":"abcd-one"}"#;
         for (at, body_a, body_b) in [
-            (
-                "/added",
-                r#"{"c":{"id":"svc-one","key":"abcd-one"}}"#,
-                r#"{"c":{"id":"svc-one","key":"abcd-one","region":"eu"}}"#,
-            ),
-            (
-                "/skipped",
-                r#"{"c":{"id":"svc-one","key":"abcd-one"}}"#,
-                r#"{"c":{"id":"svc-one","key":"other"}}"#,
-            ),
-            ("/part", r#"{"l":[{"key":"abcd-one"}]}"#, r#"{"l":[]}"#),
-            ("/keyed", r#"{"p\"w-one":{"n":1}}"#, r#"{"p\"w-one":{"n":2}}"#),
+            ("/only", format!(r#"{{"c":{creds}}}"#), "{}".to_string()),
+            ("/kind", format!(r#"{{"c":{creds}}}"#), r#"{"c":1}"#.to_string()),
+            ("/within", format!(r#"{{"o":{{"c":{creds}}}}}"#), "{}".to_string()),
+            ("/item", format!("[{creds}]"), "[]".to_string()),
         ] {
             serve(&a, at, ResponseTemplate::new(200).set_body_string(body_a)).await;
             serve(&b, at, ResponseTemplate::new(200).set_body_string(body_b)).await;
         }
         let dir = tempfile::tempdir().unwrap();
-        let skip = "\n[compare]\nskip = [\"..|.id?\"]\n";
-        let requests = [("added", ""), ("skipped", skip), ("part", ""), ("keyed", "")];
+        let requests = [("only", ""), ("kind", ""), ("within", ""), ("item", "")];
         two_sided(dir.path(), &a.uri(), &b.uri(), &requests);
         put(
             dir.path(),
             "variables.toml",
-            "[base]\n\n[creds]\nsecret = true\n\n[tok]\nsecret = true\n",
+            "[base]\n\n[creds]\nsecret = true\n\n[key]\nsecret = true\n",
         );
-        let secrets = r#"creds = '{"id": "svc-one", "key": "abcd-one"}'"#;
-        put(
-            dir.path(),
-            ".postui/secrets.toml",
-            &format!("[v1]\n{secrets}\ntok = 'p\"w-one'\n\n[v2]\n"),
-        );
+        for key in ["", "key = 'abcd-one'\n"] {
+            let secrets = format!("[v1]\ncreds = '{creds}'\n{key}\n[v2]\n");
+            put(dir.path(), ".postui/secrets.toml", &secrets);
+            let c = CompareOpts { details: Details::List, ..against("v2") };
+            let report = run(dir.path(), &opts("v1"), &c, 1, &mut QuietCompare).await;
+            let text = report.text();
+            assert_eq!(text.matches(SECRET_MASK).count(), requests.len(), "{text}");
+            for shown in [text, serde_json::to_string(&report).unwrap()] {
+                assert!(!shown.contains("-one"), "{shown}");
+            }
+            let c = CompareOpts { details: Details::Diff, ..against("v2") };
+            let text = run(dir.path(), &opts("v1"), &c, 1, &mut QuietCompare).await.text();
+            assert!(text.contains(r#""id": "svc-one""#), "{text}");
+        }
+    }
+
+    /// #370 (D13): a secret with a `"` in it that is a key is masked in the
+    /// paths of every report.
+    #[tokio::test]
+    async fn a_secret_key_is_masked_in_every_report() {
+        let (a, b) = (MockServer::start().await, MockServer::start().await);
+        for (server, n) in [(&a, 1), (&b, 2)] {
+            let body = format!(r#"{{"p\"w-one":{{"n":{n}}}}}"#);
+            serve(server, "/r", ResponseTemplate::new(200).set_body_string(body)).await;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        two_sided(dir.path(), &a.uri(), &b.uri(), &[("r", "")]);
+        put(dir.path(), "variables.toml", "[base]\n\n[tok]\nsecret = true\n");
+        put(dir.path(), ".postui/secrets.toml", "[v1]\ntok = 'p\"w-one'\n");
         for details in Details::ALL {
             let c = CompareOpts { details, ..against("v2") };
             let report = run(dir.path(), &opts("v1"), &c, 1, &mut QuietCompare).await;
-            for r in &report.results {
-                assert_eq!(r.matched(), Some(false), "{}", r.request);
-            }
+            assert_eq!(report.results[0].matched(), Some(false));
             for shown in [report.text(), serde_json::to_string(&report).unwrap()] {
-                assert!(!shown.contains("-one"), "{details:?} {shown}");
+                assert!(!shown.contains("w-one"), "{details:?} {shown}");
             }
         }
     }

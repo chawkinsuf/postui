@@ -434,10 +434,10 @@ Both print up to 100 differences, or lines of a diff, for each request, and
 up to 100 headers, then say how many are left. `--details-limit 1000` prints
 more and `--details-limit 0` all of them, with the values and lines that are
 otherwise cut to 200 characters whole, and every extra item of a longer
-array, not the first 3. Secrets are masked, and when a secret is JSON
-itself, so is each value in it where a response has it under the same key. A
-secret the server changed is not, and the rest of the two responses
-prints as it came, into the `-o` file too. `--json` has its own
+array, not the first 3. Secrets are masked, but the rest of the two
+responses prints as it came, into the `-o` file too. A secret that is itself
+JSON is masked only where its exact text appears, so if a server sends it
+back as an object, `--details diff` can print its values. `--json` has its own
 list and ignores both flags. In `-i`, the Details row picks between the
 four, `diff` only while Compare is at `exact`.
 
