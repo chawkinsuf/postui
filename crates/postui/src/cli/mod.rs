@@ -323,9 +323,10 @@ usage: postui suite [<request>... | --space <space>]
 
 Sends every request of the project (of one space, or only the ones named) in
 sidebar order, one at a time unless --jobs asks for more, and prints each
-one's status and time, then the totals. <request> is a slug as `postui
-requests` lists it; one named twice is sent once, and when one isn't in the
-project nothing is sent. A request that can't be read or prepared is reported
+one's status and time, then the summed times of those that passed, the
+counts, and how long the run took. <request> is a slug as `postui requests`
+lists it; one named twice is sent once, and when one isn't in the project
+nothing is sent. A request that can't be read or prepared is reported
 and the suite goes on. A request fails on a status of 400 or more, or on its
 [checks] (status, time limits, jq filters; a status check replaces the 400
 rule). Nothing is written to the project, except that -i keeps its picks

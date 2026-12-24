@@ -194,7 +194,18 @@ request or all of them. The README's [command line](../README.md#command-line)
 section has examples, and `postui help` lists every command.
 
 At a terminal, `postui suite` shows each request as it runs, grouped by
-space, and ends with a total line. `--jobs N` (or `-j N`) runs N requests at
+space. The list ends with a total row, the times of the requests that passed
+added up, then a line with the counts and how long the whole run took:
+
+```
+  total of 5              1.54 s
+
+  FAIL   6 requests · 5 passed · 1 failed · 2.0 s
+```
+
+`total of 5` says how many requests are in the sum, and it is just `total`
+when every request passed. There is no total row when none did. `--jobs N`
+(or `-j N`) runs N requests at
 once; the default is one at a time. Requests that depend on each other
 (create, then delete) may race when more than one runs at once. `-i` opens
 a picker for the environment, space, selector options and jobs before the

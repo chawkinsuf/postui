@@ -1053,6 +1053,9 @@ main
 ## 12. Plain text and JSON
 
 Only a compare run gets these; an ordinary run's output is unchanged.
+(*2026-12-24, task #369:* an ordinary run has a total row of its own since,
+in the live view and the text: `2026-11-13-suite-live-view-design.md` §5.3
+and §6.)
 
 **Plain text** (mine; exact columns are the builder's):
 

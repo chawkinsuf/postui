@@ -15,7 +15,7 @@ use super::board::Board;
 use super::outline::Line;
 use super::paint::{
     Badge, RowState, Seg, Tone, band_row, fit, header, line_row, name_column, paint, progress,
-    totals, under,
+    total_row, totals, under,
 };
 use super::{Plan, SuiteReport, SuiteResult, Watch};
 use crossterm::cursor::{Hide, MoveToNextLine, MoveToPreviousLine, Show};
@@ -88,9 +88,9 @@ impl<W: Write> Live<W> {
     }
 
     /// Ends the view: a cancelled run's unfinished rows are skipped, every
-    /// line still in the band prints for good, then the totals line, what
-    /// became of `-o`'s file, the warnings, and the cursor comes back
-    /// (spec §5.3, §5.4).
+    /// line still in the band prints for good, then the total row
+    /// ([`total_row`]), the totals line, what became of `-o`'s file, the
+    /// warnings, and the cursor comes back (spec §5.3, §5.4).
     pub(in crate::cli) fn finish(&mut self, report: &SuiteReport, file: FileNote) {
         let cancelled = report.cancelled();
         if cancelled {
@@ -114,6 +114,14 @@ impl<W: Write> Live<W> {
             counts.skipped,
             Duration::from_millis(report.totals.elapsed_ms),
         );
+        let total = total_row(
+            report.totals.passed_ms,
+            report.totals.passed,
+            self.total,
+            self.last_depth(),
+            self.name_col,
+        );
+        let end: Vec<Vec<Seg>> = total.into_iter().chain([end]).collect();
         self.redraw(Some(&end));
         let mut buf = after_totals(file, &report.warnings).into_bytes();
         if self.hidden {
@@ -121,6 +129,17 @@ impl<W: Write> Live<W> {
             self.hidden = false;
         }
         self.write(&buf);
+    }
+
+    /// How many levels in the list's last request is: the total row lines
+    /// up with that row, since rows further in have their times further
+    /// right.
+    fn last_depth(&self) -> usize {
+        let depth = |line: &Line| match line {
+            Line::Request { depth, .. } => Some(*depth),
+            Line::Space { .. } | Line::Folder { .. } => None,
+        };
+        self.board.lines().iter().rev().find_map(depth).unwrap_or(1)
     }
 
     /// Line `at` of the list as segments, by `shape`: [`line_row`] as it is
@@ -136,9 +155,9 @@ impl<W: Write> Live<W> {
 
     /// Wipes the band, prints the lines that just became final, whole and
     /// with a `!` row's further lines or a row's failed checks under it,
-    /// then draws the band again, or `end` in its place when the run is
-    /// over.
-    fn redraw(&mut self, end: Option<&[Seg]>) {
+    /// then draws the band again, or in its place, when the run is over,
+    /// each line of `end` with a blank line above it.
+    fn redraw(&mut self, end: Option<&[Vec<Seg>]>) {
         let mut buf = Vec::new();
         wipe(&mut buf, self.drawn);
         let now = Instant::now();
@@ -157,8 +176,10 @@ impl<W: Write> Live<W> {
         }
         self.drawn = match end {
             Some(end) => {
-                put(&mut buf, "");
-                put(&mut buf, &paint(end, self.color));
+                for line in end {
+                    put(&mut buf, "");
+                    put(&mut buf, &paint(line, self.color));
+                }
                 0
             }
             None => self.band(&mut buf, now),
@@ -393,18 +414,12 @@ mod tests {
     }
 
     fn report(results: Vec<SuiteResult>, cancelled: bool, warnings: Vec<String>) -> SuiteReport {
-        let passed = results.iter().filter(|r| r.passed()).count();
         SuiteReport {
             environment: None,
             space: None,
             named: false,
             jobs: 1,
-            totals: Totals {
-                requests: results.len(),
-                passed,
-                failed: results.len() - passed,
-                elapsed_ms: 0,
-            },
+            totals: Totals::of(&results, 0),
             results,
             warnings,
             output_file: None,
@@ -492,6 +507,39 @@ mod tests {
         // Hidden once, shown once: dropping after the finish adds nothing.
         assert_eq!(text.matches("\x1b[?25l").count(), 1);
         assert_eq!(text.matches("\x1b[?25h").count(), 1);
+    }
+
+    /// #369: the finish has the total row between the last row and the
+    /// totals line, its time under the rows', and none when nothing passed.
+    #[test]
+    fn live_finish_has_the_total_row() {
+        let run = |results: Vec<SuiteResult>, n: usize, cancelled: bool| {
+            let mut out = Vec::new();
+            let mut live = live(&mut out, false, 80, 24);
+            live.begin(&plan(n, 1));
+            for (index, result) in results.iter().enumerate() {
+                live.started(index, Some("http://x"));
+                live.finished(index, result);
+            }
+            live.finish(&report(results, cancelled, Vec::new()), FileNote::None);
+            drop(live);
+            String::from_utf8(out).unwrap()
+        };
+        let failed = |index| SuiteResult { status: Some(500), ..ok(index) };
+        let text = run(vec![ok(0), ok(1)], 2, false);
+        let foot = "\r\n  total                 240 ms\r\n\r\n  OK   2 requests · ";
+        assert!(text.contains(foot), "{text:?}");
+        // The failed one is not in the sum, and the label counts the rest.
+        let text = run(vec![ok(0), failed(1), ok(2)], 3, false);
+        assert!(text.contains("\r\n  total of 2            240 ms\r\n\r\n  FAIL "), "{text:?}");
+        // Out of all the run's requests, not only those that finished.
+        let text = run(vec![ok(0)], 2, true);
+        assert!(
+            text.contains("  skipped\r\n\r\n  total of 1            120 ms\r\n\r\n"),
+            "{text:?}"
+        );
+        let text = run(vec![failed(0)], 1, false);
+        assert!(!text.contains("total"), "{text:?}");
     }
 
     /// Spec 2026-11-13 §5.4: a cancelled run's unfinished rows are skipped,

@@ -177,6 +177,22 @@ struct Totals {
     /// The wall-clock time of the run's sends: with several at once, the
     /// sum of the results' own would be longer than the run took.
     elapsed_ms: u64,
+    /// The `elapsed_ms` of the results that passed, summed (#369).
+    passed_ms: u64,
+}
+
+impl Totals {
+    /// The totals of `results`, from a run that took `elapsed_ms`.
+    fn of(results: &[SuiteResult], elapsed_ms: u64) -> Totals {
+        let passed: Vec<&SuiteResult> = results.iter().filter(|r| r.passed()).collect();
+        Totals {
+            requests: results.len(),
+            passed: passed.len(),
+            failed: results.len() - passed.len(),
+            elapsed_ms,
+            passed_ms: passed.iter().filter_map(|r| r.elapsed_ms).sum(),
+        }
+    }
 }
 
 impl SuiteResult {
@@ -420,13 +436,7 @@ pub async fn suite(
     }
     let wall = millis(began.elapsed());
     let results: Vec<SuiteResult> = results.into_iter().flatten().collect();
-    let passed = results.iter().filter(|r| r.passed()).count();
-    let totals = Totals {
-        requests: results.len(),
-        passed,
-        failed: results.len() - passed,
-        elapsed_ms: wall,
-    };
+    let totals = Totals::of(&results, wall);
     let s = &side.s;
     let opened = s.warnings.iter().map(|w| s.mask.apply(w));
     let report = SuiteReport {
@@ -475,8 +485,8 @@ impl SuiteReport {
 
     /// A heading (naming the jobs when more than one went at once), a row a
     /// request (status, time, method, slug, URL, size) with why nothing
-    /// came back or which checks failed under it, the totals, and where
-    /// `-o` wrote it.
+    /// came back or which checks failed under it, the total row (#369), the
+    /// totals, and where `-o` wrote it.
     pub fn text(&self) -> String {
         let mut out = format!(
             "suite  environment {}  {}",
@@ -488,14 +498,14 @@ impl SuiteReport {
         }
         out.push('\n');
         let unders: Vec<String> = self.results.iter().map(|r| r.under().join("\n")).collect();
-        let rows: Vec<(Vec<String>, &str)> = self
+        let mut rows: Vec<(Vec<String>, &str)> = self
             .results
             .iter()
             .zip(&unders)
             .map(|(r, under)| {
                 let cells = vec![
                     r.status.map_or_else(|| "error".to_string(), |s| s.to_string()),
-                    r.elapsed_ms.map_or_else(String::new, |ms| format!("{ms} ms")),
+                    r.elapsed_ms.map_or_else(String::new, paint::ms),
                     r.method.map_or("", Method::as_str).to_string(),
                     r.request.clone(),
                     r.url.clone().unwrap_or_default(),
@@ -504,8 +514,15 @@ impl SuiteReport {
                 (cells, under.as_str())
             })
             .collect();
-        out.push_str(&table_under(&rows));
         let t = &self.totals;
+        // The total row, after a blank line: the sum under the times, its
+        // label where the rows have the slug, as in a compare run.
+        if t.passed > 0 {
+            let label = paint::total_label(t.passed, t.requests);
+            let row = vec![String::new(), paint::ms(t.passed_ms), String::new(), label];
+            rows.extend([(Vec::new(), ""), (row, "")]);
+        }
+        out.push_str(&table_under(&rows));
         out.push_str(&format!(
             "\n{} requests, {} passed, {} failed, {} ms\n",
             t.requests, t.passed, t.failed, t.elapsed_ms
@@ -830,6 +847,60 @@ mod tests {
         );
         assert_eq!(results[2]["checks"], serde_json::json!([]));
         assert_eq!(results[2]["passed"], true);
+    }
+
+    /// #369: the total row stands under the times and the slugs, sums what
+    /// passed, and goes when nothing did.
+    #[test]
+    fn the_text_has_a_total_row() {
+        let result = |request: &str, status: Option<u16>, ms: Option<u64>| SuiteResult {
+            request: request.into(),
+            method: Some(Method::Get),
+            url: Some("http://x".into()),
+            status,
+            ttfb_ms: ms,
+            elapsed_ms: ms,
+            size: status.map(|_| 1),
+            error: status.is_none().then(|| "refused".into()),
+            failure: None,
+            checks: Vec::new(),
+        };
+        let report = |results: Vec<SuiteResult>| SuiteReport {
+            environment: None,
+            space: None,
+            named: false,
+            jobs: 1,
+            totals: Totals::of(&results, 2000),
+            results,
+            warnings: Vec::new(),
+            output_file: None,
+            write_failed: false,
+            cancelled: false,
+        };
+        let mut results = vec![
+            result("main/a", Some(200), Some(1400)),
+            result("main/b", Some(500), Some(300)),
+            result("main/c", None, None),
+            result("main/d", Some(200), Some(52)),
+        ];
+        assert_eq!(
+            report(results.clone()).text(),
+            "suite  environment (none)  space (all)\n\
+             \x20 200    1400 ms  GET  main/a      http://x  1 byte\n\
+             \x20 500    300 ms   GET  main/b      http://x  1 byte\n\
+             \x20 error           GET  main/c      http://x\n\
+             \x20   refused\n\
+             \x20 200    52 ms    GET  main/d      http://x  1 byte\n\
+             \n\
+             \x20        1452 ms       total of 2\n\
+             \n\
+             4 requests, 2 passed, 2 failed, 2000 ms\n"
+        );
+        results.retain(SuiteResult::passed);
+        let text = report(results).text();
+        assert!(text.contains("\n\n       1452 ms       total\n\n2 requests, "), "{text}");
+        let text = report(vec![result("main/b", Some(500), Some(300))]).text();
+        assert!(!text.contains("total"), "{text}");
     }
 
     /// A [`Watch`] that holds up the loop for `stall` when `slug` finishes,

@@ -1317,6 +1317,35 @@ fn suite_runs_in_sidebar_order_and_keeps_going() {
     assert!(v["totals"]["elapsed_ms"].as_u64().unwrap() >= sum, "{v}");
 }
 
+/// #369: the response times of the requests that passed, summed: `passed_ms`
+/// in the JSON, a total row under the table in the plain text. The 404 has a
+/// time and isn't in the sum.
+#[test]
+fn suite_sums_the_response_times_of_what_passed() {
+    let home = Home::new();
+    let server = Server::start();
+    let root = suite_project(&home, &server.base());
+
+    let v = json(&home.run_json(&["suite", "-p", s(&root)]));
+    let results = v["results"].as_array().unwrap();
+    assert!(results.iter().any(|r| r["passed"] == false && r["elapsed_ms"].is_u64()), "{v}");
+    let sum: u64 = results
+        .iter()
+        .filter(|r| r["passed"] == true)
+        .map(|r| r["elapsed_ms"].as_u64().unwrap())
+        .sum();
+    assert_eq!(v["totals"]["passed_ms"], sum, "{v}");
+
+    let out = home.run(&["suite", "-p", s(&root)]);
+    let text = String::from_utf8_lossy(&out.stdout);
+    let total = text.lines().find(|l| l.contains("total")).expect(&text);
+    assert_eq!(
+        total.split_whitespace().skip(1).collect::<Vec<_>>(),
+        ["ms", "total", "of", "3"],
+        "{text}"
+    );
+}
+
 /// main: a-slow, b-slow, c-slow (each answered after 300 ms), d-ok.
 fn slow_suite_project(home: &Home, base: &str) -> PathBuf {
     write_suite_project(

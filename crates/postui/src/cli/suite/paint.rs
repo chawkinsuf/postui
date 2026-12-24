@@ -240,6 +240,22 @@ pub(super) fn time(ms: u64) -> String {
     format!("{:.1} s", ms as f64 / 1000.0)
 }
 
+/// Whole milliseconds, as the plain text gives every time.
+pub(super) fn ms(ms: u64) -> String {
+    format!("{ms} ms")
+}
+
+/// Seconds to two decimals.
+fn secs(ms: u64) -> String {
+    format!("{:.2} s", ms as f64 / 1000.0)
+}
+
+/// The form a total row gives its sums, `most` the longest of them: seconds
+/// to two decimals, or whole milliseconds when it is under a second (#363).
+pub(super) fn sum_form(most: u64) -> fn(u64) -> String {
+    if most < 1000 { ms } else { secs }
+}
+
 /// `bytes` as the rows show a size (R18), the rule core's comparison lines
 /// use too ([`short_size`]).
 pub(super) fn size(bytes: usize) -> String {
@@ -393,6 +409,35 @@ pub(super) fn under(state: &RowState, depth: usize) -> Vec<Seg> {
     };
     let indent = " ".repeat(depth * 2 + 4);
     r.under().iter().skip(skip).map(|l| seg(format!("{indent}{l}"), Some(tone), 0)).collect()
+}
+
+/// The total row at the foot of the list (#369), bold: the times of the
+/// `counted` requests that passed, summed to `sum`, its space where it is
+/// in the time of a row `depth` levels in. Its label says how many it
+/// counts when that is not all `of` the run's. `None` with none to count.
+pub(super) fn total_row(
+    sum: u64,
+    counted: usize,
+    of: usize,
+    depth: usize,
+    name_col: usize,
+) -> Option<Vec<Seg>> {
+    if counted == 0 {
+        return None;
+    }
+    let mut row = vec![plain("  "), toned(total_label(counted, of), Tone::Bold)];
+    // As `row_of` lays a row out: the icon and its space, the method and
+    // its space, the name, the gap, the status.
+    let status_end = depth * 2 + 2 + METHOD_COL + 1 + name_col + 2 + STATUS_COL;
+    let space = (status_end + TIME_SPACE).saturating_sub(width(&row));
+    row.extend(to_space(&sum_form(sum)(sum), space, Some(Tone::Bold)));
+    Some(row)
+}
+
+/// What a total row is called: `total` when it counts every request `of`
+/// the run, else `total of` how many it does.
+pub(super) fn total_label(counted: usize, of: usize) -> String {
+    if counted == of { "total".to_string() } else { format!("total of {counted}") }
 }
 
 /// The line above the list: what the run is, and how many go at once.
@@ -653,6 +698,33 @@ mod tests {
         for ms in [7, 4100, 12_000, 123_400, 1_200_000] {
             assert_eq!(url_at(ms), url_at(120), "{ms}");
         }
+    }
+
+    /// #369: the total's space is where the rows' is, at any depth and in
+    /// both units; two decimals make its number longer than a row's. Bold.
+    #[test]
+    fn the_total_row_lines_up_with_the_rows() {
+        let shown = |sum, counted, depth, name_col| {
+            paint(&total_row(sum, counted, 40, depth, name_col).unwrap(), false)
+        };
+        for depth in [1, 3] {
+            let line = request(depth, Some(Method::Get), "Chat");
+            let row = paint(&row(&line, &RowState::Done(result(Some(200), None)), 4), false);
+            let space = cells(row.split_once(" ms").unwrap().0);
+            for (sum, unit) in [(240, " ms"), (1540, " s"), (36_150, " s"), (123_450, " s")] {
+                let total = shown(sum, 40, depth, 4);
+                assert_eq!(cells(total.strip_suffix(unit).unwrap()), space, "{total}");
+            }
+        }
+        assert_eq!(shown(1540, 40, 1, 4), "  total              1.54 s");
+        assert_eq!(shown(999, 36, 1, 4), "  total of 36         999 ms");
+        // A sum too long for a short name's row still has its blank.
+        assert_eq!(shown(123_456_780, 36, 1, 1), "  total of 36 123456.78 s");
+        assert_eq!(total_row(0, 0, 40, 1, 4), None);
+        assert_eq!(
+            paint(&total_row(240, 2, 2, 1, 4).unwrap(), true),
+            format!("  \x1b[1mtotal\x1b[0m{}\x1b[1m240 ms\x1b[0m", " ".repeat(15))
+        );
     }
 
     fn long_row() -> Vec<Seg> {
