@@ -97,11 +97,12 @@ pub(super) fn start(
             Some(c) if typed.speed => c.speed,
             _ => last.speed.as_deref().and_then(Speed::parse).unwrap_or_default(),
         },
-        // The Details row (task #370), as Speed's.
+        // The Details row (task #370), as Speed's, but no `diff` in `shape`.
         details: match compare {
             Some(c) if typed.details => c.details,
             _ => last.details.as_deref().and_then(Details::parse).unwrap_or_default(),
-        },
+        }
+        .with(strictness),
         // Only what was typed: no run keeps it.
         details_limit: compare.map_or(DETAILS_LIMIT, |c| c.details_limit),
     });
@@ -383,6 +384,14 @@ mod tests {
         assert_eq!(details(&odd, none(), None), Details::Summary);
         let list = SuitePicks { details: Some("list".into()), ..compared() };
         assert_eq!(details(&list, none(), None), Details::List);
+        // `diff` stays one in `exact`; the last run's `shape` makes it a
+        // list, kept or typed.
+        let diff = SuitePicks { details: Some("diff".into()), ..compared() };
+        let exact = SuitePicks { compare: Some("exact".into()), ..diff.clone() };
+        assert_eq!(details(&exact, none(), None), Details::Diff);
+        assert_eq!(details(&diff, none(), None), Details::List);
+        let asked = CompareOpts { details: Details::Diff, ..against.clone() };
+        assert_eq!(details(&compared(), typed, Some(&asked)), Details::List);
     }
 
     /// #370 (D14): `--details-limit` is what was typed, and never kept.

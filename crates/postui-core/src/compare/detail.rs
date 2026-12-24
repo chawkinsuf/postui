@@ -1,9 +1,19 @@
-//! What `--details list` prints under a compare run's row (compare details
-//! spec 2026-12-24): every place where the two responses differ, with both
-//! values. The bodies are dropped once a request is compared, so the lines
-//! are made with the comparison.
+//! What `--details list` and `diff` print under a compare run's row (compare
+//! details spec 2026-12-24): every place where the two responses differ,
+//! with both values, or in place of the body's a line [`diff`] of the two.
+//! The bodies are dropped once a request is compared, so the lines are made
+//! with the comparison.
 
+mod diff;
+
+use std::time::Duration;
+
+use self::diff::NoDiff;
 use super::{Difference, Found, MAX_DIFFERENCES, Side, first_differing_line};
+use crate::jq::{self, JqDocument};
+
+/// The longest a diff may take (D12).
+pub(super) const DIFF_TIME: Duration = Duration::from_secs(5);
 
 /// What to write of a comparison beside the comparison itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -13,23 +23,35 @@ pub enum Detail {
     /// Each place that differs with both values, `limit` of them and as
     /// many headers. 0 is no limit, and nothing cut (D6).
     List { limit: usize },
+    /// As a list, but `limit` lines of a diff for the bodies, compared
+    /// `exact`: `shape`'s differences aren't of values.
+    Diff { limit: usize },
 }
 
 impl Detail {
-    /// How many differences to keep: the comparison's own, or more if the
-    /// list shows more.
-    pub(super) fn cap(self) -> usize {
+    /// How many headers to keep: the comparison's own, or more if more are
+    /// shown.
+    pub(super) fn head_cap(self) -> usize {
         match self {
             Detail::Summary => MAX_DIFFERENCES,
-            Detail::List { limit: 0 } => usize::MAX,
-            Detail::List { limit } => limit.max(MAX_DIFFERENCES),
+            Detail::List { limit: 0 } | Detail::Diff { limit: 0 } => usize::MAX,
+            Detail::List { limit } | Detail::Diff { limit } => limit.max(MAX_DIFFERENCES),
+        }
+    }
+
+    /// How many of the body's differences to keep. A diff has no use for
+    /// them.
+    pub(super) fn body_cap(self) -> usize {
+        match self {
+            Detail::Diff { .. } => MAX_DIFFERENCES,
+            _ => self.head_cap(),
         }
     }
 
     /// How many of a longer array's extra items to keep.
     pub(super) fn extras(self) -> usize {
         match self {
-            Detail::Summary => 0,
+            Detail::Summary | Detail::Diff { .. } => 0,
             Detail::List { limit: 0 } => usize::MAX,
             Detail::List { .. } => 3,
         }
@@ -59,7 +81,14 @@ pub enum LineKind {
     /// What one side has there: `text` is the value, without the side's
     /// label.
     Side(Side),
-    /// Not from a response: what a limit left out.
+    /// A diff's line both sides have: `text` starts with two spaces.
+    Same,
+    /// A diff's line only side A has: `text` starts with `- `.
+    Removed,
+    /// A diff's line only side B has: `text` starts with `+ `.
+    Added,
+    /// About the lines around it: which sides a diff is of, where in the
+    /// bodies its next lines are, what a limit left out.
     Note,
 }
 
@@ -68,22 +97,58 @@ const SHOWN_CHARS: usize = 200;
 /// How many of them come before the point where two cut values part.
 const BEFORE_PARTING: usize = 40;
 
-/// The lines for `head`, the status and the headers, then `body`. `bodies`
-/// are what arrived: a text body's lines are read from them.
+/// The two bodies, for what the differences found don't hold.
+pub(super) struct Bodies<'a> {
+    /// As they arrived.
+    pub sent: [&'a [u8]; 2],
+    /// Compared `exact`, two JSON bodies as they were compared, the skip
+    /// paths removed.
+    pub json: Option<(JqDocument, JqDocument)>,
+}
+
+/// The lines for `head`, the status and the headers, then `body`. A diff
+/// that takes longer than `diff_time` gives way to the list.
 pub(super) fn lines(
     view: &View,
     head: &Found,
     body: &Found,
-    bodies: [&[u8]; 2],
+    bodies: &Bodies,
+    diff_time: Duration,
 ) -> Vec<DetailLine> {
-    let limit = match view.detail {
-        Detail::Summary => return Vec::new(),
-        Detail::List { limit } => limit,
+    let (Detail::List { limit } | Detail::Diff { limit }) = view.detail else {
+        return Vec::new();
     };
-    let mut out = Writer { view, whole: limit == 0, bodies, lines: Vec::new() };
-    let limit = if limit == 0 { usize::MAX } else { limit };
-    out.entries(head, limit, "header");
-    out.entries(body, limit, "difference");
+    let mut out = Writer { view, whole: limit == 0, sent: bodies.sent, lines: Vec::new() };
+    let count = if limit == 0 { usize::MAX } else { limit };
+    out.entries(head, count, "header");
+    if let Detail::Diff { .. } = view.detail {
+        let diffed = match (body.kept.first(), &bodies.json) {
+            (None, _) => Ok(()),
+            (Some(Difference::Text { .. }), _) => out.text_diff(count, diff_time),
+            (Some(_), Some((a, b))) => out.json_diff(a, b, count, diff_time),
+            // One line each.
+            (Some(_), None) => {
+                out.entries(body, count, "difference");
+                Ok(())
+            }
+        };
+        let Err(why) = diffed else { return out.lines };
+        if why == NoDiff::TooLong {
+            let secs = DIFF_TIME.as_secs();
+            let note = format!("the diff took over {secs} seconds, so this is the list");
+            out.push(LineKind::Note, note);
+        }
+        if let Some((a, b)) = &bodies.json {
+            // `body` holds what a diff needs, not a list.
+            let list = Detail::List { limit };
+            let (cap, extras) = (list.body_cap(), list.extras());
+            let mut found = Found { cap, extras, mask: view.mask, ..Found::default() };
+            jq::diff::exact(a, b, &mut found);
+            out.entries(&found, count, "difference");
+            return out.lines;
+        }
+    }
+    out.entries(body, count, "difference");
     out.lines
 }
 
@@ -91,7 +156,8 @@ struct Writer<'a> {
     view: &'a View<'a>,
     /// Values are shown whole.
     whole: bool,
-    bodies: [&'a [u8]; 2],
+    /// The bodies as they arrived.
+    sent: [&'a [u8]; 2],
     lines: Vec<DetailLine>,
 }
 
@@ -205,10 +271,15 @@ impl Writer<'_> {
         }
     }
 
+    /// Two bodies that aren't JSON, each masked whole.
+    fn masked_bodies(&self) -> [String; 2] {
+        self.sent.map(|body| (self.view.mask)(&String::from_utf8_lossy(body)))
+    }
+
     /// The first line where two bodies that aren't JSON differ, once masked
     /// whole: a secret may run over lines.
     fn text(&mut self) {
-        let [a, b] = self.bodies.map(|body| (self.view.mask)(&String::from_utf8_lossy(body)));
+        let [a, b] = self.masked_bodies();
         if a == b {
             self.push(LineKind::Head, ONLY_MASKED);
             return;
@@ -274,8 +345,13 @@ mod tests {
 
     type Headers = Vec<(String, Vec<u8>)>;
 
+    /// The mask of a run with no secrets.
+    pub(super) fn plain(text: &str) -> String {
+        text.to_string()
+    }
+
     /// A 200 with `headers` and `body`.
-    fn response<'a>(headers: &'a Headers, body: &'a str) -> Response<'a> {
+    pub(super) fn response<'a>(headers: &'a Headers, body: &'a str) -> Response<'a> {
         Response { status: 200, headers, body: body.as_bytes() }
     }
 
@@ -289,6 +365,19 @@ mod tests {
         lines.into_iter().map(line).collect()
     }
 
+    /// What `detail` writes for two responses, with `mask`.
+    pub(super) fn lines_with(
+        strictness: Strictness,
+        detail: Detail,
+        a: &Response,
+        b: &Response,
+        mask: &dyn Fn(&str) -> String,
+    ) -> Vec<String> {
+        let view = View { detail, labels: ["v1", "v2"], mask };
+        let time = Duration::from_secs(1);
+        joined(compare(strictness, a, b, &Skips::default(), time, &view).1)
+    }
+
     /// The list for two responses, with `mask`.
     fn list_with(
         strictness: Strictness,
@@ -297,9 +386,7 @@ mod tests {
         b: &Response,
         mask: &dyn Fn(&str) -> String,
     ) -> Vec<String> {
-        let view = View { detail: Detail::List { limit }, labels: ["v1", "v2"], mask };
-        let time = Duration::from_secs(1);
-        joined(compare(strictness, a, b, &Skips::default(), time, &view).1)
+        lines_with(strictness, Detail::List { limit }, a, b, mask)
     }
 
     /// The list for two bodies, `exact` and unmasked.
@@ -309,7 +396,7 @@ mod tests {
         list_with(Strictness::Exact, limit, &response(&no, a), &response(&no, b), &mask)
     }
 
-    fn headers(pairs: &[(&str, &str)]) -> Headers {
+    pub(super) fn headers(pairs: &[(&str, &str)]) -> Headers {
         pairs.iter().map(|(n, v)| (n.to_string(), v.as_bytes().to_vec())).collect()
     }
 
@@ -472,6 +559,7 @@ mod tests {
             assert_eq!(summary.more_headers, if headers { 51 } else { 0 });
             for limit in [0, 1, 100, 1000] {
                 assert_eq!(with(Detail::List { limit }), summary, "{limit}");
+                assert_eq!(with(Detail::Diff { limit }), summary, "{limit}");
             }
         }
     }

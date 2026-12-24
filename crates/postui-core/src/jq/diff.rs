@@ -24,7 +24,7 @@ fn add(found: &mut Found, make: impl FnOnce() -> Difference) {
 
 /// A scalar's text, an object key's among them: a string's own, without
 /// quotes or escapes; anything else as jq prints it.
-fn key_text(key: &Val) -> Cow<'_, str> {
+pub(super) fn key_text(key: &Val) -> Cow<'_, str> {
     match key {
         Val::TStr(bytes) | Val::BStr(bytes) => String::from_utf8_lossy(bytes),
         other => Cow::Owned(other.to_string()),
@@ -135,7 +135,7 @@ fn json_text(value: &Val, mask: &dyn Fn(&str) -> String) -> String {
     out
 }
 
-fn write_json(value: &Val, mask: &dyn Fn(&str) -> String, out: &mut String) {
+pub(super) fn write_json(value: &Val, mask: &dyn Fn(&str) -> String, out: &mut String) {
     match value {
         Val::Arr(items) => {
             out.push('[');

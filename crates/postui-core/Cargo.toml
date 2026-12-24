@@ -33,6 +33,7 @@ form_urlencoded.workspace = true
 url.workspace = true
 percent-encoding.workspace = true
 base64 = "0.22"
+similar = "3"
 jaq-core.workspace = true
 jaq-std.workspace = true
 jaq-json.workspace = true

@@ -1845,6 +1845,131 @@ fn suite_compare_plain_text() {
     assert_eq!(labels.split_whitespace().collect::<Vec<_>>(), ["A", "B"], "{text}");
 }
 
+/// Compare details spec §2 (#370): one request that differs, and one that
+/// matches, printed with each `--details`. The server's `/echo` sends back
+/// the body and `authorization` it got, so each side's are its own.
+#[test]
+fn suite_compare_details() {
+    let home = Home::new();
+    let (a, b) = (Server::start(), Server::start());
+    let root = compare_project(&home, &a.base(), &b.base());
+    let put = |rel: &str, text: &str| std::fs::write(root.join(rel), text).unwrap();
+    put("variables.toml", "[base]\n\n[which]\n\n[order]\n");
+    put(
+        "requests/main/diff.toml",
+        "method = \"POST\"\nurl = \"{{base}}/echo\"\nsubstitute_body = true\n\n\
+         [headers]\nAuthorization = \"{{which}}\"\n\n\
+         [body]\ntype = \"json\"\ntext = '{{order}}'\n",
+    );
+    let note = "Leave the parcel with the neighbour at number 12 if nobody answers the door,";
+    let v1 = format!(
+        r#"{{"total":120,"items":[{{"sku":"A-1","qty":2,"price":60}},{{"sku":"B-7","qty":1,"price":40}}],"customer":{{"id":7,"name":"Customer 7","email":"c7@example.com"}},"note":"{note} please","legacy_id":"ord_991"}}"#
+    );
+    let v2 = format!(
+        r#"{{"customer":{{"email":"c7@example.com","id":7,"name":"Customer 7","phone":null}},"discount":{{"code":"XMAS","amount":1.5}},"items":[{{"price":60.0,"sku":"A-1","qty":2}},{{"sku":"B-7","qty":1,"price":38.5}},{{"sku":"C-3","qty":1,"price":0}}],"note":"{note} thanks","total":118.5}}"#
+    );
+    for (env, base, body) in [("v1", a.base(), &v1), ("v2", b.base(), &v2)] {
+        let env_file = format!("base = \"{base}\"\nwhich = \"{env}\"\norder = '{body}'\n");
+        put(&format!("environments/{env}.toml"), &env_file);
+    }
+    // What is under `main/diff`'s row, to the next row.
+    let under = |more: &[&str]| -> Vec<String> {
+        let args = ["suite", "main/diff", "main/same", "-p", s(&root), "--env", "v1"];
+        let out = home.run(&[&args[..], &["--against", "v2", "--plain"], more].concat());
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(row_of(&text, "main/diff").ends_with("  1 header, 7 fields"), "{text}");
+        let lines = text
+            .lines()
+            .skip_while(|line| !line.contains("main/diff"))
+            .skip(1)
+            .take_while(|line| line.starts_with("    "))
+            .map(|line| line[4..].to_string())
+            .collect();
+        // Nothing under the request that matches: a blank line and the total.
+        let same = text.lines().skip_while(|line| !line.contains("main/same")).nth(1);
+        assert_eq!(same, Some(""), "{text}");
+        lines
+    };
+    assert_eq!(under(&["--details", "none"]), [""; 0]);
+    let summary = ["header x-echo differs: v1 vs v2", "body differs at .total (and 6 more)"];
+    assert_eq!(under(&[]), summary);
+    assert_eq!(under(&["--details", "summary"]), summary);
+    let header = ["header x-echo", "  v1  v1", "  v2  v2"];
+    let v1_note = format!("\"{note} please\"");
+    let v2_note = format!("\"{note} thanks\"");
+    let list = under(&["--details", "list"]);
+    assert_eq!(list[..3], header);
+    assert_eq!(
+        list[3..],
+        [
+            ".total",
+            "  v1  120",
+            "  v2  118.5",
+            ".items: 2 items vs 3",
+            r#"  v2  [2] {"sku":"C-3","qty":1,"price":0}"#,
+            ".items[1].price",
+            "  v1  40",
+            "  v2  38.5",
+            ".customer.phone: only on v2",
+            "  v2  null",
+            ".note",
+            &format!("  v1  {v1_note}"),
+            &format!("  v2  {v2_note}"),
+            ".legacy_id: only on v1",
+            r#"  v1  "ord_991""#,
+            ".discount: only on v2",
+            r#"  v2  {"code":"XMAS","amount":1.5}"#,
+        ]
+    );
+    let diff = under(&["--details", "diff"]);
+    assert_eq!(diff[..3], header);
+    assert_eq!(
+        diff[3..],
+        [
+            "--- v1",
+            "+++ v2",
+            "@@ .customer @@",
+            r#"      "email": "c7@example.com""#,
+            r#"      "id": 7"#,
+            r#"      "name": "Customer 7""#,
+            r#"+     "phone": null"#,
+            "+   }",
+            r#"+   "discount": {"#,
+            r#"+     "amount": 1.5"#,
+            r#"+     "code": "XMAS""#,
+            "    }",
+            r#"    "items": ["#,
+            "      {",
+            "@@ .items[1] @@",
+            r#"        "sku": "A-1""#,
+            "      }",
+            "      {",
+            r#"-       "price": 40"#,
+            r#"+       "price": 38.5"#,
+            r#"        "qty": 1"#,
+            r#"        "sku": "B-7""#,
+            "      }",
+            "+     {",
+            r#"+       "price": 0"#,
+            r#"+       "qty": 1"#,
+            r#"+       "sku": "C-3""#,
+            "+     }",
+            "    ]",
+            r#"-   "legacy_id": "ord_991""#,
+            &format!(r#"-   "note": {v1_note}"#),
+            r#"-   "total": 120"#,
+            &format!(r#"+   "note": {v2_note}"#),
+            r#"+   "total": 118.5"#,
+            "  }",
+        ]
+    );
+    let few = under(&["--details", "diff", "--details-limit", "4"]);
+    assert_eq!(few.last().unwrap(), "… 29 more lines (--details-limit 0 for all)");
+    let few = under(&["--details", "list", "--details-limit", "2"]);
+    assert_eq!(few.last().unwrap(), "… 5 more differences (--details-limit 0 for all)");
+}
+
 /// Suite compare spec §12: the JSON names the strictness and the sides,
 /// and gives each request's two sides and whether they match.
 #[test]

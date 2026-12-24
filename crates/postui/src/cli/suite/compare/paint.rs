@@ -592,10 +592,11 @@ pub(super) fn row(
 
 /// The lines under a final row, each indented 4 more than the row (`depth`
 /// levels in): each side's send error or failed checks, its label first,
-/// then what differs (§11), a list's places bold and its side labels dim
-/// (#370). A file that can't be read gives its message after the first
-/// line, which its row shows, or all of it when its row was `cut` to the
-/// terminal's width (#356).
+/// then what differs (§11), a list's places bold and its side labels dim,
+/// a diff's removed lines red and its added ones green (#370). A file that
+/// can't be read gives its message after the first line, which its row
+/// shows, or all of it when its row was `cut` to the terminal's width
+/// (#356).
 pub(super) fn under(
     done: &CompareResult,
     labels: &[String; 2],
@@ -613,7 +614,9 @@ pub(super) fn under(
             let tone = match line.kind {
                 None => Some(failed),
                 Some(LineKind::Head) => Some(Tone::Bold),
-                Some(LineKind::Side(_)) => None,
+                Some(LineKind::Side(_) | LineKind::Same) => None,
+                Some(LineKind::Removed) => Some(Tone::Bad),
+                Some(LineKind::Added) => Some(Tone::Ok),
                 Some(LineKind::Note) => Some(Tone::Dim),
             };
             vec![toned(format!("{indent}{}", line.lead), Tone::Dim), seg(line.text, tone, 0)]
@@ -1354,9 +1357,10 @@ mod tests {
 
     /// #370: a list's lines under a row, in place of the summary's: a place
     /// bold, the side labels dim and padded alike, a value as it is, what
-    /// was left out dim. A failed check stays red, above them.
+    /// was left out dim; and a diff's red and green. A failed check stays
+    /// red, above them.
     #[test]
-    fn a_list_under_a_row_is_toned_by_what_each_line_is() {
+    fn details_under_a_row_are_toned_by_what_each_line_is() {
         let mut a = sent(200, 10);
         a.checks = checked(&[201], &[], 200, "");
         let mut done = result([a, sent(200, 10)], Some(&["body differs at .v"]));
@@ -1365,7 +1369,11 @@ mod tests {
             line(LineKind::Head, ".v"),
             line(LineKind::Side(Side::A), "1"),
             line(LineKind::Side(Side::B), "2"),
-            line(LineKind::Note, "… 3 more differences"),
+            line(LineKind::Note, "@@ .a @@"),
+            line(LineKind::Same, "  {"),
+            line(LineKind::Removed, "- 1"),
+            line(LineKind::Added, "+ 2"),
+            line(LineKind::Note, "… 3 more lines"),
         ]);
         let labels = ["v1".to_string(), "prod".to_string()];
         let lines: Vec<String> =
@@ -1377,7 +1385,11 @@ mod tests {
                 "\x1b[90m      \x1b[0m\x1b[1m.v\x1b[0m",
                 "\x1b[90m        v1    \x1b[0m1",
                 "\x1b[90m        prod  \x1b[0m2",
-                "\x1b[90m      \x1b[0m\x1b[90m… 3 more differences\x1b[0m",
+                "\x1b[90m      \x1b[0m\x1b[90m@@ .a @@\x1b[0m",
+                "\x1b[90m      \x1b[0m  {",
+                "\x1b[90m      \x1b[0m\x1b[31m- 1\x1b[0m",
+                "\x1b[90m      \x1b[0m\x1b[32m+ 2\x1b[0m",
+                "\x1b[90m      \x1b[0m\x1b[90m… 3 more lines\x1b[0m",
             ]
         );
     }

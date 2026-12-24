@@ -314,7 +314,7 @@ const SUITE_USAGE: &str = concat!(
 usage: postui suite [<request>... | --space <space>]
                     [-p <dir|name>] [--env <env>]
                     [--against <env>] [--compare exact|shape]
-                    [--details none|summary|list] [--details-limit <n>]
+                    [--details none|summary|list|diff] [--details-limit <n>]
                     [--select <sel>=<opt>]... [--var <name>=<value>]...
                     [--select-a …]... [--select-b …]...
                     [--var-a …]... [--var-b …]...
@@ -358,16 +358,19 @@ failed again, name them:
                             (status, headers and body; the default), or in
                             shape (status, media type and the body's
                             structure)
-  --details none|summary|list
+  --details none|summary|list|diff
                             what a compare run prints under each row: nothing
                             (a line a request); which check failed, why a
                             side has no response, and the first header and
                             first place in the body that differ (summary, the
-                            default); or every place that differs with both
-                            values (list). --json ignores it
-  --details-limit <n>       with --details list, how many differences to print
-                            for a request (default: 100), and how many
-                            headers; 0: all of them, no value cut short
+                            default); every place that differs with both
+                            values (list); or that for the headers and a line
+                            diff of the bodies, their keys sorted (diff; not
+                            with --compare shape). --json ignores it
+  --details-limit <n>       how many differences --details list prints for a
+                            request, or lines diff does (default: 100), and
+                            how many headers; 0: all of them, and no value
+                            or line cut short
   --select-a, --select-b <sel>=<opt>
                             as --select, on side A or side B only
   --var-a, --var-b <name>=<value>
@@ -804,14 +807,17 @@ fn sides(o: &Options, opts: RunOpts) -> Result<(RunOpts, Option<Box<CompareOpts>
     let details = match o.details.as_deref() {
         None => Details::default(),
         Some(word) => Details::parse(word)
-            .ok_or_else(|| format!("--details takes none, summary or list, not '{word}'"))?,
+            .ok_or_else(|| format!("--details takes none, summary, list or diff, not '{word}'"))?,
     };
+    if details.with(strictness) != details {
+        return Err("--details diff needs --compare exact; with shape, use --details list".into());
+    }
     let details_limit = match o.details_limit.as_deref() {
         None => DETAILS_LIMIT,
         // The `-i` form can still end at a `--details` it applies to (#370,
         // D6a).
         Some(_) if !details.limited() && !o.interactive => {
-            return Err("--details-limit needs --details list".into());
+            return Err("--details-limit needs --details list or diff".into());
         }
         Some(n) => n.parse().map_err(|_| {
             format!("--details-limit takes a whole number, 0 for no limit, not '{n}'")
@@ -1763,9 +1769,12 @@ mod tests {
     fn suite_details_flag() {
         let details = |args: &[&str]| compare_parts(args).1.expect("a compare run").details;
         assert_eq!(details(&["suite", "--against", "v2"]), Details::Summary);
-        for (word, want) in
-            [("none", Details::None), ("summary", Details::Summary), ("list", Details::List)]
-        {
+        for (word, want) in [
+            ("none", Details::None),
+            ("summary", Details::Summary),
+            ("list", Details::List),
+            ("diff", Details::Diff),
+        ] {
             assert_eq!(details(&["suite", "--against", "v2", "--details", word]), want);
             let inline = format!("--details={word}");
             assert_eq!(details(&["suite", &inline, "--compare", "exact"]), want);
@@ -1778,8 +1787,13 @@ mod tests {
         assert_eq!(err(&["suite", "-i", "--details", "none"]), needs);
         assert_eq!(
             err(&["suite", "--against", "v2", "--details", "all"]),
-            "--details takes none, summary or list, not 'all'"
+            "--details takes none, summary, list or diff, not 'all'"
         );
+        // D11: `shape` has no values to diff.
+        assert_eq!(details(&["suite", "--compare=shape", "--details=list"]), Details::List);
+        let shape = "--details diff needs --compare exact; with shape, use --details list";
+        assert_eq!(err(&["suite", "--compare", "shape", "--details", "diff"]), shape);
+        assert_eq!(err(&["suite", "-i", "--compare", "shape", "--details", "diff"]), shape);
         assert_eq!(err(&["suite", "--against", "v2", "--details"]), "--details needs a value");
         assert_eq!(
             err(&["suite", "--against", "v2", "--details", "none", "--details", "none"]),
@@ -1801,13 +1815,14 @@ mod tests {
         assert_eq!(limit(&[]), 100);
         assert_eq!(limit(&["--details", "list"]), 100);
         assert_eq!(limit(&["--details", "list", "--details-limit", "0"]), 0);
+        assert_eq!(limit(&["--details", "diff", "--details-limit", "7"]), 7);
         assert_eq!(limit(&["--details-limit=2000", "--details=list", "--json"]), 2000);
         assert_eq!(limit(&["-i", "--details-limit", "5"]), 5);
         let err = |more: &[&str]| parsed(&[&["suite"], more].concat()).unwrap_err();
         let compare = "--details-limit needs a compare run: give --against or --compare";
         assert_eq!(err(&["--details-limit", "5"]), compare);
         assert_eq!(err(&["-i", "--details-limit", "5"]), compare);
-        let list = "--details-limit needs --details list";
+        let list = "--details-limit needs --details list or diff";
         assert_eq!(err(&["--against", "v2", "--details-limit", "5"]), list);
         for word in ["none", "summary"] {
             assert_eq!(err(&["--against", "v2", "--details", word, "--details-limit", "5"]), list);

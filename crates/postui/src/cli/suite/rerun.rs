@@ -384,6 +384,10 @@ mod tests {
             limit("list", "5"),
             "postui suite --compare exact --details list --details-limit 5"
         );
+        assert_eq!(
+            limit("diff", "0"),
+            "postui suite --compare exact --details diff --details-limit 0"
+        );
         assert_eq!(limit("summary", "5"), "postui suite --compare exact");
     }
 

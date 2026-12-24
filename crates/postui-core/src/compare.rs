@@ -132,12 +132,14 @@ pub fn compare(
 ) -> (Comparison, Vec<DetailLine>) {
     let mask = view.mask;
     // The status isn't one of the headers the limit counts.
-    let cap = view.detail.cap();
-    let mut head = Found { cap: cap.saturating_add(1), mask, ..Found::default() };
+    let cap = view.detail.head_cap().saturating_add(1);
+    let mut head = Found { cap, mask, ..Found::default() };
     if a.status != b.status {
         head.push(Difference::Status { a: a.status, b: b.status });
     }
-    let mut found = Found { cap, extras: view.detail.extras(), mask, ..Found::default() };
+    let (cap, extras) = (view.detail.body_cap(), view.detail.extras());
+    let mut found = Found { cap, extras, mask, ..Found::default() };
+    let mut json = None;
     if !status_ends_it(a.status, b.status) {
         match strictness {
             Strictness::Exact => exact_headers(a, b, skips, &mut head),
@@ -147,9 +149,10 @@ pub fn compare(
             // Nothing but the comparison reads them.
             found.cap = MAX_DIFFERENCES.saturating_sub(head.kept.len());
         }
-        body(strictness, a.body, b.body, skips, limit, &mut found);
+        json = body(strictness, a.body, b.body, skips, limit, &mut found);
     }
-    let lines = detail::lines(view, &head, &found, [a.body, b.body]);
+    let bodies = detail::Bodies { sent: [a.body, b.body], json };
+    let lines = detail::lines(view, &head, &found, &bodies, detail::DIFF_TIME);
     (Comparison::of(head, found), lines)
 }
 
@@ -229,7 +232,8 @@ fn media_type(a: &Response, b: &Response, skips: &Skips, found: &mut Found) {
 
 /// The bodies (spec §8.1, §8.2, §8.3). A skip entry that doesn't compile,
 /// or a removal stopped at `limit`, fails the comparison in place of the
-/// body's differences.
+/// body's differences. Two JSON bodies compared `exact` are returned as they
+/// were compared, for a diff of them.
 fn body(
     strictness: Strictness,
     a: &[u8],
@@ -237,7 +241,7 @@ fn body(
     skips: &Skips,
     limit: Duration,
     found: &mut Found,
-) {
+) -> Option<(JqDocument, JqDocument)> {
     let mut compiles = true;
     for entry in &skips.paths {
         if let Err(e) = jq::skip_compiles(entry) {
@@ -250,7 +254,7 @@ fn body(
         }
     }
     if !compiles {
-        return;
+        return None;
     }
     // JSON is UTF-8: a body that isn't is compared as bytes, never read
     // lossily, which would make two different bytes the same U+FFFD.
@@ -265,7 +269,10 @@ fn body(
                     message: e.message(),
                     stopped_ms: e.stopped_at().map(checks::millis),
                 }),
-                (Ok((da, db)), Strictness::Exact) => jq::diff::exact(&da, &db, found),
+                (Ok((da, db)), Strictness::Exact) => {
+                    jq::diff::exact(&da, &db, found);
+                    return Some((da, db));
+                }
                 (Ok((da, db)), Strictness::Shape) => jq::diff::shape(&da, &db, found),
             }
         }
@@ -283,6 +290,7 @@ fn body(
         }
         _ => {}
     }
+    None
 }
 
 /// The first line (1-based) where two texts that differ part: a line one

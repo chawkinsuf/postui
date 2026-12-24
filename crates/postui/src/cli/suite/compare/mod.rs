@@ -199,7 +199,7 @@ impl CompareResult {
 
 /// One line under a row.
 pub(in crate::cli) struct Under {
-    /// What it is, in a `--details list`; `None` for a failure or a
+    /// What it is, with `--details list` or `diff`; `None` for a failure or a
     /// difference of the summary.
     pub kind: Option<LineKind>,
     /// The indented label of the side a value is on, and its gap; empty for
@@ -1933,6 +1933,43 @@ mod tests {
         let text = run(dir.path(), &opts("v1"), &one, 1, &mut QuietCompare).await.text();
         let end = "      v2  118.5\n    … 4 more differences (--details-limit 0 for all)\n";
         assert!(text.contains(end), "{text}");
+    }
+
+    /// #370 (D3, D4): `--details diff` puts the headers as a list has them
+    /// and a diff of the bodies under its row, and nothing under a request
+    /// that matches.
+    #[tokio::test]
+    async fn details_diff_is_a_line_diff_of_the_bodies() {
+        let dir = tempfile::tempdir().unwrap();
+        let _servers = orders(dir.path()).await;
+        let diff = CompareOpts { details: Details::Diff, details_limit: 12, ..against("v2") };
+        let report = timed(run(dir.path(), &opts("v1"), &diff, 1, &mut QuietCompare).await);
+        let text = report.text();
+        let under: Vec<&str> =
+            text.lines().skip(3).take_while(|line| !line.contains("main/same")).collect();
+        assert_eq!(
+            under,
+            [
+                "    header x-served-by",
+                "      v1  a",
+                "      v2  b",
+                "    --- v1",
+                "    +++ v2",
+                "    @@ .items @@",
+                "      {",
+                "        \"items\": [",
+                "          1",
+                "    -     40",
+                "    +     38.5",
+                "    +     3",
+                "        ]",
+                "    -   \"legacy\": true",
+                &format!("    -   \"tok\": \"{SECRET_MASK}\""),
+                "    -   \"total\": 120",
+                "    +   \"tok\": \"x\"",
+                "    … 2 more lines (--details-limit 0 for all)",
+            ]
+        );
     }
 
     /// #370 (D7, D13): the JSON is the same at every `--details` and limit,

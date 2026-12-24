@@ -292,10 +292,12 @@ impl Row {
         Row::plain("Speed", Kind::Speed, values, at)
     }
 
-    /// The Details row, at `details` (#370, D14).
-    fn details(details: Details) -> Row {
-        let values = Details::ALL.iter().map(|d| d.as_str().to_string()).collect();
-        let at = Details::ALL.iter().position(|d| *d == details).unwrap_or(0);
+    /// The Details row, at `details` (#370, D14), with the values a run
+    /// with this strictness can have.
+    fn details(details: Details, strictness: Strictness) -> Row {
+        let details = details.with(strictness);
+        let at = Details::offered(strictness).position(|d| d == details).unwrap_or(0);
+        let values = Details::offered(strictness).map(|d| d.as_str().to_string()).collect();
         Row::plain("Details", Kind::Details, values, at)
     }
 }
@@ -391,9 +393,9 @@ impl Form {
         rows.push(Row::plain("At once", Kind::Jobs, counts, at));
         let speed = compare.map(|c| c.speed).unwrap_or_default();
         let details = compare.map(|c| c.details).unwrap_or_default();
-        if compare.is_some() {
+        if let Some(c) = compare {
             rows.push(Row::speed(speed));
-            rows.push(Row::details(details));
+            rows.push(Row::details(details, c.strictness));
         }
         let b = compare.map_or(opts, |c| &c.b);
         let selects_b = compare.map(|c| c.selects_b.clone()).unwrap_or_default();
@@ -587,12 +589,32 @@ impl Form {
         let kind = row.kind;
         match kind {
             Kind::Compare if self.on() != was_on => self.turn(self.on()),
+            Kind::Compare => self.offer_details(),
             Kind::Env if changed.contains(&true) => {
                 let fresh = [0, 1].map(|side| changed[side].then(|| self.selects[side].clone()));
                 self.layout(fresh);
             }
             _ => {}
         }
+    }
+
+    /// The Details row after Compare went between `exact` and `shape`:
+    /// `diff` is there only in `exact`, and moves to `list` when it goes
+    /// (#370, D14).
+    fn offer_details(&mut self) {
+        let (Some(strictness), Some(details)) = (self.strictness(), self.details_value()) else {
+            return;
+        };
+        let row = self.rows.iter_mut().find(|row| row.kind == Kind::Details);
+        if let Some(row) = row {
+            *row = Row::details(details, strictness);
+        }
+    }
+
+    /// The Details row's value, while there is one.
+    fn details_value(&self) -> Option<Details> {
+        let row = self.rows.iter().find(|row| row.kind == Kind::Details)?;
+        Details::parse(row.cells[0].as_ref()?.value())
     }
 
     /// Compare turned on or off. On, side B starts as a copy of side A: in
@@ -604,9 +626,9 @@ impl Form {
     fn turn(&mut self, on: bool) {
         self.focus = Focus::Both;
         self.rows.retain(|row| !matches!(row.kind, Kind::Speed | Kind::Details));
-        if on {
+        if let Some(strictness) = self.strictness() {
             self.rows.push(Row::speed(self.speed));
-            self.rows.push(Row::details(self.details));
+            self.rows.push(Row::details(self.details, strictness));
         }
         if let Some(env) = self.env_row() {
             let against = self.against;
@@ -780,8 +802,7 @@ impl Form {
         let jobs = jobs.and_then(|cell| cell.value().parse().ok()).unwrap_or(1);
         let speed = self.rows.iter().find(|row| row.kind == Kind::Speed);
         let speed = speed.and_then(|row| row.cells[0].as_ref()).map(|cell| Speed::ALL[cell.at]);
-        let details = self.rows.iter().find(|row| row.kind == Kind::Details);
-        let details = details.and_then(|row| Details::parse(row.cells[0].as_ref()?.value()));
+        let details = self.details_value();
         let given = compare;
         let compare = self.strictness().map(|strictness| CompareOpts {
             strictness,
@@ -2522,6 +2543,55 @@ mod tests {
             assert_eq!(value(&form, "Details"), details.as_str());
             assert_eq!(form.picks(&a, Some(&c)).3.unwrap().details, details);
         }
+    }
+
+    /// #370 (D11, D14): the Details row has `diff` only while Compare is at
+    /// `exact`. Moving to `shape` at `diff` moves it to `list`, where it
+    /// stays; any other value isn't touched.
+    #[test]
+    fn details_has_no_diff_in_shape() {
+        let a = opts(None, &[]);
+        let diff = CompareOpts { details: Details::Diff, ..compare_of(&a, Some("v2"), &[]) };
+        let offered = |form: &mut Form| {
+            to(form, "Details");
+            let mut seen = vec![value(form, "Details")];
+            loop {
+                form.press(Key::Right);
+                let next = value(form, "Details");
+                if next == seen[0] {
+                    return seen;
+                }
+                seen.push(next);
+            }
+        };
+        let mut form = Form::new(pair(), None, &a, Some(&diff), 1).unwrap();
+        assert_eq!(value(&form, "Details"), "diff");
+        to(&mut form, "Compare");
+        form.press(Key::Right);
+        assert_eq!(
+            (value(&form, "Compare"), value(&form, "Details")),
+            ("shape".into(), "list".into())
+        );
+        assert_eq!(form.picks(&a, Some(&diff)).3.unwrap().details, Details::List);
+        assert_eq!(offered(&mut form), ["list", "none", "summary"]);
+        to(&mut form, "Compare");
+        form.press(Key::Left);
+        assert_eq!(
+            (value(&form, "Compare"), value(&form, "Details")),
+            ("exact".into(), "list".into())
+        );
+        assert_eq!(offered(&mut form), ["list", "diff", "none", "summary"]);
+        // Off, then on at `shape`: the form's own `diff` is `list` there.
+        to(&mut form, "Compare");
+        presses(&mut form, &[Key::Left, Key::Left]);
+        assert_eq!(
+            (value(&form, "Compare"), value(&form, "Details")),
+            ("shape".into(), "list".into())
+        );
+        // Given both, the form starts at what a run can have.
+        let shape = CompareOpts { strictness: Strictness::Shape, ..diff };
+        let form = Form::new(pair(), None, &a, Some(&shape), 1).unwrap();
+        assert_eq!(value(&form, "Details"), "list");
     }
 
     /// `-i` on a compare run checks each side as the run does, in its
