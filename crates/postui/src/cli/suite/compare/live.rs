@@ -17,7 +17,9 @@ use super::super::outline::Line;
 use super::super::paint::{Badge, Seg, Tone, fit, paint, printable, totals, width};
 use super::board::CompareBoard;
 use super::paint::{Layout, bar, floor, head_lines, header, heads, lead, row, total_row, under};
-use super::{ComparePlan, CompareReport, CompareResult, CompareWatch, Reported, Speed, at};
+use super::{
+    ComparePlan, CompareReport, CompareResult, CompareWatch, Details, Reported, Speed, at,
+};
 use crate::ui::cells;
 use crossterm::cursor::{Hide, Show};
 use crossterm::queue;
@@ -57,8 +59,8 @@ pub(in crate::cli) struct CompareLive<W: Write> {
     /// What the rows' time column shows (#355).
     speed: Speed,
     total: usize,
-    /// `--brief` (task #353): a row printed for good has nothing under it.
-    brief: bool,
+    /// What a row printed for good has under it (#370).
+    details: Details,
     /// When the run began, for the bars' times.
     began: Instant,
     /// When each side had landed every request: its bar's time stops.
@@ -95,7 +97,7 @@ impl<W: Write> CompareLive<W> {
             head_off: false,
             speed: Speed::default(),
             total: 0,
-            brief: false,
+            details: Details::default(),
             began: Instant::now(),
             ended: [None, None],
             frame: 0,
@@ -150,7 +152,7 @@ impl<W: Write> CompareLive<W> {
     }
 
     /// How the rows are laid out on a terminal `cols` wide, the band's and
-    /// the rows printed for good alike, with `--brief` or without
+    /// the rows printed for good alike, whatever goes under them
     /// ([`Layout::fit`]): on one too narrow the rows still line up, the
     /// time column (#355) the first column to go once the names are
     /// shortened to a minimum (task #353, T11; #356). Where the terminal
@@ -158,7 +160,8 @@ impl<W: Write> CompareLive<W> {
     /// value in the column header, which takes its `│`'s column from here
     /// ([`Layout::shifted`], #361).
     fn layout(&self, cols: usize) -> Layout {
-        Layout::fit(cols, self.lead, self.floor, self.speed).shifted(&self.heads, cols, self.brief)
+        let layout = Layout::fit(cols, self.lead, self.floor, self.speed);
+        layout.shifted(&self.heads, cols, self.details)
     }
 
     /// The column header's lines on a terminal `cols` wide, over rows of
@@ -179,7 +182,7 @@ impl<W: Write> CompareLive<W> {
     /// T11; #356): a line that wrapped would break it. The layout has set
     /// the names and the columns by then, so the fit takes only a
     /// description, a broken file's message or the row's end. What is cut
-    /// stays cut once printed. Without `--brief` the lines under a row
+    /// stays cut once printed. The lines `--details` puts under a row
     /// follow it whole: they are text, not columns, and wrap. A broken
     /// file's row that was cut has its whole message under it, the first
     /// line too, so the message is printed whole somewhere.
@@ -215,7 +218,7 @@ impl<W: Write> CompareLive<W> {
             let cut = width(&segs) > cols;
             fit(&mut segs, cols);
             let mut lines = vec![segs];
-            if !self.brief
+            if self.details != Details::None
                 && let Line::Request { index, depth, .. } = &self.board.lines()[at]
                 && let Some(done) = self.board.done(*index)
             {
@@ -371,7 +374,7 @@ impl<W: Write> CompareWatch for CompareLive<W> {
         self.labels = plan.labels.clone();
         self.speed = plan.speed;
         self.total = plan.total;
-        self.brief = plan.brief;
+        self.details = plan.details;
         self.began = Instant::now();
         let mut buf = Vec::new();
         put(&mut buf, &paint(&header(plan), self.color));
@@ -461,7 +464,7 @@ mod tests {
             changed: Vec::new(),
             lines: std::iter::once(Line::Space { name: "main".into() }).chain(requests).collect(),
             total: n,
-            brief: false,
+            details: Details::Summary,
         }
     }
 
@@ -513,7 +516,7 @@ mod tests {
             warnings,
             output_file: None,
             labels: ["v1".into(), "v2".into()],
-            brief: false,
+            details: Details::Summary,
             write_failed: false,
             cancelled,
         }
@@ -946,7 +949,7 @@ mod tests {
         for side in broken.iter_mut() {
             side.error = Some(error.into());
         }
-        let (finals, text) = run_of(false, 60, results);
+        let (finals, text) = run_of(Details::Summary, 60, results);
         assert!(!text.contains('\t') && !text.contains("\x1b[31m"), "{text:?}");
         let line = "      ?key = 1?[31m";
         assert_eq!(finals.last().map(String::as_str), Some(line), "{finals:#?}");
@@ -1398,13 +1401,13 @@ mod tests {
     /// #356 round 2: on an 80-column terminal, requests a folder deep with
     /// names of 15 to 20 characters keep the time column and have their
     /// names cut with `…` instead; a name that fits stays whole, and no
-    /// note says anything is hidden. With `--brief` or without.
+    /// note says anything is hidden. With `--details none` or without.
     #[test]
     fn long_names_shrink_before_the_time_column_goes() {
         let names =
             ["Update user profile", "Delete user account", "List orders", "Get user by email"];
-        for brief in [false, true] {
-            let mut plan = ComparePlan { brief, ..plan(names.len(), 1) };
+        for details in [Details::Summary, Details::None] {
+            let mut plan = ComparePlan { details, ..plan(names.len(), 1) };
             for (line, name) in plan.lines.iter_mut().skip(1).zip(names) {
                 if let Line::Request { name: text, .. } = line {
                     *text = name.into();
@@ -1426,10 +1429,10 @@ mod tests {
                     row("List orders"),
                     row("Get user by…"),
                 ],
-                "{brief}"
+                "{details:?}"
             );
             let end = last_band(text.as_bytes());
-            assert!(!end.contains("hidden for width"), "{brief}: {end:?}");
+            assert!(!end.contains("hidden for width"), "{details:?}: {end:?}");
         }
     }
 
@@ -1508,7 +1511,7 @@ mod tests {
     /// row when it counts none.
     #[test]
     fn the_total_row_counts_what_passed_on_both_sides() {
-        let (_, text) = run_of(false, 100, troubled());
+        let (_, text) = run_of(Details::Summary, 100, troubled());
         let end = last_band(text.as_bytes());
         assert!(
             end.starts_with(
@@ -1517,7 +1520,7 @@ mod tests {
             ),
             "{end:?}"
         );
-        let (_, text) = run_of(false, 100, troubled().split_off(1));
+        let (_, text) = run_of(Details::Summary, 100, troubled().split_off(1));
         assert!(!text.contains("total"), "{text:?}");
         let end = last_band(text.as_bytes());
         assert!(end.starts_with("\r\n  FAIL   3 requests"), "{end:?}");
@@ -1648,18 +1651,18 @@ mod tests {
 
     /// Lands and finishes each of `results` in order, then ends the view;
     /// gives every line it printed for good.
-    fn run_of(brief: bool, cols: u16, results: Vec<CompareResult>) -> (Vec<String>, String) {
-        run_at(brief, cols, results, Speed::Factor)
+    fn run_of(details: Details, cols: u16, results: Vec<CompareResult>) -> (Vec<String>, String) {
+        run_at(details, cols, results, Speed::Factor)
     }
 
     /// [`run_of`] with the time column (#355) as `speed` says.
     fn run_at(
-        brief: bool,
+        details: Details,
         cols: u16,
         results: Vec<CompareResult>,
         speed: Speed,
     ) -> (Vec<String>, String) {
-        let mut plan = ComparePlan { brief, speed, ..plan(results.len(), 1) };
+        let mut plan = ComparePlan { details, speed, ..plan(results.len(), 1) };
         // A file that can't be read has no method on its line either.
         for (line, result) in plan.lines.iter_mut().skip(1).zip(&results) {
             if let Line::Request { method, .. } = line {
@@ -1692,12 +1695,12 @@ mod tests {
         (finals, String::from_utf8(out).unwrap())
     }
 
-    /// Task #353 (T5): without `--brief` a row that differs says how much,
-    /// and every row has under it what it had: what differs, each side's
+    /// Task #353 (T5): without `--details none` a row that differs says how
+    /// much, and every row has under it what it had: what differs, each side's
     /// failed checks or send error, the rest of a broken file's message.
     #[test]
     fn rows_print_with_their_lines_under_them() {
-        let (finals, _) = run_of(false, 100, troubled());
+        let (finals, _) = run_of(Details::Summary, 100, troubled());
         assert_eq!(
             finals,
             [
@@ -1715,12 +1718,12 @@ mod tests {
         );
     }
 
-    /// Task #353 (T1, T3, T12): with `--brief` the rows print for good
+    /// Task #353 (T1, T3, T12): with `--details none` the rows print for good
     /// with nothing under them, a line a request, and the finish is the
     /// one without it.
     #[test]
-    fn brief_prints_the_rows_alone() {
-        let (finals, text) = run_of(true, 100, troubled());
+    fn details_none_prints_the_rows_alone() {
+        let (finals, text) = run_of(Details::None, 100, troubled());
         assert_eq!(
             finals,
             [
@@ -1735,7 +1738,7 @@ mod tests {
             assert!(!text.contains(hidden), "{hidden}: {text:?}");
         }
         let finish = |text: &str| text[text.find(" FAIL ").expect(text)..].to_string();
-        assert_eq!(finish(&text), finish(&run_of(false, 100, troubled()).1));
+        assert_eq!(finish(&text), finish(&run_of(Details::Summary, 100, troubled()).1));
         assert!(finish(&text).contains("4 requests · 0 passed · 4 failed"), "{text:?}");
     }
 
@@ -1743,28 +1746,28 @@ mod tests {
     /// all for size or pushing anything"), but for #361's shift (you: "maybe
     /// we could move the center line over just a bit too if there is room"):
     /// without width to spare the rows' layout is the same with a column
-    /// header of long values as with short ones, with `--brief` or without
+    /// header of long values as with short ones, with `--details none` or without
     /// (#356). With it, the rows' cells move right by what side A's value
-    /// needs, here 5 columns, and nothing else changes. `--brief` has less
+    /// needs, here 5 columns, and nothing else changes. `--details none` has less
     /// to spare: a row's description is on no other line.
     #[test]
     fn the_column_header_moves_the_rows_only_into_spare_width() {
         let full = [(56, 0), (60, 0), (73, 0), (75, 2), (80, 5), (120, 5)];
-        let brief = [(56, 0), (60, 0), (80, 0), (104, 0), (106, 2), (120, 5)];
-        for (brief, widths) in [(false, full), (true, brief)] {
+        let alone = [(56, 0), (60, 0), (80, 0), (104, 0), (106, 2), (120, 5)];
+        for (details, widths) in [(Details::Summary, full), (Details::None, alone)] {
             for (cols, moved) in widths {
                 let mut out = Vec::new();
                 let mut short = live(&mut out, false, cols, 24);
-                short.begin(&ComparePlan { brief, ..plan(3, 1) });
+                short.begin(&ComparePlan { details, ..plan(3, 1) });
                 let width = usize::from(cols);
                 let layout = short.layout(width);
                 let head = short.columns(layout, width);
                 let row = paint(&short.row(1, layout, Instant::now()), false);
-                assert_eq!(divider(&paint(&head[0], false)), divider(&row), "{brief} {cols}");
+                assert_eq!(divider(&paint(&head[0], false)), divider(&row), "{details:?} {cols}");
                 // Long values on both sides.
                 let mut out = Vec::new();
                 let mut long = live(&mut out, false, cols, 24);
-                let mut plan = ComparePlan { brief, ..plan(3, 1) };
+                let mut plan = ComparePlan { details, ..plan(3, 1) };
                 let names = ["staging-eu-west-blue-a-long-one", "staging-eu-west-green-a-long-one"];
                 plan.envs = names.map(|name| Some(name.to_string()));
                 plan.labels = names.map(str::to_string);
@@ -1774,18 +1777,18 @@ mod tests {
                 let (name, cells) = row.split_at(row.find("  ·  ").unwrap());
                 assert_eq!(long_row, format!("{name}{}{cells}", " ".repeat(moved)), "{cols}");
                 let head = paint(&long.columns(layout, width)[0], false);
-                assert_eq!(divider(&head), divider(&long_row), "{brief} {cols}");
+                assert_eq!(divider(&head), divider(&long_row), "{details:?} {cols}");
             }
         }
     }
 
-    /// #361: without `--brief` the shift may take a description's room:
-    /// what the row leaves out is under it. With `--brief` nothing is, and
+    /// #361: without `--details none` the shift may take a description's room:
+    /// what the row leaves out is under it. With `--details none` nothing is, and
     /// the description keeps what room it had.
     #[test]
     fn a_shift_cuts_only_a_description_said_under_its_row() {
-        let run = |brief: bool| {
-            let mut plan = ComparePlan { brief, ..plan(1, 1) };
+        let run = |details: Details| {
+            let mut plan = ComparePlan { details, ..plan(1, 1) };
             let names = ["customer-portal-staging-blue", "customer-portal-staging-green"];
             plan.envs = names.map(|name| Some(name.to_string()));
             plan.labels = names.map(str::to_string);
@@ -1798,8 +1801,8 @@ mod tests {
         };
         let mut full = vec!["main".to_string(), row("  ", "status, 1 he…")];
         full.extend(differing_under(1));
-        assert_eq!(run(false), full);
-        assert_eq!(run(true), ["main".to_string(), row("", "status, 1 head…")]);
+        assert_eq!(run(Details::Summary), full);
+        assert_eq!(run(Details::None), ["main".to_string(), row("", "status, 1 head…")]);
     }
 
     /// #361: a terminal made wider mid-run can move the rows' `│`: into
@@ -1810,16 +1813,16 @@ mod tests {
     fn a_wider_terminal_that_moves_the_bar_brings_the_copy() {
         use std::cell::Cell;
         use std::rc::Rc;
-        for (brief, from, to, bars) in [
-            (true, 100, 120, [Some(34), Some(36)]),
-            (false, 73, 120, [Some(34), Some(36)]),
-            (false, 57, 65, [Some(32), Some(34)]),
-            (false, 50, 73, [None, Some(34)]),
-            (false, 75, 120, [Some(36), Some(36)]),
-            (true, 80, 104, [Some(34), Some(34)]),
+        for (details, from, to, bars) in [
+            (Details::None, 100, 120, [Some(34), Some(36)]),
+            (Details::Summary, 73, 120, [Some(34), Some(36)]),
+            (Details::Summary, 57, 65, [Some(32), Some(34)]),
+            (Details::Summary, 50, 73, [None, Some(34)]),
+            (Details::Summary, 75, 120, [Some(36), Some(36)]),
+            (Details::None, 80, 104, [Some(34), Some(34)]),
         ] {
-            let at = format!("{brief} {from} to {to}");
-            let mut plan = ComparePlan { brief, ..plan(6, 1) };
+            let at = format!("{details:?} {from} to {to}");
+            let mut plan = ComparePlan { details, ..plan(6, 1) };
             let names = ["customer-portal-staging-blue", "customer-portal-staging-green"];
             plan.envs = names.map(|name| Some(name.to_string()));
             plan.labels = names.map(str::to_string);
@@ -1857,8 +1860,8 @@ mod tests {
     /// the finish: nothing that lands moves it.
     #[test]
     fn a_shifted_bar_is_in_one_column_all_run_long() {
-        for brief in [false, true] {
-            let mut plan = ComparePlan { brief, ..plan(30, 3) };
+        for details in [Details::Summary, Details::None] {
+            let mut plan = ComparePlan { details, ..plan(30, 3) };
             // The deeper rows' lead is 16: without the shift the `│` would
             // be in column 36.
             let names = ["customer-portal-staging-blue-x", "customer-portal-staging-green"];
@@ -1891,17 +1894,17 @@ mod tests {
         }
     }
 
-    /// Task #353 (T3a, T11): with `--brief` a row printed for good never
+    /// Task #353 (T3a, T11): with `--details none` a row printed for good never
     /// wraps, and the rows' columns line up. On a terminal too narrow, a
     /// row gives up its description, then every row's name is shortened
     /// alike, then side B's cells are left out. With no time column (#355):
     /// the one that goes first is in [`rows_line_up_at_every_width`].
-    /// Without `--brief` the rows are the same (#356), and the lines under
+    /// Without `--details none` the rows are the same (#356), and the lines under
     /// them follow whole.
     #[test]
-    fn brief_rows_are_a_table_on_a_narrow_terminal() {
-        let run_of = |brief, cols, results| run_at(brief, cols, results, Speed::Off);
-        let (finals, text) = run_of(true, 60, troubled());
+    fn rows_alone_are_a_table_on_a_narrow_terminal() {
+        let run_of = |details, cols, results| run_at(details, cols, results, Speed::Off);
+        let (finals, text) = run_of(Details::None, 60, troubled());
         assert_eq!(
             finals,
             [
@@ -1916,11 +1919,11 @@ mod tests {
         for line in &finals {
             assert!(text.contains(&format!("{line}\r\n")), "{line:?}: {text:?}");
         }
-        let (finals, _) = run_of(true, 65, troubled());
+        let (finals, _) = run_of(Details::None, 65, troubled());
         assert_eq!(finals[1], "  ✗ GET    req-00  ✓ 200  120 ms  │ ✓ 200  120 ms   differs  5 f…");
         // Too narrow for the names: every row's is shortened, the one that
         // had room to spare too, so each side's cell keeps its column.
-        let (finals, text) = run_of(true, 56, troubled());
+        let (finals, text) = run_of(Details::None, 56, troubled());
         assert_eq!(
             finals,
             [
@@ -1937,7 +1940,7 @@ mod tests {
             assert!(!text.contains(whole), "{whole}: {text:?}");
         }
         for cols in 20..=70 {
-            let (finals, _) = run_of(true, cols, troubled());
+            let (finals, _) = run_of(Details::None, cols, troubled());
             assert_eq!(finals.len(), 5, "{cols}: {finals:#?}");
             for line in &finals {
                 assert!(cells(line) <= usize::from(cols), "{cols}: {line:?}");
@@ -1948,7 +1951,7 @@ mod tests {
         }
         // Narrower than the floor and both sides' cells: side B's are left
         // out, and the names have their room back.
-        let (finals, text) = run_of(true, 50, troubled());
+        let (finals, text) = run_of(Details::None, 50, troubled());
         assert_eq!(
             finals[1..],
             [
@@ -1959,7 +1962,7 @@ mod tests {
             ]
         );
         assert_eq!(top(&text), [OWN_HEADER, "hidden for width: v2"]);
-        let (finals, _) = run_of(true, 40, troubled());
+        let (finals, _) = run_of(Details::None, 40, troubled());
         assert_eq!(
             finals[1..],
             [
@@ -1974,8 +1977,8 @@ mod tests {
         // file's row cut short has its message's first line under it too.
         let message = "main/req-03.toml: TOML parse error";
         for cols in 20..=100 {
-            let (brief, _) = run_of(true, cols, troubled());
-            let (full, _) = run_of(false, cols, troubled());
+            let (alone, _) = run_of(Details::None, cols, troubled());
+            let (full, _) = run_of(Details::Summary, cols, troubled());
             let first = format!("      {message}");
             let mut under = vec![
                 "      body differs at .v (and 4 more)",
@@ -1983,22 +1986,22 @@ mod tests {
                 "      v2: check failed: status 404, expected 200",
                 "      v2: connection refused",
             ];
-            if !brief[4].ends_with(message) {
+            if !alone[4].ends_with(message) {
                 under.push(&first);
             }
             under.push("      at line 1");
             let (lines_under, rows): (Vec<String>, Vec<String>) =
                 full.into_iter().partition(|line| under.contains(&line.as_str()));
-            assert_eq!(rows, brief, "{cols}");
+            assert_eq!(rows, alone, "{cols}");
             assert_eq!(lines_under, under, "{cols}");
         }
         // The row that was whole at 56 columns is cut at 50.
-        let (full, _) = run_of(false, 56, troubled());
+        let (full, _) = run_of(Details::Summary, 56, troubled());
         assert_eq!(
             full[full.len() - 2..],
             ["  !        re…  main/req-03.toml: TOML parse error", "      at line 1"]
         );
-        let (full, _) = run_of(false, 50, troubled());
+        let (full, _) = run_of(Details::Summary, 50, troubled());
         assert_eq!(
             full[full.len() - 3..],
             [
@@ -2010,7 +2013,7 @@ mod tests {
     }
 
     /// Requests at three depths, an `OPTIONS` one among them, two differing
-    /// and two matching: a [`plan`] with `--brief` and no time column
+    /// and two matching: a [`plan`] with `--details none` and no time column
     /// (#355), and their results.
     fn deep_run() -> (ComparePlan, Vec<CompareResult>) {
         deep_run_at(Speed::Off)
@@ -2033,7 +2036,7 @@ mod tests {
             Line::Folder { depth: 2, name: "admin".into() },
             request(3, 3, Method::Get),
         ];
-        let plan = ComparePlan { lines, brief: true, speed, ..plan(4, 1) };
+        let plan = ComparePlan { lines, details: Details::None, speed, ..plan(4, 1) };
         (plan, vec![differing(0), matched(1), matched(2), differing(3)])
     }
 
@@ -2048,7 +2051,7 @@ mod tests {
         ["status", "header x-a", "body"].map(|what| format!("{indent}{what} differs")).into()
     }
 
-    /// Task #353 (T11), review round 3: with `--brief`, rows at three
+    /// Task #353 (T11), review round 3: with `--details none`, rows at three
     /// depths and an `OPTIONS` row line up at every width from 20 to 100,
     /// for each time column (#355): each is one line no wider than the
     /// terminal; side A's cells, the `│` and side B's cells, the time
@@ -2058,14 +2061,14 @@ mod tests {
     /// with names this short the time column goes before any is shortened
     /// (#356 round 2: longer ones are shortened first); and the
     /// note is there exactly when a column is left out, naming it. Without
-    /// `--brief` (#356) the rows and the column header are the same at
+    /// `--details none` (#356) the rows and the column header are the same at
     /// every width, and each row that differs has its lines under it,
     /// whole.
     #[test]
     fn rows_line_up_at_every_width() {
         for speed in Speed::ALL {
             let (plan, results) = deep_run_at(speed);
-            let full = ComparePlan { brief: false, ..deep_run_at(speed).0 };
+            let full = ComparePlan { details: Details::Summary, ..deep_run_at(speed).0 };
             for cols in 20..=100u16 {
                 let at = format!("{speed:?} at {cols}");
                 let (finals, text) = run_plan(&plan, cols, results.clone());
@@ -2189,16 +2192,16 @@ mod tests {
     }
 
     /// #356: a finished row in the band, behind one still going, is the
-    /// line it prints for good, at every width, with `--brief` or without,
+    /// line it prints for good, at every width, with `--details none` or without,
     /// for each time column: nothing shifts when it is printed.
     #[test]
     fn a_finished_row_prints_as_the_band_drew_it() {
-        for brief in [false, true] {
+        for details in [Details::Summary, Details::None] {
             for speed in Speed::ALL {
                 let (plan, results) = deep_run_at(speed);
-                let plan = ComparePlan { brief, ..plan };
+                let plan = ComparePlan { details, ..plan };
                 for cols in 20..=100u16 {
-                    let at = format!("{brief} {speed:?} at {cols}");
+                    let at = format!("{details:?} {speed:?} at {cols}");
                     let mut out = Vec::new();
                     let mut live = live(&mut out, false, cols, 24);
                     live.begin(&plan);

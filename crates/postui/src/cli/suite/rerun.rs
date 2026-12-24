@@ -5,7 +5,7 @@
 //! app has saved; a setting at the command line's own default is left out.
 //! It is one line whatever the values hold, quoted for a POSIX shell.
 
-use super::compare::{self, CompareOpts, Speed};
+use super::compare::{self, CompareOpts, Details, Speed};
 use super::{Which, set_up};
 use crate::cli::run::RunOpts;
 use crate::cli::{DEFAULT_TIMEOUT, Global};
@@ -108,18 +108,17 @@ impl Rerun<'_> {
         if let Some(speed) = self.compare.map(|c| c.speed).filter(|s| *s != Speed::default()) {
             words.plain("--speed", speed.as_str());
         }
+        if let Some(d) = self.compare.map(|c| c.details).filter(|d| *d != Details::default()) {
+            words.plain("--details", d.as_str());
+        }
         if a.timeout != Some(DEFAULT_TIMEOUT) {
             words.plain("--timeout", &a.timeout.map_or(0, |t| t.as_secs()).to_string());
         }
         if let Some(output) = self.output {
             words.value("--output", &output.to_string_lossy(), "output");
         }
-        let switches = [
-            ("--brief", self.compare.is_some_and(|c| c.brief)),
-            ("--plain", self.plain),
-            ("--show-secrets", a.show_secrets),
-            ("--json", self.g.json),
-        ];
+        let switches =
+            [("--plain", self.plain), ("--show-secrets", a.show_secrets), ("--json", self.g.json)];
         let on = switches.iter().filter(|(_, on)| *on).map(|(name, _)| name.to_string());
         words.words.extend(on);
         words.words.join(" ")
@@ -289,7 +288,7 @@ mod tests {
         let compare = compare.as_ref().map(|c| {
             let mut names = c.one_side_vars.clone();
             names.sort();
-            (c.strictness, sorted(&c.b), names, c.speed, c.brief)
+            (c.strictness, sorted(&c.b), names, c.speed, c.details)
         });
         format!("{:#?}", (g, which, sorted(opts), compare, output, jobs, plain))
     }
@@ -311,7 +310,7 @@ mod tests {
             &["--env", "v1", "--against", "v2"],
             &["--env", "v1", "--against", "v1"],
             &["--compare", "exact"],
-            &["--compare", "shape", "--brief", "--speed", "none"],
+            &["--compare", "shape", "--details", "none", "--speed", "none"],
             &["--env", "v1", "--against", "v2", "--compare", "shape", "--speed", "both"],
             &[
                 "--against",
@@ -362,8 +361,12 @@ mod tests {
         );
         // One environment: `--compare` is what makes it a compare run.
         assert_eq!(
-            line(&["--compare", "exact", "--select-a", "r=e", "--select-b", "r=w", "--brief"]),
-            "postui suite --compare exact --select-a r=e --select-b r=w --brief"
+            line(&["--compare=exact", "--select-a=r=e", "--select-b=r=w", "--details=none"]),
+            "postui suite --compare exact --select-a r=e --select-b r=w --details none"
+        );
+        assert_eq!(
+            line(&["--compare", "exact", "--details", "summary"]),
+            "postui suite --compare exact"
         );
     }
 

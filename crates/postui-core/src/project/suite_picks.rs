@@ -28,9 +28,10 @@ pub struct SuitePicks {
     /// default, and for an ordinary run (task #355).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub speed: Option<String>,
-    /// A compare run's `--brief`: its Details row at `hidden`.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub brief: bool,
+    /// A compare run's `--details`, as the flag spells it; none for the
+    /// default, and for an ordinary run (task #370).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub details: Option<String>,
     /// Side A, or an ordinary run's one side.
     pub a: SuiteSide,
     /// Side B, of a compare run.
@@ -87,7 +88,7 @@ mod tests {
             space: Some("auth".into()),
             jobs: Some(3),
             speed: Some("both".into()),
-            brief: true,
+            details: Some("list".into()),
             a: side("dev", &[("region", "east"), ("customer", "acme")]),
             b: Some(side("qa", &[("region", "west")])),
         }
@@ -102,7 +103,7 @@ mod tests {
         Project::write_suite_picks(dir.path(), &compare_run()).unwrap();
         assert_eq!(
             read(&dir, ".postui/suite.toml").unwrap(),
-            "compare = \"shape\"\nspace = \"auth\"\njobs = 3\nspeed = \"both\"\nbrief = true\n\n\
+            "compare = \"shape\"\nspace = \"auth\"\njobs = 3\nspeed = \"both\"\ndetails = \"list\"\n\n\
              [a]\nenvironment = \"dev\"\n\n\
              [a.selections]\nregion = \"east\"\ncustomer = \"acme\"\n\n[b]\n\
              environment = \"qa\"\n\n[b.selections]\nregion = \"west\"\n"
@@ -110,7 +111,7 @@ mod tests {
         assert_eq!(Project::read_suite_picks(dir.path()).unwrap(), Some(compare_run()));
         // A later run replaces it whole: an ordinary one has no `compare`,
         // no `space` for all of them, no `speed`, no side B and no
-        // `brief`.
+        // `details`.
         let ordinary = SuitePicks { jobs: Some(1), a: side("dev", &[]), ..SuitePicks::default() };
         Project::write_suite_picks(dir.path(), &ordinary).unwrap();
         let text = read(&dir, SUITE_TOML).unwrap();
@@ -151,12 +152,14 @@ mod tests {
         assert_eq!(read(&dir, SUITE_TOML).as_deref(), Some("jobs = \"many\"\n"));
     }
 
-    /// A key this build doesn't know (a later one's) is passed over.
+    /// A key this build doesn't know (a later one's, or the `brief` of a
+    /// development build before #370) is passed over.
     #[test]
     fn an_unknown_key_is_passed_over() {
         let (dir, _p) = fixture();
         std::fs::create_dir_all(dir.path().join(LOCAL_DIR)).unwrap();
-        std::fs::write(dir.path().join(SUITE_TOML), "later = true\njobs = 2\n").unwrap();
+        std::fs::write(dir.path().join(SUITE_TOML), "later = true\nbrief = true\njobs = 2\n")
+            .unwrap();
         let picks = Project::read_suite_picks(dir.path()).unwrap().unwrap();
         assert_eq!(picks, SuitePicks { jobs: Some(2), ..SuitePicks::default() });
     }

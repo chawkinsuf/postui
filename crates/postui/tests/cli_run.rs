@@ -1795,11 +1795,11 @@ fn suite_compare_plain_text() {
     let total = text.lines().find(|line| line.ends_with("  total")).unwrap();
     assert_eq!(untimed(total), [["#", "ms", "#", "ms", "total"]], "{text}");
 
-    // Task #353: `--brief` prints the rows alone, on stdout and in `-o`'s
-    // file; the totals are as they were.
-    let file = home.path().join("brief.out");
-    let brief = ["suite", "-p", s(&root), "--env", "v1", "--against", "v2", "--brief"];
-    let out = home.run(&[&brief[..], &["--plain", "-o", s(&file)]].concat());
+    // Task #353, #370: `--details none` prints the rows alone, on stdout and
+    // in `-o`'s file; the totals are as they were.
+    let file = home.path().join("alone.out");
+    let alone = ["suite", "-p", s(&root), "--env", "v1", "--against", "v2", "--details", "none"];
+    let out = home.run(&[&alone[..], &["--plain", "-o", s(&file)]].concat());
     assert_eq!(out.status.code(), Some(1), "{out:?}");
     assert_eq!(std::fs::read(&file).unwrap(), out.stdout);
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
@@ -1811,10 +1811,10 @@ fn suite_compare_plain_text() {
     assert!(text.contains("\n2 requests, 1 passed, 1 failed, "), "{text}");
     // An ordinary run has no such rows: a mistake, and nothing is sent.
     let sent = a.seen().len();
-    let out = home.run(&["suite", "-p", s(&root), "--env", "v1", "--brief"]);
+    let out = home.run(&["suite", "-p", s(&root), "--env", "v1", "--details", "none"]);
     assert_eq!(out.status.code(), Some(2), "{out:?}");
     let said = String::from_utf8_lossy(&out.stderr).into_owned();
-    assert!(said.contains("--brief needs a compare run: give --against or --compare"), "{said}");
+    assert!(said.contains("--details needs a compare run: give --against or --compare"), "{said}");
     assert_eq!(a.seen().len(), sent);
 
     // Side B given v1's path: every request matches.
@@ -1884,20 +1884,20 @@ fn suite_compare_json() {
     assert_eq!(v["totals"]["failed"], 1);
     assert_eq!(v["totals"]["compared_requests"], 2);
 
-    // Task #353: `--brief` is for the rows; the JSON keeps every difference
-    // and gains nothing.
-    let out =
-        home.run_json(&["suite", "-p", s(&root), "--env", "v1", "--against", "v2", "--brief"]);
+    // Task #353, #370: `--details` is for the text; the JSON keeps every
+    // difference and gains nothing.
+    let args = ["suite", "-p", s(&root), "--env", "v1", "--against", "v2", "--details", "none"];
+    let out = home.run_json(&args);
     assert_eq!(out.status.code(), Some(1), "{out:?}");
-    let brief = json(&out);
+    let alone = json(&out);
     let diff_of = |v: &serde_json::Value| {
         let results = v["results"].as_array().unwrap();
         results.iter().find(|r| r["request"] == "main/diff").unwrap().clone()
     };
-    assert_eq!(diff_of(&brief)["differences"], diff_of(&v)["differences"]);
+    assert_eq!(diff_of(&alone)["differences"], diff_of(&v)["differences"]);
     let keys = |v: &serde_json::Value| v.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
-    assert_eq!(keys(&brief), keys(&v));
-    assert_eq!(keys(&diff_of(&brief)), keys(&diff_of(&v)));
+    assert_eq!(keys(&alone), keys(&v));
+    assert_eq!(keys(&diff_of(&alone)), keys(&diff_of(&v)));
 
     let out = home.run_json(&["suite", "-p", s(&root), "--env", "v1", "--compare", "shape"]);
     let v = json(&out);

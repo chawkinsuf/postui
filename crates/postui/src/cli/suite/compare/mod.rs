@@ -6,10 +6,12 @@
 //! Every string in it has been through both sides' masks (§5).
 
 mod board;
+mod details;
 mod live;
 mod paint;
 mod speed;
 
+pub use details::Details;
 pub(in crate::cli) use live::CompareLive;
 pub use speed::Speed;
 use speed::{Faster, FasterCounts, Times};
@@ -57,8 +59,8 @@ pub struct CompareOpts {
     /// `--speed`: what the rows and the finish show of the two times
     /// (#355). The JSON has its own and ignores it.
     pub speed: Speed,
-    /// `--brief`: the rows only, nothing under them (task #353).
-    pub brief: bool,
+    /// `--details`: what goes under the rows (#370). The JSON ignores it.
+    pub details: Details,
 }
 
 /// What a compare run is about to do, for a [`CompareWatch`]. Every string
@@ -89,8 +91,8 @@ pub(in crate::cli) struct ComparePlan {
     pub changed: Vec<(String, String)>,
     pub lines: Vec<Line>,
     pub total: usize,
-    /// `--brief`: nothing goes under a row.
-    pub brief: bool,
+    /// What goes under a row (#370).
+    pub details: Details,
 }
 
 /// One request of a compare run: each side's result, as an ordinary run
@@ -484,7 +486,7 @@ pub async fn compare_suite(
         changed,
         lines: nested(&sa.project, &spaces).into_iter().map(|line| masked(line, &mask)).collect(),
         total: n,
-        brief: compare.brief,
+        details: compare.details,
     };
     watch.begin(&plan);
 
@@ -605,7 +607,7 @@ pub async fn compare_suite(
         warnings,
         output_file: None,
         labels,
-        brief: compare.brief,
+        details: compare.details,
         write_failed: false,
         cancelled,
     };
@@ -680,10 +682,10 @@ pub struct CompareReport {
     output_file: Option<PathBuf>,
     #[serde(skip)]
     labels: [String; 2],
-    /// `--brief`: the text has nothing under its rows. The JSON is the same
-    /// with it or without.
+    /// What the text has under its rows. The JSON is the same with every
+    /// value (#370, D7).
     #[serde(skip)]
-    brief: bool,
+    details: Details,
     /// `-o` could not be written (a warning says so): the run failed.
     #[serde(skip)]
     write_failed: bool,
@@ -785,8 +787,8 @@ impl Reported for CompareReport {
 
     /// A heading, each side's label over its columns, a row a request (each
     /// side's status and time, whether the two match, method, slug, and how
-    /// much differs) with what failed or differs under it unless `--brief`,
-    /// the total row (#363), the totals, and where `-o` wrote it (§12).
+    /// much differs) with what `--details` puts under it, the total row
+    /// (#363), the totals, and where `-o` wrote it (§12).
     fn text(&self) -> String {
         let environment =
             |side: &SideOf| side.environment.as_deref().unwrap_or("(none)").to_string();
@@ -806,9 +808,9 @@ impl Reported for CompareReport {
             out.push_str(&format!("  jobs {}", self.jobs));
         }
         out.push('\n');
-        // `--brief`: the rows alone (task #353).
-        let under = |r: &CompareResult| {
-            if self.brief { String::new() } else { r.under(&self.labels).join("\n") }
+        let under = |r: &CompareResult| match self.details {
+            Details::None => String::new(),
+            _ => r.under(&self.labels).join("\n"),
         };
         let unders: Vec<String> = self.results.iter().map(under).collect();
         let status =
@@ -930,7 +932,7 @@ mod tests {
             against: Some(env.to_string()),
             selects_b: vec![],
             speed: Speed::Off,
-            brief: false,
+            details: Details::Summary,
         }
     }
 
@@ -1764,15 +1766,16 @@ mod tests {
         assert_eq!(totals.faster, FasterCounts { a: 1, b: 1, same: 1 });
     }
 
-    /// Task #353 (T1, T3, T8): with `--brief` the plain text is the rows
-    /// alone, a line a request: no difference, failed check, send error or
-    /// broken file's message under them. The JSON is the one without it.
+    /// Task #353 (T1, T3, T8), #370 (D2): with `--details none` the plain
+    /// text is the rows alone, a line a request: no difference, failed
+    /// check, send error or broken file's message under them. The JSON is
+    /// the one without it.
     #[tokio::test]
-    async fn brief_text_is_the_rows_alone_and_the_json_is_unchanged() {
+    async fn details_none_is_the_rows_alone_and_the_json_is_unchanged() {
         let dir = tempfile::tempdir().unwrap();
         let _servers = pass_table(dir.path()).await;
-        let brief = CompareOpts { brief: true, ..against("v2") };
-        let report = timed(run(dir.path(), &opts("v1"), &brief, 2, &mut QuietCompare).await);
+        let none = CompareOpts { details: Details::None, ..against("v2") };
+        let report = timed(run(dir.path(), &opts("v1"), &none, 2, &mut QuietCompare).await);
         assert_eq!(
             report.text(),
             "suite  environment v1 / v2  space (all)  compare exact  jobs 2\n\
@@ -1792,7 +1795,7 @@ mod tests {
         // A file that can't be read and a request one side can't send.
         put(dir.path(), "requests/main/e_broken.toml", "nope = [");
         put(dir.path(), "requests/main/f_unsent.toml", "method = \"GET\"\nurl = \"{{nope}}/x\"\n");
-        let report = run(dir.path(), &opts("v1"), &brief, 1, &mut QuietCompare).await;
+        let report = run(dir.path(), &opts("v1"), &none, 1, &mut QuietCompare).await;
         let text = report.text();
         // Past the heading and the side labels' line (#354).
         let rows: Vec<&str> = text.lines().skip(2).take_while(|line| !line.is_empty()).collect();
