@@ -4,8 +4,7 @@
 //! is not masked here: it prints as the TUI shows it (`prepare`'s display
 //! forms). A secret the server sends back re-encoded or escaped is not caught.
 
-use postui_core::jq::JqDocument;
-use postui_core::jq::diff::json_secret;
+use postui_core::jq::diff::{SecretPart, secret_parts};
 use postui_core::prepare::SECRET_MASK;
 use postui_core::project::Project;
 use postui_core::varmodel::VarMeta;
@@ -47,8 +46,8 @@ impl Mask {
     /// The secrets that are JSON themselves, for a comparison, which prints
     /// a body's values one by one: no part of one is its text, so
     /// [`Mask::apply`] would leave the parts.
-    pub fn json_secrets(&self) -> Vec<JqDocument> {
-        self.values.iter().filter_map(|value| json_secret(value)).collect()
+    pub fn json_secrets(&self) -> Vec<SecretPart> {
+        self.values.iter().flat_map(|value| secret_parts(value)).collect()
     }
 
     /// `text` with every secret value replaced by `SECRET_MASK`: one pass,

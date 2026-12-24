@@ -80,7 +80,7 @@ two found (`json_diff_ng`, `serde_json_diff`) last released in 2024 and
 | D11 | `--details diff` with `--compare shape` is a usage error that names `list` | mine (approved) |
 | D12 | A body whose diff takes over 5 seconds is printed as `list`, with a line saying so. The 5 seconds have no flag | mine (approved) |
 | D13 | Secrets are masked value by value before JSON escaping, and never affect what counts as different | mine (approved) |
-| D13a | A secret that is itself a JSON array or object is masked whole wherever a body has an equal value (Masking, below) | mine, 2026-12-24, review round 1 |
+| D13a | A secret that is itself a JSON array or object is masked whole wherever a body has an equal value, and each value in it wherever a body has an equal one under the same key (Masking, below) | mine, 2026-12-24, review rounds 1 and 2 |
 | D13b | At most `--jobs` comparisons run at once; the rest wait, and the sends don't wait for them (Size and memory, below) | mine, 2026-12-24, review round 1 |
 | D14 | `suite -i`'s Details row offers `none`, `summary`, `list`, `diff`; `diff` only while Compare is at `exact`. It is remembered; the limit isn't | mine (approved) |
 
@@ -236,26 +236,37 @@ The diff compares the real values and prints the masked ones. A token that
 differs on the two sides prints as `-` and `+` lines that both read `●●●●●●`,
 which says that it differs without saying what it is.
 
-*2026-12-24, review round 1 (mine):* a secret can be JSON itself, a service
-account's key for example. Sent back as an object, its parts are values of
-their own, and none of them is the secret's text. So an array or object
-equal to such a secret, by jq's `==`, is written as one `●●●●●●`, in `diff`
-one line. Where the comparison goes into it, because the two sides differ
-there, each value it finds is written as `●●●●●●` too, on both sides. The
-paths still name its keys, and the counts don't change. This holds for
-`list`, `diff` and `--json`. Masking each of its parts everywhere was turned
-down: `true` or a common word in one would be masked all over the report.
+*2026-12-24, review rounds 1 and 2 (mine):* a secret can be JSON itself, a
+service account's key for example. Sent back as an object, its parts are
+values of their own, and none of them is the secret's text. So a value in a
+body is written as one `●●●●●●`, in `diff` one line, when it equals, by jq's
+`==`, the whole of such a secret, or a value in it that is under the same
+key. The items of an array count as under the array's key, and what a
+secret has under no key, such as the items of a secret that is an array, is
+hidden under any. `null`, `true`, `false` and anything empty in a secret
+give nothing away and are not hidden. Each side is judged by itself, so a
+key the server added or a skip path removed leaves the rest hidden. The
+counts don't change. This holds for `list`, `diff` and `--json`.
+
+Round 1 hid only the whole, and what stood opposite it on the other side; a
+changed copy printed in `diff`, and after a skip path in all three.
+Hiding each part under any key was turned down: a common word in a secret
+would be masked all over the report. With the key, the cost is that a
+body's own `"region": "eu-west-1"` is masked when a JSON secret holds that
+same pair.
+
+A key is masked before it goes into a path, where a `"` or `\` in it is
+escaped (round 2, mine). Before, such a secret printed in the paths.
 
 What stays open:
 
-- A part of a JSON secret somewhere else in a body, or the object with a key
-  added, changed or skipped, is not the secret's value and prints, unless
-  `list` or `--json` has it opposite the secret itself.
+- A value of a JSON secret that the server gives under another key, or
+  changes, prints, as any secret the server transforms does. So do the
+  secret's keys, when the object isn't the whole secret.
 - Text that isn't JSON is masked whole before it is diffed, since a secret
   may span lines. If only the secrets differ, the report says
   `the bodies differ only in masked values`. If something else differs too,
   the difference in the secret isn't mentioned.
-- In a path, a key holding an escaped secret is masked as today.
 - Other data in the responses prints as it came, so it ends up in the
   scrollback or the `-o` file, and in larger amounts than before.
 
@@ -360,8 +371,8 @@ two earlier specs get a dated note pointing here.
 | The `@@` line | One path when the sides agree; both when they differ; a stream, a whole value added to it; an object and an array only one side has; text lines |
 | D11, D14 | The error; the form's row when Compare moves to `shape` and back |
 | D12 | A deadline already passed gives the list and the note |
-| D13 | A secret with `"` and `\` in a value, a key and a number, in `list`, `diff` and `--json`; two secrets that differ; a secret over two lines of a text body |
-| D13a | A JSON secret echoed as an object, spaced and ordered otherwise, on one side, on both alike, and on both with one part different, in `list`, `diff` and `--json` |
+| D13 | A secret with `"` and `\` in a value, a key and a number, in `list`, `diff` and `--json`; the same in a key in the paths, `shape`'s and the `@@` line's too; two secrets that differ; a secret over two lines of a text body |
+| D13a | A JSON secret echoed as an object, spaced and ordered otherwise, on one side, on both alike, and on both with one part different, in `list`, `diff` and `--json`; with a key added, with one skipped, and a part of it elsewhere; the same value under another key stays |
 | D13b | Three slow comparisons at `--jobs 1` take the time of three, and every send lands before the first is over |
 | `-i` | `suite.toml` with `details`, with `brief = true`, with an unknown word; the printed command read back gives the same run |
 
@@ -381,7 +392,8 @@ Not named when the spec was approved:
 3. Paths, not line numbers, on the `@@` line.
 4. Text that isn't JSON is masked before it is diffed.
 5. `--details-limit` without `list` or `diff` is an error (D6a).
-6. A secret that is itself JSON is masked whole (D13a).
+6. A secret that is itself JSON is masked whole, and in parts under the same
+   keys (D13a).
 7. At most `--jobs` comparisons at once, without holding the sends (D13b).
 
 Mine (approved), 2026-12-24, after going through them with the user:

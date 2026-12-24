@@ -47,9 +47,10 @@ impl Writer<'_> {
     ) -> Result<(), NoDiff> {
         let stream = is_stream(a, b);
         let view = self.view;
-        let (a, b) = (lines(a, view.masks()), lines(b, view.masks()));
-        let (mut in_a, mut in_b) = (Places::new(&a, stream), Places::new(&b, stream));
-        let text = |line: &Line| escaped(&(view.mask)(&line.text(view.masks())));
+        let mask = view.masks();
+        let (a, b) = (lines(a, mask), lines(b, mask));
+        let (mut in_a, mut in_b) = (Places::new(&a, stream, mask), Places::new(&b, stream, mask));
+        let text = |line: &Line| escaped(&(view.mask)(&line.text(mask)));
         let mut place = |side, at| match side {
             Side::A => in_a.at(at),
             Side::B => in_b.at(at),
@@ -411,7 +412,8 @@ mod tests {
     #[test]
     fn a_secret_that_is_json_is_one_line_of_a_diff() {
         let secrets = [r#"{"id":"svc","key":-0.0}"#, r#"{"id":"svc","key":"wxyz"}"#]
-            .map(|text| jq::diff::json_secret(text).unwrap());
+            .map(jq::diff::secret_parts)
+            .concat();
         let no = headers(&[]);
         let diff = |a: &str, b: &str| -> Vec<String> {
             let view = View {
@@ -445,6 +447,30 @@ mod tests {
                 "  }"
             ]
         );
+        // Changed, each of its values is.
+        assert_eq!(
+            diff(one, r#"{"c":{"id":"svc","key":0,"region":"eu"},"n":"svc"}"#),
+            [
+                "@@ . @@",
+                "  {",
+                "-   \"c\": ●●●●●●",
+                "+   \"c\": {",
+                "+     \"id\": ●●●●●●",
+                "+     \"key\": ●●●●●●",
+                r#"+     "region": "eu""#,
+                "+   }",
+                r#"    "n": "svc""#,
+                "  }"
+            ]
+        );
+    }
+
+    /// D13: a secret that is a key is masked on the `@@` line.
+    #[test]
+    fn a_secret_key_is_masked_in_the_place() {
+        let mask = |text: &str| text.replace("p\"w", "***");
+        let (a, b) = (r#"{"p\"w":{"n":1}}"#, r#"{"p\"w":{"n":2}}"#);
+        assert_eq!(masked_diff(100, a, b, &mask)[2], r#"@@ .["***"] @@"#);
     }
 
     /// D12: past its time, the list with a line that says so.

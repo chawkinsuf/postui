@@ -32,7 +32,7 @@ use postui_core::compare::{
     Comparison, Detail, DetailLine, Difference, LineKind, Response, Side, Skips, Strictness, View,
     summary, under_lines,
 };
-use postui_core::jq::JqDocument;
+use postui_core::jq::diff::SecretPart;
 use postui_core::model::{Compare, Method};
 use serde::{Serialize, Serializer};
 use std::future::Future;
@@ -365,7 +365,7 @@ struct Pairs {
     labels: [String; 2],
     mask: Mask,
     /// The mask's secrets that are JSON.
-    json_secrets: Arc<[JqDocument]>,
+    json_secrets: Arc<[SecretPart]>,
     /// `project.toml`'s `[compare]`, which every request's adds to.
     project: Compare,
     limit: Duration,
@@ -565,7 +565,7 @@ pub async fn compare_suite(
         pending: (0..n).map(|_| Pending::default()).collect(),
         results: vec![None; n],
         comparing: JoinSet::new(),
-        turns: Arc::new(Semaphore::new(jobs)),
+        turns: Arc::new(Semaphore::new(jobs.min(Semaphore::MAX_PERMITS))),
         strictness: compare.strictness,
         // The JSON has none of it (#370, D7).
         detail: if g.json {
@@ -1212,6 +1212,69 @@ mod tests {
                 assert!(report.text().contains(&line), "{}", report.text());
             }
         }
+    }
+
+    /// #370 (D13, D13a): what is left of a JSON secret is masked too, on
+    /// each side by itself: with a key added by the server or removed by a
+    /// skip path, or only a part of it. So is a secret with a `"` in it that
+    /// is a key, in the paths.
+    #[tokio::test]
+    async fn a_changed_json_secret_and_a_secret_key_are_masked_in_every_report() {
+        let (a, b) = (MockServer::start().await, MockServer::start().await);
+        for (at, body_a, body_b) in [
+            (
+                "/added",
+                r#"{"c":{"id":"svc-one","key":"abcd-one"}}"#,
+                r#"{"c":{"id":"svc-one","key":"abcd-one","region":"eu"}}"#,
+            ),
+            (
+                "/skipped",
+                r#"{"c":{"id":"svc-one","key":"abcd-one"}}"#,
+                r#"{"c":{"id":"svc-one","key":"other"}}"#,
+            ),
+            ("/part", r#"{"l":[{"key":"abcd-one"}]}"#, r#"{"l":[]}"#),
+            ("/keyed", r#"{"p\"w-one":{"n":1}}"#, r#"{"p\"w-one":{"n":2}}"#),
+        ] {
+            serve(&a, at, ResponseTemplate::new(200).set_body_string(body_a)).await;
+            serve(&b, at, ResponseTemplate::new(200).set_body_string(body_b)).await;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let skip = "\n[compare]\nskip = [\"..|.id?\"]\n";
+        let requests = [("added", ""), ("skipped", skip), ("part", ""), ("keyed", "")];
+        two_sided(dir.path(), &a.uri(), &b.uri(), &requests);
+        put(
+            dir.path(),
+            "variables.toml",
+            "[base]\n\n[creds]\nsecret = true\n\n[tok]\nsecret = true\n",
+        );
+        let secrets = r#"creds = '{"id": "svc-one", "key": "abcd-one"}'"#;
+        put(
+            dir.path(),
+            ".postui/secrets.toml",
+            &format!("[v1]\n{secrets}\ntok = 'p\"w-one'\n\n[v2]\n"),
+        );
+        for details in Details::ALL {
+            let c = CompareOpts { details, ..against("v2") };
+            let report = run(dir.path(), &opts("v1"), &c, 1, &mut QuietCompare).await;
+            for r in &report.results {
+                assert_eq!(r.matched(), Some(false), "{}", r.request);
+            }
+            for shown in [report.text(), serde_json::to_string(&report).unwrap()] {
+                assert!(!shown.contains("-one"), "{details:?} {shown}");
+            }
+        }
+    }
+
+    /// `--jobs` takes any number of 1 or more.
+    #[tokio::test]
+    async fn any_number_of_jobs_runs() {
+        let server = MockServer::start().await;
+        serve(&server, "/r", ResponseTemplate::new(200)).await;
+        let dir = tempfile::tempdir().unwrap();
+        two_sided(dir.path(), &server.uri(), &server.uri(), &[("r", "")]);
+        let report =
+            run(dir.path(), &opts("v1"), &against("v2"), usize::MAX, &mut QuietCompare).await;
+        assert!(report.results[0].passed());
     }
 
     /// The pass table's project (§7): equal bodies, differing bodies, both

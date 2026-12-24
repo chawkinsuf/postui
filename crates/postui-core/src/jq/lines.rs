@@ -10,15 +10,16 @@ use std::hash::{Hash, Hasher};
 use jaq_json::Val;
 
 use crate::jq::JqDocument;
-use crate::jq::diff::{Masks, key_text, write_json};
-use crate::jq::path::{push_bracket, push_key};
+use crate::jq::diff::{Masks, write_scalar};
+use crate::jq::path::push_bracket;
+use crate::prepare::SECRET_MASK;
 
-/// The stream's values one after the other, each from depth 0. A secret that
-/// `mask` hides whole is one line.
+/// The stream's values one after the other, each from depth 0. What `mask`
+/// hides whole is one line.
 pub(crate) fn lines<'a>(doc: &'a JqDocument, mask: Masks) -> Vec<Line<'a>> {
     let mut out = Vec::new();
     for value in doc.0.iter() {
-        push(value, 0, None, mask, &mut out);
+        push(value, 0, None, None, mask, &mut out);
     }
     out
 }
@@ -45,7 +46,7 @@ enum What<'a> {
     Close(Kind),
     /// Anything on one line: an empty array or object too.
     Value(&'a Val),
-    /// An array or object that is a secret.
+    /// Anything [`Masks::hides`], on one line.
     Secret(&'a Val),
 }
 
@@ -55,15 +56,20 @@ enum Kind {
     Object,
 }
 
+/// The lines of `value`, a member's under its `key`; `under` is the nearest
+/// key around it, its own among them.
 fn push<'a>(
     value: &'a Val,
     depth: u32,
     key: Option<&'a Val>,
+    under: Option<&'a Val>,
     mask: Masks,
     out: &mut Vec<Line<'a>>,
 ) {
     let kind = match value {
-        _ if mask.hides(value) => return out.push(Line { depth, key, what: What::Secret(value) }),
+        _ if mask.hides(under, value) => {
+            return out.push(Line { depth, key, what: What::Secret(value) });
+        }
         Val::Arr(items) if !items.is_empty() => Kind::Array,
         Val::Obj(map) if !map.is_empty() => Kind::Object,
         _ => return out.push(Line { depth, key, what: What::Value(value) }),
@@ -72,14 +78,14 @@ fn push<'a>(
     match value {
         Val::Arr(items) => {
             for item in items.iter() {
-                push(item, depth + 1, None, mask, out);
+                push(item, depth + 1, None, under, mask, out);
             }
         }
         Val::Obj(map) => {
             let mut members: Vec<(&Val, &Val)> = map.iter().collect();
             members.sort_by_key(|(key, _)| *key);
             for (key, value) in members {
-                push(value, depth + 1, Some(key), mask, out);
+                push(value, depth + 1, Some(key), Some(key), mask, out);
             }
         }
         _ => {}
@@ -110,7 +116,7 @@ impl Line<'_> {
     pub(crate) fn text(&self, mask: Masks) -> String {
         let mut out = "  ".repeat(self.depth as usize);
         if let Some(key) = self.key {
-            write_json(key, mask, &mut out);
+            write_scalar(key, mask, &mut out);
             out.push_str(": ");
         }
         match &self.what {
@@ -118,7 +124,10 @@ impl Line<'_> {
             What::Open(Kind::Object) => out.push('{'),
             What::Close(Kind::Array) => out.push(']'),
             What::Close(Kind::Object) => out.push('}'),
-            What::Value(value) | What::Secret(value) => write_json(value, mask, &mut out),
+            What::Value(Val::Arr(_)) => out.push_str("[]"),
+            What::Value(Val::Obj(_)) => out.push_str("{}"),
+            What::Value(value) => write_scalar(value, mask, &mut out),
+            What::Secret(_) => out.push_str(SECRET_MASK),
         }
         out
     }
@@ -127,6 +136,7 @@ impl Line<'_> {
 /// Where the lines of a body are, asked for from the first on.
 pub(crate) struct Places<'a> {
     lines: &'a [Line<'a>],
+    mask: Masks<'a>,
     /// Paths start `value N: `.
     stream: bool,
     /// The line [`Places::at`] is before.
@@ -146,8 +156,8 @@ struct Open {
 }
 
 impl<'a> Places<'a> {
-    pub(crate) fn new(lines: &'a [Line<'a>], stream: bool) -> Places<'a> {
-        Places { lines, stream, next: 0, path: String::new(), open: Vec::new(), values: 0 }
+    pub(crate) fn new(lines: &'a [Line<'a>], stream: bool, mask: Masks<'a>) -> Places<'a> {
+        Places { lines, mask, stream, next: 0, path: String::new(), open: Vec::new(), values: 0 }
     }
 
     /// The path of the array or object that line `at` is in, or that a line
@@ -173,7 +183,7 @@ impl<'a> Places<'a> {
             What::Open(kind) => {
                 let outer = self.path.len();
                 if let Some(key) = line.key {
-                    push_key(&mut self.path, &key_text(key));
+                    self.mask.push_key(&mut self.path, key);
                 } else if let Some(Open { items: Some(n), .. }) = self.open.last() {
                     push_bracket(&mut self.path, &n.to_string());
                 }
@@ -272,7 +282,7 @@ mod tests {
         let places = |text: &str, stream: bool| -> Vec<String> {
             let doc = doc(text);
             let lines = lines(&doc);
-            let mut places = Places::new(&lines, stream);
+            let mut places = Places::new(&lines, stream, plain());
             (0..=lines.len()).map(|at| places.at(at)).collect()
         };
         assert_eq!(

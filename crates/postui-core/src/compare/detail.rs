@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use self::diff::NoDiff;
 use super::{Difference, Found, MAX_DIFFERENCES, Side, first_differing_line};
-use crate::jq::diff::Masks;
+use crate::jq::diff::{Masks, SecretPart};
 use crate::jq::{self, JqDocument};
 
 /// The longest a diff may take (D12).
@@ -65,8 +65,8 @@ pub struct View<'a> {
     pub detail: Detail,
     pub labels: [&'a str; 2],
     pub mask: &'a dyn Fn(&str) -> String,
-    /// The secrets that are JSON themselves (`jq::diff::json_secret`).
-    pub json_secrets: &'a [JqDocument],
+    /// The secrets that are JSON themselves (`jq::diff::secret_parts`).
+    pub json_secrets: &'a [SecretPart],
 }
 
 impl View<'_> {
