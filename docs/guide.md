@@ -437,8 +437,8 @@ otherwise cut to 200 characters whole, and every extra item of a longer
 array, not the first 3. Secrets are masked, but the rest of the two
 responses prints as it came, into the `-o` file too. A secret that is itself
 JSON is masked only where its exact text appears, so if a server sends it
-back as an object, `--details diff` can print its values. `--json` has its own
-list and ignores both flags. In `-i`, the Details row picks between the
+back as an object, any report that prints values can print the ones in it.
+`--json` has its own list and ignores both flags. In `-i`, the Details row picks between the
 four, `diff` only while Compare is at `exact`.
 
 A request passes only when both sides pass their checks and the two

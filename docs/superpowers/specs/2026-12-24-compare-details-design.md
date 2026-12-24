@@ -239,12 +239,13 @@ which says that it differs without saying what it is.
 A secret that is itself JSON gets no matching of its own. It is masked only
 where its exact text appears, like any other secret (you, 2026-12-24: "it
 doesnt seem like much of a secret if its being returned in the response. just
-go the simple route that matches existing functionality"). Its exact text is
-an array's or object's compact JSON, which `list`, the list a diff gives way
-to, and the `a` and `b` of `--json` print on one line, so there it is masked,
-also when a value in it is a secret of its own. Review rounds 1 and 2 had
-masked the values in such a secret one by one under their keys; that was
-taken out.
+go the simple route that matches existing functionality"). Where a report
+prints an array or object whole, as compact JSON on one line, and that is the
+secret's text, it is masked, also when a value in it is a secret of its own.
+Where both sides have an object, `list` and `--json` give the values that
+differ in it one by one, and `diff` prints its lines; none of those is the
+secret's text. Review rounds 1 and 2 had masked the values in such a secret
+one by one under their keys; that was taken out.
 
 A key is masked before it goes into a path, where a `"` or `\` in it is
 escaped (round 2, mine). Before, such a secret printed in the paths.
@@ -252,8 +253,8 @@ escaped (round 2, mine). Before, such a secret printed in the paths.
 What stays open:
 
 - A secret that is itself JSON is masked only where its exact text appears,
-  so if a server sends it back as an object, `--details diff` can print its
-  values (you, D13a).
+  so if a server sends it back as an object, any report that prints values
+  can print the ones in it (you, D13a).
 - Text that isn't JSON is masked whole before it is diffed, since a secret
   may span lines. If only the secrets differ, the report says
   `the bodies differ only in masked values`. If something else differs too,
