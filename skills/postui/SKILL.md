@@ -94,7 +94,9 @@ postui suite [<slug>... | --space S] [--env E] [--select SELECTOR=OPTION]... [--
   one the request could use: declared in `variables.toml`, set by the
   environment, or in the request's `[variables]`.
 - `suite` sends every request (or one space's) one at a time in sidebar
-  order and prints each one's status, time and size, then totals. Name
+  order and prints each one's status, time and size, then a total row (the
+  times of the requests that passed, summed; `totals.passed_ms` in the
+  JSON) and the counts with how long the run took (`totals.elapsed_ms`). Name
   requests (`postui suite main/users/list main/users/get`) to send only
   those: after a fix, check the ones that failed, not all of them. A request
   that can't be prepared is reported and skipped. The output is plain text

@@ -236,6 +236,30 @@ line is replaced by the totals line, and nothing is redrawn after:
   finish, not during the run, so the band never has to make room for them.
 - The total time is **wall-clock** time of the sends (mine): with several
   at once the sum would be longer than the run took.
+- *2026-12-24, task #369.* A **total row** stands between the list and the
+  totals line: "I also want to see a total of the response times, like we
+  show in the compare mode." (you). The totals line and its wall-clock time
+  stay.
+
+  ```
+    ✓ GET    search      200  644 ms   512 B  https://dev/search
+
+    total of 5              1.54 s
+
+    FAIL   6 requests · 5 passed · 1 failed · 2.0 s
+  ```
+
+  The rest is mine, and follows the compare run's row (suite compare spec
+  §11, #363):
+  - it sums the requests that passed, as a compare run sums those that
+    passed their checks on both sides (you, there; §7). `total of 5` says
+    how many, out of all the run's requests; `total` when all passed. No
+    row when none did;
+  - bold; seconds to two decimals, whole milliseconds under a second;
+  - its space before the unit is under the last request row's. Rows in
+    folders are indented, times and all, so there is no one column;
+  - only at the finish, not while the run goes. An interrupted run sums
+    what finished.
 
 ### 5.4 Ctrl+C mid-run (mine)
 
@@ -281,6 +305,10 @@ keys typed during the run echo as in any command. (mine)
 - **JSON:** gains `"jobs": N` at the top level; `totals.elapsed_ms`
   becomes the wall-clock time of the run's sends (mine). With N = 1 that
   is close to today's sum (it adds the small gaps between sends).
+- *2026-12-24, task #369 (mine):* the plain text has §5.3's total row as
+  the table's last row, after a blank line: the sum in ms under the times,
+  the label where the rows have the slug. The JSON has the sum as
+  `totals.passed_ms`, beside `totals.passed`.
 - The CLI-for-agents spec (§4 piece 2, decision 7 "Suite runs one at a
   time") gets an amendment pointing here: one at a time stays the default;
   `--jobs` lifts it on request.

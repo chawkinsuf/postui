@@ -11,12 +11,11 @@ mod paint;
 mod speed;
 
 pub(in crate::cli) use live::CompareLive;
-use paint::total_label;
 pub use speed::Speed;
 use speed::{Faster, FasterCounts, Times};
 
 use super::outline::{Line, SpaceRequests};
-use super::paint::pad_right;
+use super::paint::{pad_right, total_label};
 use super::side::{Kept, Landed, SideRun, Step};
 use super::{NOT_LOCAL, Reported, SuiteResult, Which, chosen, nested, sent_words, slugs_of};
 use crate::cli::checks::ShownCheck;

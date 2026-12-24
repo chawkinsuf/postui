@@ -6,7 +6,7 @@
 //! pass or the exit status (R7).
 
 use super::super::paint::{
-    Seg, Tone, pad_left, pad_right, plain, seg, time, to_space, toned, width,
+    Seg, Tone, ms, pad_left, pad_right, plain, seg, sum_form, time, to_space, toned, width,
 };
 use serde::Serialize;
 
@@ -148,11 +148,10 @@ impl Times {
         seg(format!("{}×", pad_left(&self.ratio(), 4)), self.tone(), 0)
     }
 
-    /// The live view's form for two sums and their difference (#363):
-    /// seconds to two decimals, or whole milliseconds when both sums are
-    /// under a second.
+    /// The live view's one form for two sums and their difference (#363),
+    /// by the longer sum.
     fn sum_form(self) -> fn(u64) -> String {
-        if self.a.max(self.b) < 1000 { ms } else { secs }
+        sum_form(self.a.max(self.b))
     }
 
     /// Each sum as the live view's total row shows it, side A's first.
@@ -167,16 +166,6 @@ impl Times {
         cell.push(plain(" ".repeat(DIFF_COL.saturating_sub(width(&cell)))));
         cell
     }
-}
-
-/// Whole milliseconds, as the plain text's cells give a time.
-fn ms(ms: u64) -> String {
-    format!("{ms} ms")
-}
-
-/// Seconds to two decimals.
-fn secs(ms: u64) -> String {
-    format!("{:.2} s", ms as f64 / 1000.0)
 }
 
 /// The live view's column for a row: the two spaces and each form `speed`

@@ -13,7 +13,7 @@ use super::super::outline::Line;
 use super::super::paint::{
     METHOD_COL, NAME_CAP, SPINNER, STATUS_COL, Seg, TIME_SPACE, Tone, clip, clip_middle, line_row,
     pad_left, pad_right, plain, printable, requests_words, seg, space_words, status_tone, time,
-    to_space, toned, width,
+    to_space, toned, total_label, width,
 };
 use super::board::Cell;
 use super::speed::{self, Speed, Times};
@@ -683,12 +683,6 @@ pub(super) fn total_row(
         row.extend(speed);
     }
     Some(row)
-}
-
-/// What the total row is called: `total` when it counts every request `of`
-/// the run, else `total of` how many it does.
-pub(super) fn total_label(counted: usize, of: usize) -> String {
-    if counted == of { "total".to_string() } else { format!("total of {counted}") }
 }
 
 #[cfg(test)]

@@ -60,6 +60,11 @@ change the project file format.
   that failed without sending the rest again. The report's heading says
   `requests (named)`, and its JSON has `"named": true`. A name that isn't in
   the project stops the run before anything is sent.
+- `postui suite` ends its table with a total row: the response times of the
+  requests that passed, added up. It says `total of 5` when only five of
+  them did. The time on the last line is still how long the whole run took.
+  The plain text has the row too, and the JSON has the sum as
+  `totals.passed_ms`.
 - The agent skill has a recipe for working through the failures of a
   compare run, from a report you saved with `-o` to a last full run. It has
   the agent ask you before it leaves anything out of the comparison,
