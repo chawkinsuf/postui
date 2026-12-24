@@ -301,7 +301,8 @@ shows the request filled in.
 
 ```
 postui suite [<slug>... | --space S]
-             [--env E] [--against E] [--compare exact|shape] [--brief]
+             [--env E] [--against E] [--compare exact|shape]
+             [--details none|summary|list|diff] [--details-limit N]
              [--select SELECTOR=OPTION]... [--select-a …]... [--select-b …]...
              [--var NAME=VALUE]... [--var-a …]... [--var-b …]...
              [--speed factor|diff|both|none] [-j N] [--plain] [--json] [-o FILE] [--timeout SECS]
@@ -386,9 +387,13 @@ postui suite [<slug>... | --space S]
   where the rows have the slug, `total`, or `total of N` when only N of the
   requests count (no such row when none does). The last line is the totals
   (`6 requests, 4 passed, 2 failed, 2013 ms`, the time the run took).
-- `--brief` prints the rows without the lines under them, a line a
-  request. It needs `--against` or `--compare`. The JSON is the same with
-  it or without, and is where to read every difference.
+- `--details` says what the text has under a row: `summary` (the default)
+  the failed checks and the first header and first place in the body that
+  differ; `none` nothing; `list` every place with both values; `diff` the
+  headers so and a line diff of the bodies, keys sorted (`exact` only).
+  `list` and `diff` stop at `--details-limit N` differences or lines a
+  request (default 100; 0 is all, uncut). They are for a person to read.
+  The JSON ignores both flags, and is where you read the differences.
 - `--json`:
 
   ```json
@@ -479,7 +484,7 @@ at the end. Two rules hold all the way through:
    `<side>: …` lines under a row say which side failed and why. Count the
    failures against `N failed` in the totals line. If the counts differ
    (`--speed none` leaves out the `-` before `match`), make the full run
-   yourself. A `--brief` report has no lines under its rows: run its
+   yourself. A `--details none` report has no lines under its rows: run its
    failures by name to see them.
 
    The heading gives the environments and `--compare`, not `--select`,
@@ -510,8 +515,9 @@ at the end. Two rules hold all the way through:
    To see a side's full response, `postui run main/users/get --env b` (`-v`
    for the headers), with that side's `--select` and `--var`. The report
    shows only the first few differences and short values; `--json` lists up
-   to 100 a request. Restart or redeploy B first if it needs that to pick up
-   your fix.
+   to 100 a request. For the user to look at one themselves, give them this
+   command with `--details list`, or `--details diff` when items moved in an
+   array. Restart or redeploy B first if it needs that to pick up your fix.
 4. **Run the ones that failed, by name**, once the causes are fixed. Leave
    out those waiting on the user's answer:
 

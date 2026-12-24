@@ -40,9 +40,13 @@ change the project file format.
   `--json` report the
   same, the plain text with each side's name over its columns, and `-i`
   has a Compare row and, while it is on, a Speed row. A row that differs
-  says how much (`status, 1 header, 5 fields`) and lists what differs
-  under it. `--brief` prints the rows alone, a line a request, with
-  nothing under them; in `-i` that is the Details row. On a terminal too
+  says how much (`status, 1 header, 5 fields`) and has the first header
+  and the first place in the body that differ under it. `--details` changes
+  that: `none` prints the rows alone, a line a request; `list` every place
+  that differs with both values; `diff` a line diff of the two bodies, their
+  keys sorted. The last two stop at 100 differences or lines a request
+  unless `--details-limit` says otherwise (0: no limit, and nothing cut
+  short). In `-i` that is the Details row. On a terminal too
   narrow for the rows they don't wrap and still line up: what doesn't fit
   is left out whole, and a line under the header says which columns are
   hidden for width. `--select-a`,
