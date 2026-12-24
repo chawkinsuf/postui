@@ -32,6 +32,7 @@ use postui_core::compare::{
     Comparison, Detail, DetailLine, Difference, LineKind, Response, Side, Skips, Strictness, View,
     summary, under_lines,
 };
+use postui_core::jq::JqDocument;
 use postui_core::model::{Compare, Method};
 use serde::{Serialize, Serializer};
 use std::future::Future;
@@ -39,6 +40,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 use tokio::time::MissedTickBehavior;
 
@@ -352,11 +354,18 @@ struct Pairs {
     /// Each comparison runs off the async loop, as checks do (§6), and
     /// gives back the request's index and sides beside it.
     comparing: JoinSet<(usize, [SuiteResult; 2], Compared)>,
+    /// As many run at once as each side sends (`--jobs`); the rest wait with
+    /// their bodies unread. One can hold many times its bodies' size, and a
+    /// diff has seconds to finish in. The sends don't wait for them: C4 of
+    /// the compare spec.
+    turns: Arc<Semaphore>,
     strictness: Strictness,
     /// What to write of each comparison while its bodies are held.
     detail: Detail,
     labels: [String; 2],
     mask: Mask,
+    /// The mask's secrets that are JSON.
+    json_secrets: Arc<[JqDocument]>,
     /// `project.toml`'s `[compare]`, which every request's adds to.
     project: Compare,
     limit: Duration,
@@ -402,13 +411,22 @@ impl Pairs {
                 let skips = Skips::of(&self.project, &compare);
                 let (strictness, limit, detail) = (self.strictness, self.limit, self.detail);
                 let (labels, mask) = (self.labels.clone(), self.mask.clone());
-                self.comparing.spawn_blocking(move || {
+                let json_secrets = Arc::clone(&self.json_secrets);
+                let compare = move || {
                     let (ra, rb) = (response(&a), response(&b));
                     let labels = [labels[0].as_str(), labels[1].as_str()];
-                    let view = View { detail, labels, mask: &|text| mask.apply(text) };
-                    let c =
-                        postui_core::compare::compare(strictness, &ra, &rb, &skips, limit, &view);
-                    (index, sides, c)
+                    let mask = |text: &str| mask.apply(text);
+                    let view = View { detail, labels, mask: &mask, json_secrets: &json_secrets };
+                    postui_core::compare::compare(strictness, &ra, &rb, &skips, limit, &view)
+                };
+                let turns = Arc::clone(&self.turns);
+                self.comparing.spawn(async move {
+                    let _turn = turns.acquire_owned().await.expect("never closed");
+                    match tokio::task::spawn_blocking(compare).await {
+                        Ok(c) => (index, sides, c),
+                        // Nothing aborts it: it panicked.
+                        Err(e) => std::panic::resume_unwind(e.into_panic()),
+                    }
                 });
             }
             // A side with no response: nothing to compare.
@@ -547,6 +565,7 @@ pub async fn compare_suite(
         pending: (0..n).map(|_| Pending::default()).collect(),
         results: vec![None; n],
         comparing: JoinSet::new(),
+        turns: Arc::new(Semaphore::new(jobs)),
         strictness: compare.strictness,
         // The JSON has none of it (#370, D7).
         detail: if g.json {
@@ -555,6 +574,7 @@ pub async fn compare_suite(
             compare.details.detail(compare.details_limit)
         },
         labels: labels.clone(),
+        json_secrets: mask.json_secrets().into(),
         mask: mask.clone(),
         project: meta.compare.clone(),
         limit: meta.jq_limit(),
@@ -1129,6 +1149,69 @@ mod tests {
         let mut watch = Recorder::default();
         run(dir.path(), &opts("v1"), &against("v2"), 1, &mut watch).await;
         assert!(watch.at("landed A 5") < watch.at("landed B 1"), "{:?}", watch.events);
+    }
+
+    /// Compare details spec, "Size and memory": with `--jobs 1` one
+    /// comparison runs at a time, and the sends don't wait for it (C4).
+    /// Each here takes the jq limit.
+    #[tokio::test]
+    async fn comparisons_keep_to_the_jobs() {
+        const LIMIT: Duration = Duration::from_secs(1);
+        let (a, b) = (MockServer::start().await, MockServer::start().await);
+        for server in [&a, &b] {
+            let body = ResponseTemplate::new(200).set_body_string("[1]");
+            Mock::given(any()).respond_with(body).mount(server).await;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let slow = "\n[compare]\nskip = [\".[last(range(1e12))]\"]\n";
+        two_sided(dir.path(), &a.uri(), &b.uri(), &[("r0", slow), ("r1", slow), ("r2", slow)]);
+        let toml = dir.path().join("project.toml");
+        let text = std::fs::read_to_string(&toml).unwrap();
+        std::fs::write(&toml, format!("jq_limit_ms = {}\n{text}", LIMIT.as_millis())).unwrap();
+        let mut watch = Recorder::default();
+        let report = run(dir.path(), &opts("v1"), &against("v2"), 1, &mut watch).await;
+        for r in &report.results {
+            let under = r.under(&report.labels);
+            assert_eq!(under, ["compare: skip stopped at the 1000 ms limit"], "{}", r.request);
+        }
+        let took = Duration::from_millis(report.elapsed_ms());
+        assert!(took >= LIMIT * 3, "{took:?}");
+        for side in ["A", "B"] {
+            let last = watch.at(&format!("landed {side} 2"));
+            assert!(last < watch.at("finished 0 main/r0"), "{:?}", watch.events);
+        }
+    }
+
+    /// #370 (D13): a secret that is JSON, echoed as an object, is masked at
+    /// every `--details` and in the JSON.
+    #[tokio::test]
+    async fn a_secret_that_is_json_is_masked_in_every_report() {
+        let (a, b) = (MockServer::start().await, MockServer::start().await);
+        for (server, key) in [(&a, "abcd-one"), (&b, "abcd-two")] {
+            let body = format!(r#"{{"creds":{{"id":"svc","key":"{key}"}},"n":"{key:.4}"}}"#);
+            serve(server, "/r", ResponseTemplate::new(200).set_body_string(body)).await;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        two_sided(dir.path(), &a.uri(), &b.uri(), &[("r", "")]);
+        put(dir.path(), "variables.toml", "[base]\n\n[creds]\nsecret = true\n");
+        put(
+            dir.path(),
+            ".postui/secrets.toml",
+            "[v1]\ncreds = '{\"id\": \"svc\", \"key\": \"abcd-one\"}'\n\n\
+             [v2]\ncreds = '{\"id\": \"svc\", \"key\": \"abcd-two\"}'\n",
+        );
+        for details in Details::ALL {
+            let c = CompareOpts { details, ..against("v2") };
+            let report = run(dir.path(), &opts("v1"), &c, 1, &mut QuietCompare).await;
+            assert_eq!(report.results[0].matched(), Some(false));
+            for shown in [report.text(), serde_json::to_string(&report).unwrap()] {
+                assert!(!shown.contains("abcd-"), "{details:?} {shown}");
+            }
+            if details == Details::Diff {
+                let line = format!("    -   \"creds\": {SECRET_MASK}\n");
+                assert!(report.text().contains(&line), "{}", report.text());
+            }
+        }
     }
 
     /// The pass table's project (§7): equal bodies, differing bodies, both

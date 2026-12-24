@@ -10,14 +10,15 @@ use std::hash::{Hash, Hasher};
 use jaq_json::Val;
 
 use crate::jq::JqDocument;
-use crate::jq::diff::{key_text, write_json};
+use crate::jq::diff::{Masks, key_text, write_json};
 use crate::jq::path::{push_bracket, push_key};
 
-/// The stream's values one after the other, each from depth 0.
-pub(crate) fn lines(doc: &JqDocument) -> Vec<Line<'_>> {
+/// The stream's values one after the other, each from depth 0. A secret that
+/// `mask` hides whole is one line.
+pub(crate) fn lines<'a>(doc: &'a JqDocument, mask: Masks) -> Vec<Line<'a>> {
     let mut out = Vec::new();
     for value in doc.0.iter() {
-        push(value, 0, None, &mut out);
+        push(value, 0, None, mask, &mut out);
     }
     out
 }
@@ -44,6 +45,8 @@ enum What<'a> {
     Close(Kind),
     /// Anything on one line: an empty array or object too.
     Value(&'a Val),
+    /// An array or object that is a secret.
+    Secret(&'a Val),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -52,8 +55,15 @@ enum Kind {
     Object,
 }
 
-fn push<'a>(value: &'a Val, depth: u32, key: Option<&'a Val>, out: &mut Vec<Line<'a>>) {
+fn push<'a>(
+    value: &'a Val,
+    depth: u32,
+    key: Option<&'a Val>,
+    mask: Masks,
+    out: &mut Vec<Line<'a>>,
+) {
     let kind = match value {
+        _ if mask.hides(value) => return out.push(Line { depth, key, what: What::Secret(value) }),
         Val::Arr(items) if !items.is_empty() => Kind::Array,
         Val::Obj(map) if !map.is_empty() => Kind::Object,
         _ => return out.push(Line { depth, key, what: What::Value(value) }),
@@ -62,14 +72,14 @@ fn push<'a>(value: &'a Val, depth: u32, key: Option<&'a Val>, out: &mut Vec<Line
     match value {
         Val::Arr(items) => {
             for item in items.iter() {
-                push(item, depth + 1, None, out);
+                push(item, depth + 1, None, mask, out);
             }
         }
         Val::Obj(map) => {
             let mut members: Vec<(&Val, &Val)> = map.iter().collect();
             members.sort_by_key(|(key, _)| *key);
             for (key, value) in members {
-                push(value, depth + 1, Some(key), out);
+                push(value, depth + 1, Some(key), mask, out);
             }
         }
         _ => {}
@@ -88,14 +98,16 @@ impl Hash for Line<'_> {
             What::Close(kind) => (1u8, kind).hash(state),
             What::Value(value @ Val::Num(_)) if **value == Val::from(0usize) => 2u8.hash(state),
             What::Value(value) => (3u8, value).hash(state),
+            // Zeros in it would hash by their sign.
+            What::Secret(_) => 4u8.hash(state),
         }
     }
 }
 
 impl Line<'_> {
     /// The line as text, indented by two a level, what it holds through
-    /// `mask` before it is written as JSON.
-    pub(crate) fn text(&self, mask: &dyn Fn(&str) -> String) -> String {
+    /// `mask`, the one [`lines`] was given.
+    pub(crate) fn text(&self, mask: Masks) -> String {
         let mut out = "  ".repeat(self.depth as usize);
         if let Some(key) = self.key {
             write_json(key, mask, &mut out);
@@ -106,7 +118,7 @@ impl Line<'_> {
             What::Open(Kind::Object) => out.push('{'),
             What::Close(Kind::Array) => out.push(']'),
             What::Close(Kind::Object) => out.push('}'),
-            What::Value(value) => write_json(value, mask, &mut out),
+            What::Value(value) | What::Secret(value) => write_json(value, mask, &mut out),
         }
         out
     }
@@ -173,7 +185,7 @@ impl<'a> Places<'a> {
                     self.path.truncate(open.outer);
                 }
             }
-            What::Value(_) => {}
+            What::Value(_) | What::Secret(_) => {}
         }
         // A value is over.
         match self.open.last_mut() {
@@ -193,8 +205,16 @@ mod tests {
         JqDocument::parse(text).expect("fixture is JSON")
     }
 
+    fn plain() -> Masks<'static> {
+        Masks::new(&|text| text.to_string(), &[])
+    }
+
+    fn lines(doc: &JqDocument) -> Vec<Line<'_>> {
+        super::lines(doc, plain())
+    }
+
     fn texts(text: &str) -> Vec<String> {
-        lines(&doc(text)).iter().map(|line| line.text(&|text| text.to_string())).collect()
+        lines(&doc(text)).iter().map(|line| line.text(plain())).collect()
     }
 
     #[test]

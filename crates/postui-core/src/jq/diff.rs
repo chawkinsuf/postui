@@ -11,6 +11,7 @@ use jaq_json::Val;
 use crate::compare::{Difference, Found, Side};
 use crate::jq::JqDocument;
 use crate::jq::path::{push_bracket, push_key};
+use crate::prepare::SECRET_MASK;
 
 /// Keeps the difference `make` builds, or only counts it once `found` is
 /// full, so a difference past the cap is never formatted.
@@ -64,8 +65,17 @@ pub(crate) fn exact(a: &JqDocument, b: &JqDocument, found: &mut Found) {
     }
 }
 
-/// Every difference between `a` and `b`, found at `at` and under it.
+/// Every difference between `a` and `b`, found at `at` and under it. When
+/// either is a secret, neither's parts are shown: the other may hold most of
+/// it.
 fn exact_value(a: &Val, b: &Val, at: &mut At, found: &mut Found) {
+    let outer = found.mask;
+    found.mask.inside = outer.hides(a) || outer.hides(b);
+    exact_parts(a, b, at, found);
+    found.mask = outer;
+}
+
+fn exact_parts(a: &Val, b: &Val, at: &mut At, found: &mut Found) {
     match (a, b) {
         (Val::Obj(x), Val::Obj(y)) => {
             for (key, va) in x.iter() {
@@ -126,16 +136,56 @@ fn length(at: impl FnOnce() -> String, a: &[Val], b: &[Val], found: &mut Found) 
     });
 }
 
-/// `value` as compact JSON, each string, number and key through `mask`
-/// before it is written ([`Found::mask`]). What isn't masked is written as
+/// What hides a run's secrets in the values written of two bodies (compare
+/// details spec, D13).
+#[derive(Clone, Copy)]
+pub struct Masks<'m> {
+    /// What each string, number and key goes through before it is written as
+    /// JSON, where a `"` or `\` in a secret is escaped and no longer reads
+    /// as it.
+    pub text: &'m dyn Fn(&str) -> String,
+    /// The secrets that are JSON themselves ([`json_secret`]). An array or
+    /// object equal to one is written as one mask: a part of it is not the
+    /// secret's text, so `text` would let it through.
+    pub json: &'m [JqDocument],
+    /// Every value is written as a mask: they are parts of such a secret.
+    inside: bool,
+}
+
+impl<'m> Masks<'m> {
+    pub fn new(text: &'m dyn Fn(&str) -> String, json: &'m [JqDocument]) -> Masks<'m> {
+        Masks { text, json, inside: false }
+    }
+
+    /// Whether `value` is written as one mask.
+    pub(super) fn hides(&self, value: &Val) -> bool {
+        self.inside || self.json.iter().any(|secret| secret.0.first() == Some(value))
+    }
+}
+
+/// The secret `text` for [`Masks::json`], when it is a JSON array or object
+/// with something in it.
+pub fn json_secret(text: &str) -> Option<JqDocument> {
+    let doc = JqDocument::parse(text).ok()?;
+    match &*doc.0 {
+        [Val::Arr(items)] if !items.is_empty() => Some(doc),
+        [Val::Obj(map)] if !map.is_empty() => Some(doc),
+        _ => None,
+    }
+}
+
+/// `value` as compact JSON, through `mask`. What isn't masked is written as
 /// jq writes it.
-fn json_text(value: &Val, mask: &dyn Fn(&str) -> String) -> String {
+fn json_text(value: &Val, mask: Masks) -> String {
     let mut out = String::new();
     write_json(value, mask, &mut out);
     out
 }
 
-pub(super) fn write_json(value: &Val, mask: &dyn Fn(&str) -> String, out: &mut String) {
+pub(super) fn write_json(value: &Val, mask: Masks, out: &mut String) {
+    if mask.hides(value) {
+        return out.push_str(SECRET_MASK);
+    }
     match value {
         Val::Arr(items) => {
             out.push('[');
@@ -161,7 +211,7 @@ pub(super) fn write_json(value: &Val, mask: &dyn Fn(&str) -> String, out: &mut S
         }
         _ => {
             let text = key_text(value);
-            let masked = mask(&text);
+            let masked = (mask.text)(&text);
             match value {
                 Val::TStr(_) | Val::BStr(_) if masked != *text => {
                     out.push_str(&serde_json::to_string(&masked).expect("strings always encode"));
@@ -351,7 +401,7 @@ mod tests {
     #[test]
     fn values_are_masked_before_they_are_escaped() {
         let mask = |text: &str| text.replace(r#"p"a\ss"#, "***").replace("90210", "***");
-        let mut found = Found { mask: &mask, extras: 3, ..Found::default() };
+        let mut found = Found { mask: Masks::new(&mask, &[]), extras: 3, ..Found::default() };
         exact(
             &doc(r#"{"v":"a p\"a\\ss","n":90210,"o":{"p\"a\\ss":[1.50,null,"é\n"]},"l":[]}"#),
             &doc(r#"{"v":"b","n":1,"l":["p\"a\\ss"]}"#),
@@ -368,6 +418,55 @@ mod tests {
             found.kept,
             [value(".v", r#""a ***""#, r#""b""#), value(".n", "***", "1"), only, list]
         );
+    }
+
+    /// Compare details spec (D13): a secret that is JSON is one mask where
+    /// it is echoed as an array or object, however it is spaced or ordered,
+    /// and the parts where two of them differ are masked too. What counts
+    /// as different, and words the secret shares with the rest, stay.
+    #[test]
+    fn a_secret_that_is_json_is_masked_whole() {
+        let secrets = [
+            json_secret("{\n  \"id\": \"svc\",\n  \"key\": \"abcd\"\n}").unwrap(),
+            json_secret(r#"["one","two"]"#).unwrap(),
+        ];
+        let text = |text: &str| text.to_string();
+        let texts = |a: &str, b: &str| {
+            let mask = Masks::new(&text, &secrets);
+            let mut found = Found { mask, extras: 3, ..Found::default() };
+            exact(&doc(a), &doc(b), &mut found);
+            found.kept
+        };
+        let only = OnlyOn {
+            at: ".o".into(),
+            side: Side::A,
+            shape: false,
+            value: format!(r#"{{"c":{SECRET_MASK}}}"#),
+        };
+        assert_eq!(
+            texts(r#"{"o":{"c":{"key":"abcd","id":"svc"}},"n":"svc"}"#, r#"{"n":"x"}"#),
+            [only, value(".n", r#""svc""#, r#""x""#)]
+        );
+        assert_eq!(
+            texts(
+                r#"{"c":{"id":"svc","key":"abcd"},"l":["one","two"],"n":1}"#,
+                r#"{"c":{"id":"svc","key":"wxyz","more":{"k":1}},"l":["one"],"n":2}"#
+            ),
+            [
+                value(".c.key", SECRET_MASK, SECRET_MASK),
+                OnlyOn {
+                    at: ".c.more".into(),
+                    side: Side::B,
+                    shape: false,
+                    value: SECRET_MASK.into()
+                },
+                Length { at: ".l".into(), a: 2, b: 1, extra: vec![SECRET_MASK.into()] },
+                value(".n", "1", "2"),
+            ]
+        );
+        for no in ["svc-key", "1234", r#""word""#, "[   ]", "{  }", "[1] [2]"] {
+            assert!(json_secret(no).is_none(), "{no}");
+        }
     }
 
     #[test]

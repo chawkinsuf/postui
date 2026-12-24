@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use self::diff::NoDiff;
 use super::{Difference, Found, MAX_DIFFERENCES, Side, first_differing_line};
+use crate::jq::diff::Masks;
 use crate::jq::{self, JqDocument};
 
 /// The longest a diff may take (D12).
@@ -64,6 +65,14 @@ pub struct View<'a> {
     pub detail: Detail,
     pub labels: [&'a str; 2],
     pub mask: &'a dyn Fn(&str) -> String,
+    /// The secrets that are JSON themselves (`jq::diff::json_secret`).
+    pub json_secrets: &'a [JqDocument],
+}
+
+impl View<'_> {
+    pub(super) fn masks(&self) -> Masks<'_> {
+        Masks::new(self.mask, self.json_secrets)
+    }
 }
 
 /// One line under a row, masked and with no control character in it.
@@ -142,7 +151,7 @@ pub(super) fn lines(
             // `body` holds what a diff needs, not a list.
             let list = Detail::List { limit };
             let (cap, extras) = (list.body_cap(), list.extras());
-            let mut found = Found { cap, extras, mask: view.mask, ..Found::default() };
+            let mut found = Found { cap, extras, mask: view.masks(), ..Found::default() };
             jq::diff::exact(a, b, &mut found);
             out.entries(&found, count, "difference");
             return out.lines;
@@ -373,7 +382,7 @@ mod tests {
         b: &Response,
         mask: &dyn Fn(&str) -> String,
     ) -> Vec<String> {
-        let view = View { detail, labels: ["v1", "v2"], mask };
+        let view = View { detail, labels: ["v1", "v2"], mask, json_secrets: &[] };
         let time = Duration::from_secs(1);
         joined(compare(strictness, a, b, &Skips::default(), time, &view).1)
     }
@@ -460,7 +469,8 @@ mod tests {
             ["status differs: 200 vs 400, headers and body not compared"]
         );
         let skips = Skips { headers: vec!["etag".into()], paths: vec![".x[".into()] };
-        let view = View { detail: Detail::List { limit: 9 }, labels: ["v1", "v2"], mask: &plain };
+        let detail = Detail::List { limit: 9 };
+        let view = View { detail, labels: ["v1", "v2"], mask: &plain, json_secrets: &[] };
         let time = Duration::from_secs(1);
         let (_, lines) = compare(Strictness::Exact, &a, &b(200), &skips, time, &view);
         assert_eq!(lines.len(), 1, "{lines:?}");
@@ -549,7 +559,7 @@ mod tests {
             let hb = if headers { &hb } else { &ha };
             let (a, b) = (response(&ha, &ba), Response { status: 201, ..response(hb, &bb) });
             let with = |detail| {
-                let view = View { detail, labels: ["v1", "v2"], mask: &plain };
+                let view = View { detail, labels: ["v1", "v2"], mask: &plain, json_secrets: &[] };
                 let time = Duration::from_secs(1);
                 compare(Strictness::Exact, &a, &b, &Skips::default(), time, &view).0
             };

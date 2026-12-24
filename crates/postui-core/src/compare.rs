@@ -9,6 +9,7 @@ pub use detail::{Detail, DetailLine, LineKind, View};
 use std::time::Duration;
 
 use crate::checks;
+use crate::jq::diff::Masks;
 use crate::jq::{self, JqDocument};
 use crate::model::Compare;
 
@@ -130,7 +131,7 @@ pub fn compare(
     limit: Duration,
     view: &View,
 ) -> (Comparison, Vec<DetailLine>) {
-    let mask = view.mask;
+    let mask = view.masks();
     // The status isn't one of the headers the limit counts.
     let cap = view.detail.head_cap().saturating_add(1);
     let mut head = Found { cap, mask, ..Found::default() };
@@ -572,10 +573,8 @@ pub struct Found<'m> {
     /// How many of a longer array's extra items a [`Difference::Length`]
     /// has.
     pub extras: usize,
-    /// Masks each string, number and key of a value before it is written as
-    /// JSON, where a `"` or `\` in a secret is escaped and no longer reads
-    /// as it (compare details spec, D13).
-    pub mask: &'m dyn Fn(&str) -> String,
+    /// Masks a value as it is written as JSON.
+    pub mask: Masks<'m>,
 }
 
 impl Default for Found<'_> {
@@ -585,7 +584,7 @@ impl Default for Found<'_> {
             more: 0,
             cap: MAX_DIFFERENCES,
             extras: 0,
-            mask: &|text| text.to_string(),
+            mask: Masks::new(&|text| text.to_string(), &[]),
         }
     }
 }
@@ -632,7 +631,8 @@ mod tests {
         limit: Duration,
     ) -> Comparison {
         let mask = |text: &str| text.to_string();
-        let view = View { detail: Detail::Summary, labels: ["v1", "v2"], mask: &mask };
+        let view =
+            View { detail: Detail::Summary, labels: ["v1", "v2"], mask: &mask, json_secrets: &[] };
         let (comparison, lines) = super::compare(strictness, a, b, skips, limit, &view);
         assert_eq!(lines, []);
         comparison

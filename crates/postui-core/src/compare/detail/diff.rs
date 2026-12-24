@@ -46,10 +46,10 @@ impl Writer<'_> {
         time: Duration,
     ) -> Result<(), NoDiff> {
         let stream = is_stream(a, b);
-        let (a, b) = (lines(a), lines(b));
-        let (mut in_a, mut in_b) = (Places::new(&a, stream), Places::new(&b, stream));
         let view = self.view;
-        let text = |line: &Line| escaped(&(view.mask)(&line.text(view.mask)));
+        let (a, b) = (lines(a, view.masks()), lines(b, view.masks()));
+        let (mut in_a, mut in_b) = (Places::new(&a, stream), Places::new(&b, stream));
+        let text = |line: &Line| escaped(&(view.mask)(&line.text(view.masks())));
         let mut place = |side, at| match side {
             Side::A => in_a.at(at),
             Side::B => in_b.at(at),
@@ -267,7 +267,8 @@ mod tests {
         }
         let no = headers(&[]);
         let (a, b) = (response(&no, r#"{"id":1,"v":1.10}"#), response(&no, r#"{"id":2,"v":2}"#));
-        let view = View { detail: Detail::Diff { limit: 9 }, labels: ["v1", "v2"], mask: &plain };
+        let detail = Detail::Diff { limit: 9 };
+        let view = View { detail, labels: ["v1", "v2"], mask: &plain, json_secrets: &[] };
         let skips = Skips { headers: vec![], paths: vec![".id".into()] };
         let time = Duration::from_secs(1);
         let (_, lines) = compare(Strictness::Exact, &a, &b, &skips, time, &view);
@@ -405,11 +406,53 @@ mod tests {
         );
     }
 
+    /// D13: a secret that is itself JSON is one masked line, as a change
+    /// and as a line around one; two that differ are two such lines.
+    #[test]
+    fn a_secret_that_is_json_is_one_line_of_a_diff() {
+        let secrets = [r#"{"id":"svc","key":-0.0}"#, r#"{"id":"svc","key":"wxyz"}"#]
+            .map(|text| jq::diff::json_secret(text).unwrap());
+        let no = headers(&[]);
+        let diff = |a: &str, b: &str| -> Vec<String> {
+            let view = View {
+                detail: Detail::Diff { limit: 100 },
+                labels: ["v1", "v2"],
+                mask: &plain,
+                json_secrets: &secrets,
+            };
+            let (a, b) = (response(&no, a), response(&no, b));
+            let time = Duration::from_secs(1);
+            let (_, lines) = compare(Strictness::Exact, &a, &b, &Skips::default(), time, &view);
+            lines[2..].iter().map(|line| line.text.clone()).collect()
+        };
+        let one = r#"{"c":{"key":0,"id":"svc"},"n":"svc"}"#;
+        assert_eq!(
+            diff(one, r#"{"n":"svc"}"#),
+            ["@@ . @@", "  {", "-   \"c\": ●●●●●●", r#"    "n": "svc""#, "  }"]
+        );
+        assert_eq!(
+            diff(one, r#"{"c":{"id":"svc","key":-0.0},"n":1}"#),
+            ["@@ . @@", "  {", "    \"c\": ●●●●●●", r#"-   "n": "svc""#, r#"+   "n": 1"#, "  }"]
+        );
+        assert_eq!(
+            diff(one, r#"{"c":{"id":"svc","key":"wxyz"},"n":"svc"}"#),
+            [
+                "@@ . @@",
+                "  {",
+                "-   \"c\": ●●●●●●",
+                "+   \"c\": ●●●●●●",
+                r#"    "n": "svc""#,
+                "  }"
+            ]
+        );
+    }
+
     /// D12: past its time, the list with a line that says so.
     #[test]
     fn a_diff_that_takes_too_long_is_the_list() {
         let list = |a: &str, b: &str, limit| {
-            let view = View { detail: Detail::Diff { limit }, labels: ["v1", "v2"], mask: &plain };
+            let detail = Detail::Diff { limit };
+            let view = View { detail, labels: ["v1", "v2"], mask: &plain, json_secrets: &[] };
             let docs = |text: &str| jq::JqDocument::parse(text).ok();
             let json = docs(a).zip(docs(b));
             let mut body = Found::default();

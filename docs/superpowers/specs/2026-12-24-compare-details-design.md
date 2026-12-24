@@ -80,6 +80,8 @@ two found (`json_diff_ng`, `serde_json_diff`) last released in 2024 and
 | D11 | `--details diff` with `--compare shape` is a usage error that names `list` | mine (approved) |
 | D12 | A body whose diff takes over 5 seconds is printed as `list`, with a line saying so. The 5 seconds have no flag | mine (approved) |
 | D13 | Secrets are masked value by value before JSON escaping, and never affect what counts as different | mine (approved) |
+| D13a | A secret that is itself a JSON array or object is masked whole wherever a body has an equal value (Masking, below) | mine, 2026-12-24, review round 1 |
+| D13b | At most `--jobs` comparisons run at once; the rest wait, and the sends don't wait for them (Size and memory, below) | mine, 2026-12-24, review round 1 |
 | D14 | `suite -i`'s Details row offers `none`, `summary`, `list`, `diff`; `diff` only while Compare is at `exact`. It is remembered; the limit isn't | mine (approved) |
 
 ### What each value prints
@@ -234,8 +236,21 @@ The diff compares the real values and prints the masked ones. A token that
 differs on the two sides prints as `-` and `+` lines that both read `●●●●●●`,
 which says that it differs without saying what it is.
 
+*2026-12-24, review round 1 (mine):* a secret can be JSON itself, a service
+account's key for example. Sent back as an object, its parts are values of
+their own, and none of them is the secret's text. So an array or object
+equal to such a secret, by jq's `==`, is written as one `●●●●●●`, in `diff`
+one line. Where the comparison goes into it, because the two sides differ
+there, each value it finds is written as `●●●●●●` too, on both sides. The
+paths still name its keys, and the counts don't change. This holds for
+`list`, `diff` and `--json`. Masking each of its parts everywhere was turned
+down: `true` or a common word in one would be masked all over the report.
+
 What stays open:
 
+- A part of a JSON secret somewhere else in a body, or the object with a key
+  added, changed or skipped, is not the secret's value and prints, unless
+  `list` or `--json` has it opposite the secret itself.
 - Text that isn't JSON is masked whole before it is diffed, since a secret
   may span lines. If only the secrets differ, the report says
   `the bodies differ only in masked values`. If something else differs too,
@@ -264,10 +279,19 @@ task, and only the lines to print are kept. Holding the bodies until the
 end would cost their full size for every request.
 
 While it runs, a diff needs about 40 bytes a line on each side beside the
-parsed bodies: 80 MB a side for an 18 MB body. With `--jobs N` several can
-run at once. With `--details-limit 0` every printed line is kept whole until
-the end of the run, uncut values and all extra items included: for bodies
-that differ everywhere, that is about both bodies' size a request. #347 (a memory cap for held responses) is separate.
+parsed bodies: 80 MB a side for an 18 MB body. With `--jobs N` up to N
+comparisons run at once, and the rest wait their turn (review round 1,
+mine): before, nothing held them back, so with `--jobs 1` dozens of diffs
+could run together, use the memory of all of them and push each other past
+the 5 seconds. A waiting one holds its two bodies as they arrived, not
+parsed. The sends don't wait for it: neither side is ever held back (C4 of
+the compare spec, "id rather the requests just keep going", you), and
+stopping them for memory is #347's, a separate task (a memory cap for held
+responses).
+
+With `--details-limit 0` every printed line is kept whole until the end of
+the run, uncut values and all extra items included: for bodies that differ
+everywhere, that is about both bodies' size a request.
 
 ### `suite -i`
 
@@ -337,6 +361,8 @@ two earlier specs get a dated note pointing here.
 | D11, D14 | The error; the form's row when Compare moves to `shape` and back |
 | D12 | A deadline already passed gives the list and the note |
 | D13 | A secret with `"` and `\` in a value, a key and a number, in `list`, `diff` and `--json`; two secrets that differ; a secret over two lines of a text body |
+| D13a | A JSON secret echoed as an object, spaced and ordered otherwise, on one side, on both alike, and on both with one part different, in `list`, `diff` and `--json` |
+| D13b | Three slow comparisons at `--jobs 1` take the time of three, and every send lands before the first is over |
 | `-i` | `suite.toml` with `details`, with `brief = true`, with an unknown word; the printed command read back gives the same run |
 
 Then a check of the real terminal through tmux: colours, a narrow terminal,
@@ -355,6 +381,8 @@ Not named when the spec was approved:
 3. Paths, not line numbers, on the `@@` line.
 4. Text that isn't JSON is masked before it is diffed.
 5. `--details-limit` without `list` or `diff` is an error (D6a).
+6. A secret that is itself JSON is masked whole (D13a).
+7. At most `--jobs` comparisons at once, without holding the sends (D13b).
 
 Mine (approved), 2026-12-24, after going through them with the user:
 
