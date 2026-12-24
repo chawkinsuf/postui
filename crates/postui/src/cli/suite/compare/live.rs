@@ -222,8 +222,7 @@ impl<W: Write> CompareLive<W> {
                 && let Line::Request { index, depth, .. } = &self.board.lines()[at]
                 && let Some(done) = self.board.done(*index)
             {
-                let under = under(done, &self.labels, *depth, cut);
-                lines.extend(under.into_iter().map(|line| vec![line]));
+                lines.extend(under(done, &self.labels, *depth, cut));
             }
             for (n, segs) in lines.into_iter().enumerate() {
                 let text = paint(&segs, false);
@@ -489,12 +488,7 @@ mod tests {
             request: format!("main/{}", name(index)),
             method: Some(Method::Get),
             sides: [ok(index), ok(index)],
-            comparison: Some(Shown {
-                differences: Vec::new(),
-                more: 0,
-                lines: Vec::new(),
-                summary: String::new(),
-            }),
+            comparison: Some(Shown::default()),
         }
     }
 
@@ -899,8 +893,13 @@ mod tests {
                     b: None,
                     line: line.clone(),
                 }];
-                let shown =
-                    Shown { differences, more: 4, lines: vec![line], summary: "5 fields".into() };
+                let shown = Shown {
+                    differences,
+                    more: 4,
+                    lines: vec![line],
+                    summary: "5 fields".into(),
+                    detail: None,
+                };
                 CompareResult { comparison: Some(shown), ..matched(index) }
             };
             // Six requests on 16 rows: the list fits with room to spare,
@@ -976,8 +975,13 @@ mod tests {
                 b: None,
                 line: line.clone(),
             }];
-            let shown =
-                Shown { differences, more: 0, lines: vec![line], summary: "1 field".into() };
+            let shown = Shown {
+                differences,
+                more: 0,
+                lines: vec![line],
+                summary: "1 field".into(),
+                detail: None,
+            };
             CompareResult { comparison: Some(shown), ..matched(index) }
         };
         // This crate's measure: one row; the terminal's: two.
@@ -1098,7 +1102,7 @@ mod tests {
             })
             .collect();
         let summary = "status, 1 header, 1 field".to_string();
-        let comparison = Shown { differences, more: 0, lines, summary };
+        let comparison = Shown { differences, lines, summary, ..Shown::default() };
         CompareResult { comparison: Some(comparison), ..matched(index) }
     }
 
@@ -1616,6 +1620,7 @@ mod tests {
             }],
             more: 4,
             lines: vec!["body differs at .v (and 4 more)".into()],
+            detail: None,
             summary: "5 fields".into(),
         };
         let differing = CompareResult { comparison: Some(differs), ..matched(0) };

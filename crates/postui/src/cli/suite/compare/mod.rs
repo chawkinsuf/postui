@@ -11,7 +11,7 @@ mod live;
 mod paint;
 mod speed;
 
-pub use details::Details;
+pub use details::{DETAILS_LIMIT, Details};
 pub(in crate::cli) use live::CompareLive;
 pub use speed::Speed;
 use speed::{Faster, FasterCounts, Times};
@@ -29,7 +29,8 @@ use crate::cli::{CliError, Global};
 use crate::ui::cells;
 use postui_core::checks::{brief, millis};
 use postui_core::compare::{
-    Comparison, Difference, Response, Side, Skips, Strictness, summary, under_lines,
+    Comparison, Detail, DetailLine, Difference, LineKind, Response, Side, Skips, Strictness, View,
+    summary, under_lines,
 };
 use postui_core::model::{Compare, Method};
 use serde::{Serialize, Serializer};
@@ -61,6 +62,10 @@ pub struct CompareOpts {
     pub speed: Speed,
     /// `--details`: what goes under the rows (#370). The JSON ignores it.
     pub details: Details,
+    /// `--details-limit`: how many differences of a request go there, 0 for
+    /// all of them. Kept when `details` has no use for it: the `-i` form
+    /// can step to one that does.
+    pub details_limit: usize,
 }
 
 /// What a compare run is about to do, for a [`CompareWatch`]. Every string
@@ -107,14 +112,16 @@ pub(in crate::cli) struct CompareResult {
 }
 
 /// A comparison as printed: masked.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub(in crate::cli) struct Shown {
     /// At most `MAX_DIFFERENCES`, for the JSON.
     pub differences: Vec<ShownDifference>,
     /// How many more there were.
     pub more: usize,
-    /// What goes under the row (`under_lines`).
+    /// What goes under the row at `--details summary` (`under_lines`).
     pub lines: Vec<String>,
+    /// What goes there in their place at `--details list`.
+    pub detail: Option<Vec<DetailLine>>,
     /// How much differs, for the row (`summary`); empty for a match.
     pub summary: String,
 }
@@ -167,18 +174,50 @@ impl CompareResult {
         self.method.is_none()
     }
 
+    /// [`under_lines`](Self::under_lines) as text.
+    pub fn under(&self, labels: &[String; 2]) -> Vec<String> {
+        self.under_lines(labels).into_iter().map(|line| line.lead + &line.text).collect()
+    }
+
     /// Each side's send error or failed checks, `<label>: ` first, then the
     /// difference lines. A file that couldn't be read says so once.
-    pub fn under(&self, labels: &[String; 2]) -> Vec<String> {
+    pub fn under_lines(&self, labels: &[String; 2]) -> Vec<Under> {
+        let failed = |text: String| Under { kind: None, lead: String::new(), text };
         if self.unreadable() {
-            return self.sides[0].under();
+            return self.sides[0].under().into_iter().map(failed).collect();
         }
         let sides = self.sides.iter().zip(labels).flat_map(|(side, label)| {
-            side.under().into_iter().map(move |line| format!("{label}: {line}"))
+            side.under().into_iter().map(move |line| failed(format!("{label}: {line}")))
         });
-        let differences = self.comparison.iter().flat_map(|c| c.lines.iter().cloned());
-        sides.chain(differences).collect()
+        let Some(c) = &self.comparison else { return sides.collect() };
+        match &c.detail {
+            None => sides.chain(c.lines.iter().cloned().map(failed)).collect(),
+            Some(lines) => sides.chain(lines.iter().map(|line| detailed(line, labels))).collect(),
+        }
     }
+}
+
+/// One line under a row.
+pub(in crate::cli) struct Under {
+    /// What it is, in a `--details list`; `None` for a failure or a
+    /// difference of the summary.
+    pub kind: Option<LineKind>,
+    /// The indented label of the side a value is on, and its gap; empty for
+    /// any other line.
+    pub lead: String,
+    pub text: String,
+}
+
+/// A list's `line`, the sides' values starting in one column.
+fn detailed(line: &DetailLine, labels: &[String; 2]) -> Under {
+    let lead = match line.kind {
+        LineKind::Side(side) => {
+            let width = labels.iter().map(|label| cells(label)).max().unwrap_or(0);
+            format!("  {}  ", pad_right(&labels[at(side)], width))
+        }
+        _ => String::new(),
+    };
+    Under { kind: Some(line.kind), lead, text: line.text.clone() }
 }
 
 /// What follows a compare run as it goes: the live view, or [`QuietCompare`]
@@ -281,7 +320,7 @@ fn shown_difference(
         // The value on the side that has the key; the other lacks it.
         Difference::OnlyOn { at, side: Side::A, value, .. } => (path(at), (Some(v(value)), None)),
         Difference::OnlyOn { at, side: Side::B, value, .. } => (path(at), (None, Some(v(value)))),
-        Difference::Length { at, a, b } => (path(at), both(a.to_string(), b.to_string())),
+        Difference::Length { at, a, b, .. } => (path(at), both(a.to_string(), b.to_string())),
         Difference::Kinds { at, a, b } => (path(at), both(a.clone(), b.clone())),
         Difference::Text { line } => (Some(format!("line {line}")), (None, None)),
         Difference::Bytes { a, b } => (None, both(count(*a, "byte"), count(*b, "byte"))),
@@ -303,14 +342,19 @@ struct Pending {
     done: bool,
 }
 
+/// A comparison and what was written of it.
+type Compared = (Comparison, Vec<DetailLine>);
+
 /// Where each request of a compare run stands, and the comparisons running.
 struct Pairs {
     pending: Vec<Pending>,
     results: Vec<Option<CompareResult>>,
     /// Each comparison runs off the async loop, as checks do (§6), and
     /// gives back the request's index and sides beside it.
-    comparing: JoinSet<(usize, [SuiteResult; 2], Comparison)>,
+    comparing: JoinSet<(usize, [SuiteResult; 2], Compared)>,
     strictness: Strictness,
+    /// What to write of each comparison while its bodies are held.
+    detail: Detail,
     labels: [String; 2],
     mask: Mask,
     /// `project.toml`'s `[compare]`, which every request's adds to.
@@ -356,10 +400,14 @@ impl Pairs {
         match std::mem::take(&mut pending.kept) {
             [Some(a), Some(b)] => {
                 let skips = Skips::of(&self.project, &compare);
-                let (strictness, limit) = (self.strictness, self.limit);
+                let (strictness, limit, detail) = (self.strictness, self.limit, self.detail);
+                let (labels, mask) = (self.labels.clone(), self.mask.clone());
                 self.comparing.spawn_blocking(move || {
                     let (ra, rb) = (response(&a), response(&b));
-                    let c = postui_core::compare::compare(strictness, &ra, &rb, &skips, limit);
+                    let labels = [labels[0].as_str(), labels[1].as_str()];
+                    let view = View { detail, labels, mask: &|text| mask.apply(text) };
+                    let c =
+                        postui_core::compare::compare(strictness, &ra, &rb, &skips, limit, &view);
                     (index, sides, c)
                 });
             }
@@ -373,17 +421,20 @@ impl Pairs {
         &mut self,
         index: usize,
         sides: [SuiteResult; 2],
-        comparison: Option<Comparison>,
+        comparison: Option<Compared>,
         watch: &mut dyn CompareWatch,
     ) {
-        let comparison = comparison.map(|c| self.shown(&c));
+        let comparison = comparison.map(|(c, lines)| {
+            let detail = (self.detail != Detail::Summary).then_some(lines);
+            Shown { detail, ..self.shown(&c) }
+        });
         let method = sides[0].method.or(sides[1].method);
         let result = CompareResult { request: sides[0].request.clone(), method, sides, comparison };
         watch.finished(index, &result);
         self.results[index] = Some(result);
     }
 
-    /// `c` masked: the JSON's differences and the lines under the row.
+    /// `c` masked: the JSON's differences and the summary's lines.
     fn shown(&self, c: &Comparison) -> Shown {
         let mask = |text: &str| self.mask.apply(text);
         let labels = [self.labels[0].as_str(), self.labels[1].as_str()];
@@ -391,6 +442,7 @@ impl Pairs {
             differences: c.differences.iter().map(|d| shown_difference(d, labels, &mask)).collect(),
             more: c.more,
             lines: under_lines(c, labels, &mask),
+            detail: None,
             summary: summary(c),
         }
     }
@@ -496,6 +548,12 @@ pub async fn compare_suite(
         results: vec![None; n],
         comparing: JoinSet::new(),
         strictness: compare.strictness,
+        // The JSON has none of it (#370, D7).
+        detail: if g.json {
+            Detail::Summary
+        } else {
+            compare.details.detail(compare.details_limit)
+        },
         labels: labels.clone(),
         mask: mask.clone(),
         project: meta.compare.clone(),
@@ -933,6 +991,7 @@ mod tests {
             selects_b: vec![],
             speed: Speed::Off,
             details: Details::Summary,
+            details_limit: DETAILS_LIMIT,
         }
     }
 
@@ -1812,6 +1871,97 @@ mod tests {
         assert!(text.contains("main/f_unsent\n    v1: "), "{text}");
     }
 
+    /// A side's response to `/orders`, the compare details spec's example,
+    /// shortened.
+    async fn orders(root: &Path) -> (MockServer, MockServer) {
+        let (a, b) = (MockServer::start().await, MockServer::start().await);
+        for (server, by, body) in [
+            (&a, "a", r#"{"total":120,"items":[1,40],"tok":"p\"w-one","legacy":true}"#),
+            (&b, "b", r#"{"items":[1,38.5,3],"tok":"x","total":118.5}"#),
+        ] {
+            let same = ResponseTemplate::new(200).set_body_string("{}");
+            serve(server, "/same", same).await;
+            let orders = ResponseTemplate::new(200).insert_header("x-served-by", by);
+            serve(server, "/orders", orders.set_body_string(body)).await;
+        }
+        two_sided(root, &a.uri(), &b.uri(), &[("orders", ""), ("same", "")]);
+        put(root, "variables.toml", "[base]\n\n[tok]\nsecret = true\n");
+        put(root, ".postui/secrets.toml", "[v1]\ntok = \"p\\\"w-one\"\n");
+        (a, b)
+    }
+
+    /// #370 (D3, D4, D9, D13): `--details list` puts every difference under
+    /// its row in place of the summary's lines, masked before it is JSON,
+    /// and nothing under a request that matches.
+    #[tokio::test]
+    async fn details_list_is_every_difference_with_both_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let _servers = orders(dir.path()).await;
+        let list = CompareOpts { details: Details::List, ..against("v2") };
+        let report = timed(run(dir.path(), &opts("v1"), &list, 1, &mut QuietCompare).await);
+        assert_eq!(
+            report.text(),
+            format!(
+                "suite  environment v1 / v2  space (all)  compare exact\n\
+                 \x20 v1          v2\n\
+                 \x20 200  10 ms  200  20 ms  differs  GET  main/orders  1 header, 5 fields\n\
+                 \x20   header x-served-by\n\
+                 \x20     v1  a\n\
+                 \x20     v2  b\n\
+                 \x20   .total\n\
+                 \x20     v1  120\n\
+                 \x20     v2  118.5\n\
+                 \x20   .items: 2 items vs 3\n\
+                 \x20     v2  [2] 3\n\
+                 \x20   .items[1]\n\
+                 \x20     v1  40\n\
+                 \x20     v2  38.5\n\
+                 \x20   .tok\n\
+                 \x20     v1  \"{SECRET_MASK}\"\n\
+                 \x20     v2  \"x\"\n\
+                 \x20   .legacy: only on v1\n\
+                 \x20     v1  true\n\
+                 \x20 200  10 ms  200  20 ms  match    GET  main/same\n\
+                 \n\
+                 \x20      20 ms       40 ms                total\n\
+                 \n\
+                 2 requests, 1 passed, 1 failed, 100 ms\n"
+            )
+        );
+        // Past a limit, what is left is counted, the header not among it.
+        let one = CompareOpts { details_limit: 1, ..list };
+        let text = run(dir.path(), &opts("v1"), &one, 1, &mut QuietCompare).await.text();
+        let end = "      v2  118.5\n    … 4 more differences (--details-limit 0 for all)\n";
+        assert!(text.contains(end), "{text}");
+    }
+
+    /// #370 (D7, D13): the JSON is the same at every `--details` and limit,
+    /// and a secret with a `"` is masked in its values.
+    #[tokio::test]
+    async fn the_json_is_the_same_with_every_details() {
+        let dir = tempfile::tempdir().unwrap();
+        let _servers = orders(dir.path()).await;
+        let json = async |details, details_limit| {
+            let c = CompareOpts { details, details_limit, ..against("v2") };
+            let report = run(dir.path(), &opts("v1"), &c, 1, &mut QuietCompare).await;
+            serde_json::to_value(timed(report)).unwrap()
+        };
+        let summary = json(Details::Summary, DETAILS_LIMIT).await;
+        for details in Details::ALL {
+            for limit in [0, 1, 1000] {
+                assert_eq!(json(details, limit).await, summary, "{details:?} {limit}");
+            }
+        }
+        let text = summary.to_string();
+        assert!(!text.contains("w-one"), "{text}");
+        let of = |at: &str| {
+            let all = summary["results"][0]["differences"].as_array().unwrap();
+            all.iter().find(|d| d["at"] == at).unwrap().clone()
+        };
+        assert_eq!(of(".tok")["a"], format!("\"{SECRET_MASK}\""));
+        assert_eq!((&of(".items")["a"], &of(".items")["b"]), (&"2".into(), &"3".into()));
+    }
+
     /// The JSON's difference for each kind of line (§10, §12).
     #[test]
     fn each_difference_has_its_json() {
@@ -1866,7 +2016,7 @@ mod tests {
             )
         );
         assert_eq!(
-            json(Difference::Length { at: at(".items"), a: 5, b: 7 }),
+            json(Difference::Length { at: at(".items"), a: 5, b: 7, extra: vec![at("6")] }),
             shown(
                 "body",
                 Some(".items"),
@@ -1876,7 +2026,7 @@ mod tests {
             )
         );
         assert_eq!(
-            json(Difference::Length { at: String::new(), a: 1, b: 2 }),
+            json(Difference::Length { at: String::new(), a: 1, b: 2, extra: vec![] }),
             shown("body", None, Some("1"), Some("2"), "body differs: 1 values vs 2")
         );
         assert_eq!(

@@ -4,7 +4,7 @@
 //! at the default it had before. Both functions are pure; `picker` reads
 //! and writes the file.
 
-use super::compare::{CompareOpts, Details, Speed};
+use super::compare::{CompareOpts, DETAILS_LIMIT, Details, Speed};
 use super::picker::Catalog;
 use crate::cli::run::RunOpts;
 use postui_core::compare::Strictness;
@@ -102,6 +102,8 @@ pub(super) fn start(
             Some(c) if typed.details => c.details,
             _ => last.details.as_deref().and_then(Details::parse).unwrap_or_default(),
         },
+        // Only what was typed: no run keeps it.
+        details_limit: compare.map_or(DETAILS_LIMIT, |c| c.details_limit),
     });
     Start {
         space: space.or_else(|| {
@@ -234,6 +236,7 @@ mod tests {
             selects_b: pairs(selects_b),
             speed: Default::default(),
             details: Default::default(),
+            details_limit: DETAILS_LIMIT,
         }
     }
 
@@ -378,6 +381,26 @@ mod tests {
         assert_eq!(details(&ordinary(), typed, Some(&alone)), Details::None);
         let odd = SuitePicks { details: Some("hidden".into()), ..compared() };
         assert_eq!(details(&odd, none(), None), Details::Summary);
+        let list = SuitePicks { details: Some("list".into()), ..compared() };
+        assert_eq!(details(&list, none(), None), Details::List);
+    }
+
+    /// #370 (D14): `--details-limit` is what was typed, and never kept.
+    #[test]
+    fn the_details_limit_is_only_what_was_typed() {
+        let a = opts(None, &[]);
+        let limit = |last: Option<&SuitePicks>, c: Option<&CompareOpts>| {
+            start(last, none(), &catalog(), None, &a, c, 1).compare.unwrap().details_limit
+        };
+        let typed = CompareOpts {
+            details_limit: 7,
+            ..typed_compare(&a, Strictness::Exact, Some("qa"), &[])
+        };
+        assert_eq!(limit(Some(&compared()), Some(&typed)), 7);
+        assert_eq!(limit(Some(&compared()), None), DETAILS_LIMIT);
+        assert_eq!(limit(None, Some(&typed)), 7);
+        let kept = toml::to_string(&remembered(None, &a, 1, Some(&typed))).unwrap();
+        assert!(!kept.contains("limit"), "{kept}");
     }
 
     /// L3, L10: a compare flag typed after an ordinary run. `--against`

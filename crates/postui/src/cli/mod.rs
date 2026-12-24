@@ -25,7 +25,7 @@ use std::time::Duration;
 
 pub use run::{Filter, RunOpts, Shown};
 pub use suite::Which;
-pub use suite::compare::{CompareOpts, Details, Speed};
+pub use suite::compare::{CompareOpts, DETAILS_LIMIT, Details, Speed};
 
 /// The `--timeout` a send gets when none is given.
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -314,7 +314,7 @@ const SUITE_USAGE: &str = concat!(
 usage: postui suite [<request>... | --space <space>]
                     [-p <dir|name>] [--env <env>]
                     [--against <env>] [--compare exact|shape]
-                    [--details none|summary]
+                    [--details none|summary|list] [--details-limit <n>]
                     [--select <sel>=<opt>]... [--var <name>=<value>]...
                     [--select-a …]... [--select-b …]...
                     [--var-a …]... [--var-b …]...
@@ -358,11 +358,16 @@ failed again, name them:
                             (status, headers and body; the default), or in
                             shape (status, media type and the body's
                             structure)
-  --details none|summary    what a compare run prints under each row: nothing
-                            (a line a request), or which check failed, why a
+  --details none|summary|list
+                            what a compare run prints under each row: nothing
+                            (a line a request); which check failed, why a
                             side has no response, and the first header and
                             first place in the body that differ (summary, the
-                            default). --json ignores it
+                            default); or every place that differs with both
+                            values (list). --json ignores it
+  --details-limit <n>       with --details list, how many differences to print
+                            for a request (default: 100), and how many
+                            headers; 0: all of them, no value cut short
   --select-a, --select-b <sel>=<opt>
                             as --select, on side A or side B only
   --var-a, --var-b <name>=<value>
@@ -553,7 +558,8 @@ const SPECS: [Spec; 13] = [
     Spec { name: "init",     flags: &["--json", "--name"],                                                                                                                                      positional: Some(Positional::Dir),     usage: INIT_USAGE },
     Spec { name: "run",      flags: &["--project", "--json", "--env", "--select", "--var", "--show-secrets", "--timeout", "--jq", "--view", "--output", "--dry-run", "--include", "--verbose"], positional: Some(Positional::Request), usage: RUN_USAGE },
     Spec { name: "suite",    flags: &["--project", "--json", "--space", "--env", "--select", "--var", "--show-secrets", "--timeout", "--output", "--jobs", "--interactive", "--plain",
-                                      "--against", "--compare", "--select-a", "--select-b", "--var-a", "--var-b", "--speed", "--details"],                                                      positional: Some(Positional::Requests), usage: SUITE_USAGE },
+                                      "--against", "--compare", "--select-a", "--select-b", "--var-a", "--var-b", "--speed", "--details",
+                                      "--details-limit"],                                                                                                                                       positional: Some(Positional::Requests), usage: SUITE_USAGE },
     Spec { name: "edit begin",  flags: &["--project", "--json", "--note"],                                                                                                                      positional: None,                      usage: EDIT_BEGIN_USAGE },
     Spec { name: "edit end",    flags: &["--project", "--json", "--force"],                                                                                                                     positional: None,                      usage: EDIT_END_USAGE },
     Spec { name: "edit status", flags: &["--project", "--json"],                                                                                                                                positional: None,                      usage: EDIT_STATUS_USAGE },
@@ -775,11 +781,12 @@ fn sides(o: &Options, opts: RunOpts) -> Result<(RunOpts, Option<Box<CompareOpts>
         ("--var-b", &o.vars_b),
     ];
     if o.against.is_none() && o.compare.is_none() {
-        // `--speed` and `--details` are about a compare run's rows; an
-        // ordinary run has no such rows (task #353, T9).
+        // `--speed` and the `--details` flags are about a compare run's
+        // rows; an ordinary run has no such rows (task #353, T9).
         let given = one_side.iter().find(|(_, given)| !given.is_empty()).map(|(flag, _)| *flag);
         let given = given.or(o.speed.is_some().then_some("--speed"));
-        return match given.or(o.details.is_some().then_some("--details")) {
+        let given = given.or(o.details.is_some().then_some("--details"));
+        return match given.or(o.details_limit.is_some().then_some("--details-limit")) {
             Some(flag) => Err(format!("{flag} needs a compare run: give --against or --compare")),
             None => Ok((opts, None)),
         };
@@ -797,7 +804,18 @@ fn sides(o: &Options, opts: RunOpts) -> Result<(RunOpts, Option<Box<CompareOpts>
     let details = match o.details.as_deref() {
         None => Details::default(),
         Some(word) => Details::parse(word)
-            .ok_or_else(|| format!("--details takes none or summary, not '{word}'"))?,
+            .ok_or_else(|| format!("--details takes none, summary or list, not '{word}'"))?,
+    };
+    let details_limit = match o.details_limit.as_deref() {
+        None => DETAILS_LIMIT,
+        // The `-i` form can still end at a `--details` it applies to (#370,
+        // D6a).
+        Some(_) if !details.limited() && !o.interactive => {
+            return Err("--details-limit needs --details list".into());
+        }
+        Some(n) => n.parse().map_err(|_| {
+            format!("--details-limit takes a whole number, 0 for no limit, not '{n}'")
+        })?,
     };
     let side = |label: &str, selects: &[(String, String)], vars: &[(String, String)]| {
         Ok::<_, String>(RunOpts {
@@ -816,7 +834,16 @@ fn sides(o: &Options, opts: RunOpts) -> Result<(RunOpts, Option<Box<CompareOpts>
         }
     }
     let (against, selects_b) = (o.against.clone(), o.selects_b.clone());
-    let compare = CompareOpts { strictness, b, one_side_vars, against, selects_b, speed, details };
+    let compare = CompareOpts {
+        strictness,
+        b,
+        one_side_vars,
+        against,
+        selects_b,
+        speed,
+        details,
+        details_limit,
+    };
     Ok((a, Some(Box::new(compare))))
 }
 
@@ -875,6 +902,7 @@ struct Options {
     compare: Option<String>,
     speed: Option<String>,
     details: Option<String>,
+    details_limit: Option<String>,
     jq: Option<String>,
     /// `--view` (`Some(None)`) or `--view=NAME`.
     view: Option<Option<String>>,
@@ -1026,6 +1054,7 @@ fn scan(spec: &Spec, args: &[&OsString]) -> Result<Options, String> {
             "--compare" => &mut o.compare,
             "--speed" => &mut o.speed,
             "--details" => &mut o.details,
+            "--details-limit" => &mut o.details_limit,
             "--space" => &mut o.space,
             "--env" => &mut o.env,
             "--jq" => &mut o.jq,
@@ -1734,7 +1763,9 @@ mod tests {
     fn suite_details_flag() {
         let details = |args: &[&str]| compare_parts(args).1.expect("a compare run").details;
         assert_eq!(details(&["suite", "--against", "v2"]), Details::Summary);
-        for (word, want) in [("none", Details::None), ("summary", Details::Summary)] {
+        for (word, want) in
+            [("none", Details::None), ("summary", Details::Summary), ("list", Details::List)]
+        {
             assert_eq!(details(&["suite", "--against", "v2", "--details", word]), want);
             let inline = format!("--details={word}");
             assert_eq!(details(&["suite", &inline, "--compare", "exact"]), want);
@@ -1747,7 +1778,7 @@ mod tests {
         assert_eq!(err(&["suite", "-i", "--details", "none"]), needs);
         assert_eq!(
             err(&["suite", "--against", "v2", "--details", "all"]),
-            "--details takes none or summary, not 'all'"
+            "--details takes none, summary or list, not 'all'"
         );
         assert_eq!(err(&["suite", "--against", "v2", "--details"]), "--details needs a value");
         assert_eq!(
@@ -1756,6 +1787,37 @@ mod tests {
         );
         assert_eq!(err(&["run", "a", "--details", "none"]), "unknown option '--details'");
         assert_eq!(err(&["suite", "--against", "v2", "--brief"]), "unknown option '--brief'");
+    }
+
+    /// #370 (D5, D6, D6a): `--details-limit` is a whole number, 100 when not
+    /// given, and needs a `--details` it applies to, or `-i`, whose form can
+    /// end at one.
+    #[test]
+    fn suite_details_limit_flag() {
+        let limit = |more: &[&str]| {
+            let args = [&["suite", "--against", "v2"], more].concat();
+            compare_parts(&args).1.expect("a compare run").details_limit
+        };
+        assert_eq!(limit(&[]), 100);
+        assert_eq!(limit(&["--details", "list"]), 100);
+        assert_eq!(limit(&["--details", "list", "--details-limit", "0"]), 0);
+        assert_eq!(limit(&["--details-limit=2000", "--details=list", "--json"]), 2000);
+        assert_eq!(limit(&["-i", "--details-limit", "5"]), 5);
+        let err = |more: &[&str]| parsed(&[&["suite"], more].concat()).unwrap_err();
+        let compare = "--details-limit needs a compare run: give --against or --compare";
+        assert_eq!(err(&["--details-limit", "5"]), compare);
+        assert_eq!(err(&["-i", "--details-limit", "5"]), compare);
+        let list = "--details-limit needs --details list";
+        assert_eq!(err(&["--against", "v2", "--details-limit", "5"]), list);
+        for word in ["none", "summary"] {
+            assert_eq!(err(&["--against", "v2", "--details", word, "--details-limit", "5"]), list);
+        }
+        for n in ["-1", "all", "1.5"] {
+            assert_eq!(
+                err(&["--against", "v2", "--details", "list", "--details-limit", n]),
+                format!("--details-limit takes a whole number, 0 for no limit, not '{n}'")
+            );
+        }
     }
 
     #[test]

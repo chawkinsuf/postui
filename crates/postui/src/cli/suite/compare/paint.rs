@@ -20,6 +20,7 @@ use super::speed::{self, Speed, Times};
 use super::{ComparePlan, CompareResult, Details};
 use crate::http::Failure;
 use crate::ui::cells;
+use postui_core::compare::LineKind;
 use postui_core::model::Method;
 use std::time::{Duration, Instant};
 
@@ -591,22 +592,33 @@ pub(super) fn row(
 
 /// The lines under a final row, each indented 4 more than the row (`depth`
 /// levels in): each side's send error or failed checks, its label first,
-/// then what differs (§11). A file that can't be read gives its message
-/// after the first line, which its row shows, or all of it when its row
-/// was `cut` to the terminal's width (#356).
+/// then what differs (§11), a list's places bold and its side labels dim
+/// (#370). A file that can't be read gives its message after the first
+/// line, which its row shows, or all of it when its row was `cut` to the
+/// terminal's width (#356).
 pub(super) fn under(
     done: &CompareResult,
     labels: &[String; 2],
     depth: usize,
     cut: bool,
-) -> Vec<Seg> {
+) -> Vec<Vec<Seg>> {
     let indent = " ".repeat(depth * 2 + 4);
-    let (skip, tone) = match done.method {
+    let (skip, failed) = match done.method {
         None => (usize::from(!cut), Tone::NotSent),
         Some(_) => (0, Tone::Bad),
     };
-    let lines = done.under(labels).into_iter().skip(skip);
-    lines.map(|line| seg(format!("{indent}{line}"), Some(tone), 0)).collect()
+    let lines = done.under_lines(labels).into_iter().skip(skip);
+    lines
+        .map(|line| {
+            let tone = match line.kind {
+                None => Some(failed),
+                Some(LineKind::Head) => Some(Tone::Bold),
+                Some(LineKind::Side(_)) => None,
+                Some(LineKind::Note) => Some(Tone::Dim),
+            };
+            vec![toned(format!("{indent}{}", line.lead), Tone::Dim), seg(line.text, tone, 0)]
+        })
+        .collect()
 }
 
 /// A side's progress line: its label padded to `label_col`, a bar of the
@@ -695,7 +707,7 @@ mod tests {
     use super::*;
     use crate::cli::out::count;
     use postui_core::checks::Timing;
-    use postui_core::compare::Strictness;
+    use postui_core::compare::{DetailLine, Side, Strictness};
     use postui_core::model::Checks;
 
     fn text(segs: &[Seg]) -> String {
@@ -747,6 +759,7 @@ mod tests {
                 .collect(),
             more: 0,
             lines: lines.iter().map(|l| l.to_string()).collect(),
+            detail: None,
             summary: if lines.is_empty() { String::new() } else { count(lines.len(), "field") },
         });
         CompareResult {
@@ -1137,7 +1150,7 @@ mod tests {
         fit(&mut narrow, 30);
         assert_eq!(text(&narrow), "  !        x  main/x.toml: TO…");
         let under = |cut| -> Vec<String> {
-            under(&done, &labels(), 1, cut).iter().map(|s| text(std::slice::from_ref(s))).collect()
+            under(&done, &labels(), 1, cut).iter().map(|s| text(s)).collect()
         };
         assert_eq!(under(false), ["      at line 1"]);
         // A row cut to the width (#356): the whole message goes under it.
@@ -1324,10 +1337,8 @@ mod tests {
             Some(&["status differs: 200 vs 201", "body differs at .v"]),
         );
         for cut in [false, true] {
-            let lines: Vec<String> = under(&done, &labels(), 2, cut)
-                .iter()
-                .map(|s| text(std::slice::from_ref(s)))
-                .collect();
+            let lines: Vec<String> =
+                under(&done, &labels(), 2, cut).iter().map(|s| text(s)).collect();
             assert_eq!(
                 lines,
                 [
@@ -1339,6 +1350,36 @@ mod tests {
                 "{cut}"
             );
         }
+    }
+
+    /// #370: a list's lines under a row, in place of the summary's: a place
+    /// bold, the side labels dim and padded alike, a value as it is, what
+    /// was left out dim. A failed check stays red, above them.
+    #[test]
+    fn a_list_under_a_row_is_toned_by_what_each_line_is() {
+        let mut a = sent(200, 10);
+        a.checks = checked(&[201], &[], 200, "");
+        let mut done = result([a, sent(200, 10)], Some(&["body differs at .v"]));
+        let line = |kind, text: &str| DetailLine { kind, text: text.into() };
+        done.comparison.as_mut().unwrap().detail = Some(vec![
+            line(LineKind::Head, ".v"),
+            line(LineKind::Side(Side::A), "1"),
+            line(LineKind::Side(Side::B), "2"),
+            line(LineKind::Note, "… 3 more differences"),
+        ]);
+        let labels = ["v1".to_string(), "prod".to_string()];
+        let lines: Vec<String> =
+            under(&done, &labels, 1, false).iter().map(|s| paint(s, true)).collect();
+        assert_eq!(
+            lines,
+            [
+                "\x1b[90m      \x1b[0m\x1b[31mv1: check failed: status 200, expected 201\x1b[0m",
+                "\x1b[90m      \x1b[0m\x1b[1m.v\x1b[0m",
+                "\x1b[90m        v1    \x1b[0m1",
+                "\x1b[90m        prod  \x1b[0m2",
+                "\x1b[90m      \x1b[0m\x1b[90m… 3 more differences\x1b[0m",
+            ]
+        );
     }
 
     /// A plan whose sides use `envs`, one environment when the two names

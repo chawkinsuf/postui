@@ -5,7 +5,7 @@
 //! app has saved; a setting at the command line's own default is left out.
 //! It is one line whatever the values hold, quoted for a POSIX shell.
 
-use super::compare::{self, CompareOpts, Details, Speed};
+use super::compare::{self, CompareOpts, DETAILS_LIMIT, Details, Speed};
 use super::{Which, set_up};
 use crate::cli::run::RunOpts;
 use crate::cli::{DEFAULT_TIMEOUT, Global};
@@ -110,6 +110,10 @@ impl Rerun<'_> {
         }
         if let Some(d) = self.compare.map(|c| c.details).filter(|d| *d != Details::default()) {
             words.plain("--details", d.as_str());
+        }
+        let limit = self.compare.filter(|c| c.details.limited()).map(|c| c.details_limit);
+        if let Some(limit) = limit.filter(|n| *n != DETAILS_LIMIT) {
+            words.plain("--details-limit", &limit.to_string());
         }
         if a.timeout != Some(DEFAULT_TIMEOUT) {
             words.plain("--timeout", &a.timeout.map_or(0, |t| t.as_secs()).to_string());
@@ -288,7 +292,8 @@ mod tests {
         let compare = compare.as_ref().map(|c| {
             let mut names = c.one_side_vars.clone();
             names.sort();
-            (c.strictness, sorted(&c.b), names, c.speed, c.details)
+            let limit = c.details.limited().then_some(c.details_limit);
+            (c.strictness, sorted(&c.b), names, c.speed, c.details, limit)
         });
         format!("{:#?}", (g, which, sorted(opts), compare, output, jobs, plain))
     }
@@ -312,6 +317,8 @@ mod tests {
             &["--compare", "exact"],
             &["--compare", "shape", "--details", "none", "--speed", "none"],
             &["--env", "v1", "--against", "v2", "--compare", "shape", "--speed", "both"],
+            &["--compare", "shape", "--details", "list", "--details-limit", "0"],
+            &["-i", "--compare", "shape", "--details", "none", "--details-limit", "7"],
             &[
                 "--against",
                 "v2",
@@ -368,6 +375,16 @@ mod tests {
             line(&["--compare", "exact", "--details", "summary"]),
             "postui suite --compare exact"
         );
+        // #370 (D14): the limit only off 100, and only where it applies.
+        let limit = |details: &str, limit: &str| {
+            line(&["-i", "--compare=exact", "--details", details, "--details-limit", limit])
+        };
+        assert_eq!(limit("list", "100"), "postui suite --compare exact --details list");
+        assert_eq!(
+            limit("list", "5"),
+            "postui suite --compare exact --details list --details-limit 5"
+        );
+        assert_eq!(limit("summary", "5"), "postui suite --compare exact");
     }
 
     /// A value with a newline, an escape or another control character stays

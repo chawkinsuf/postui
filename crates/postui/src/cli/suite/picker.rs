@@ -19,7 +19,7 @@
 //! With requests named on the command line, the Space row is one that says
 //! how many ([`Form::only`], task #366).
 
-use super::compare::{CompareOpts, Details, Speed, on_side};
+use super::compare::{CompareOpts, DETAILS_LIMIT, Details, Speed, on_side};
 use super::last::{self, Start, Typed};
 use super::live::{put, wipe};
 use super::paint::{Seg, Tone, fit, pad_right, paint, printable, width};
@@ -791,6 +791,8 @@ impl Form {
             selects_b: self.selects_b.clone(),
             speed: speed.unwrap_or(self.speed),
             details: details.unwrap_or(self.details),
+            // No row (#370, D14).
+            details_limit: given.map_or(DETAILS_LIMIT, |c| c.details_limit),
         });
         let mut a = side(0, opts);
         if let (None, Some(given)) = (&compare, given) {
@@ -1157,6 +1159,7 @@ mod tests {
             selects_b,
             speed: Speed::default(),
             details: Details::default(),
+            details_limit: DETAILS_LIMIT,
         }
     }
 
@@ -2902,10 +2905,12 @@ mod tests {
         let mut c = compare_of(&a, None, &[]);
         c.b.vars.push(pair_of("w", "it is"));
         c.one_side_vars = vec!["w".into()];
+        // `--details-limit 7`, on the line once the form ends at `list`.
+        c.details_limit = 7;
         let Opened { mut form, start, .. } =
             form_of(&g, None, &a, Some(&c), 1, Typed::default()).unwrap();
         to(&mut form, "Details");
-        form.press(Key::Left);
+        form.press(Key::Right);
         for compared in [true, false] {
             let (space, a, jobs, compare) = form.picks(&start.opts, start.compare.as_ref());
             assert_eq!(compare.is_some(), compared);
@@ -2929,14 +2934,15 @@ mod tests {
             assert_eq!((&g2, &which2, jobs2), (&g, &which, jobs), "{line}");
             assert_eq!(sorted(&opts), sorted(&a), "{line}");
             let side_b = |c: &CompareOpts| {
-                (c.strictness, sorted(&c.b), c.one_side_vars.clone(), c.speed, c.details)
+                let details = (c.details, c.details_limit);
+                (c.strictness, sorted(&c.b), c.one_side_vars.clone(), c.speed, details)
             };
             assert_eq!(compare2.as_deref().map(side_b), compare.as_ref().map(side_b), "{line}");
             let ends = if compared {
                 " --space admin --env dev --against prod --select-a customer=acme \
                  --select-a locale=fr --select-b region=eu --select-b locale=en --var v=1 \
-                 --var-b w='it is' --jobs 3 --speed diff --details none --timeout 7 \
-                 --show-secrets"
+                 --var-b w='it is' --jobs 3 --speed diff --details list --details-limit 7 \
+                 --timeout 7 --show-secrets"
             } else {
                 " --space admin --env dev --select customer=acme --select locale=fr --var v=1 \
                  --jobs 3 --timeout 7 --show-secrets"
