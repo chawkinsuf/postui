@@ -67,9 +67,13 @@ pub(super) fn start(
         ..opts.clone()
     };
     let last_strictness = last.compare.as_deref().and_then(Strictness::parse);
+    // A strictness that can't have the `--details` typed isn't taken from the
+    // last run (#370, D14).
+    let can_have =
+        |c: &CompareOpts, s: Strictness| !typed.details || c.details.with(s) == c.details;
     let strictness = match compare {
         Some(c) if typed.compare => Some(c.strictness),
-        Some(c) => Some(last_strictness.unwrap_or(c.strictness)),
+        Some(c) => Some(last_strictness.filter(|s| can_have(c, *s)).unwrap_or(c.strictness)),
         None => last_strictness,
     };
     // The last run's side B, if it was a compare run. Without one, side B
@@ -384,14 +388,38 @@ mod tests {
         assert_eq!(details(&odd, none(), None), Details::Summary);
         let list = SuitePicks { details: Some("list".into()), ..compared() };
         assert_eq!(details(&list, none(), None), Details::List);
-        // `diff` stays one in `exact`; the last run's `shape` makes it a
-        // list, kept or typed.
-        let diff = SuitePicks { details: Some("diff".into()), ..compared() };
-        let exact = SuitePicks { compare: Some("exact".into()), ..diff.clone() };
-        assert_eq!(details(&exact, none(), None), Details::Diff);
-        assert_eq!(details(&diff, none(), None), Details::List);
-        let asked = CompareOpts { details: Details::Diff, ..against.clone() };
-        assert_eq!(details(&compared(), typed, Some(&asked)), Details::List);
+    }
+
+    /// L2, #370 (D14): `shape` has no `diff`. Of the two, the one typed
+    /// stays; with both the last run's, or `shape` typed, it is a list.
+    #[test]
+    fn a_typed_diff_or_strictness_wins_over_the_last_runs() {
+        let a = opts(None, &[]);
+        let rows = |last: &SuitePicks, typed: Typed, c: Option<&CompareOpts>| {
+            let c = start(Some(last), typed, &catalog(), None, &a, c, 1).compare.unwrap();
+            (c.strictness, c.details, c.b.env)
+        };
+        let v2 = || Some("v2".to_string());
+        let shape = SuitePicks { details: Some("diff".into()), ..compared() };
+        let exact = SuitePicks { compare: Some("exact".into()), ..shape.clone() };
+        assert_eq!(rows(&exact, none(), None), (Strictness::Exact, Details::Diff, v2()));
+        assert_eq!(rows(&shape, none(), None), (Strictness::Shape, Details::List, v2()));
+        // `--compare shape`.
+        let c = typed_compare(&a, Strictness::Shape, None, &[]);
+        let typed = Typed { compare: true, ..none() };
+        assert_eq!(rows(&exact, typed, Some(&c)), (Strictness::Shape, Details::List, v2()));
+        // `--against v2 --details …`: only `diff` can't go with `shape`.
+        let typed = Typed { details: true, ..none() };
+        for (details, strictness) in [
+            (Details::None, Strictness::Shape),
+            (Details::Summary, Strictness::Shape),
+            (Details::List, Strictness::Shape),
+            (Details::Diff, Strictness::Exact),
+        ] {
+            let against = typed_compare(&a, Strictness::Exact, Some("v2"), &[]);
+            let c = CompareOpts { details, ..against };
+            assert_eq!(rows(&compared(), typed, Some(&c)), (strictness, details, v2()));
+        }
     }
 
     /// #370 (D14): `--details-limit` is what was typed, and never kept.

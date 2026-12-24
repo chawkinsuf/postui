@@ -304,6 +304,11 @@ everywhere, that is about both bodies' size a request.
 - `.postui/suite.toml` keeps `details = "list"`, left out at `summary`, as
   `speed` is kept. A typed `--details` wins over it. A word it doesn't know
   reads as `summary`.
+- `diff` and `shape` don't go together, so when one is typed and the other is
+  the last run's, the typed one stays (review round 5, mine): a typed
+  `--details diff` starts Compare at `exact`, and a typed `--compare shape`
+  starts Details at `list`. Both typed is D11's error. Both from the last
+  run, which only a file edited by hand has, is `shape` and `list`.
 - An old `brief = true` there is ignored, since unknown keys already are:
   the row starts at `summary`. Only development builds ever wrote it.
 - `--details-limit` typed beside `-i` is used if the form ends at `list` or
@@ -385,6 +390,8 @@ Not named when the spec was approved:
 4. Text that isn't JSON is masked before it is diffed.
 5. `--details-limit` without `list` or `diff` is an error (D6a).
 6. At most `--jobs` comparisons at once, without holding the sends (D13b).
+7. With `-i`, a typed `--details diff` starts Compare at `exact`, also when
+   the last run was by `shape`.
 
 Mine (approved), 2026-12-24, after going through them with the user:
 
