@@ -25,7 +25,7 @@ use std::time::Duration;
 
 pub use run::{Filter, RunOpts, Shown};
 pub use suite::Which;
-pub use suite::compare::{CompareOpts, Speed};
+pub use suite::compare::{CompareOpts, DETAILS_LIMIT, Details, Speed};
 
 /// The `--timeout` a send gets when none is given.
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -82,8 +82,8 @@ pub enum Command {
         which: Which,
         /// Side A's, in a compare run.
         opts: RunOpts,
-        /// `--against`/`--compare`: a compare run, its side B and whether
-        /// it is `--brief`. Boxed: a second side's options would make every
+        /// `--against`/`--compare`: a compare run, its side B and what its
+        /// rows show. Boxed: a second side's options would make every
         /// `Command` twice the size.
         compare: Option<Box<CompareOpts>>,
         output: Option<PathBuf>,
@@ -313,7 +313,8 @@ const SUITE_USAGE: &str = concat!(
     "\
 usage: postui suite [<request>... | --space <space>]
                     [-p <dir|name>] [--env <env>]
-                    [--against <env>] [--compare exact|shape] [--brief]
+                    [--against <env>] [--compare exact|shape]
+                    [--details none|summary|list|diff] [--details-limit <n>]
                     [--select <sel>=<opt>]... [--var <name>=<value>]...
                     [--select-a …]... [--select-b …]...
                     [--var-a …]... [--var-b …]...
@@ -337,8 +338,8 @@ With --against or --compare it is a compare run: every request is sent on
 two sides, A (--env) and B (--against, else A's environment), and fails
 when the two responses differ as well. --jobs counts the requests in flight
 on each side. A row that differs says how much (status, 1 header, 5 fields)
-and has what differs under it; --brief prints the rows alone. To check only
-the requests that failed again, name them:
+and has what differs under it (--details). To check only the requests that
+failed again, name them:
 
   postui suite main/users/list main/users/get --env v1 --against v2
 
@@ -357,9 +358,19 @@ the requests that failed again, name them:
                             (status, headers and body; the default), or in
                             shape (status, media type and the body's
                             structure)
-  --brief                   in a compare run, print the rows only, a line a
-                            request: nothing under a row says what differs,
-                            which check failed or why a side has no response
+  --details none|summary|list|diff
+                            what a compare run prints under each row: nothing
+                            (a line a request); which check failed, why a
+                            side has no response, and the first header and
+                            first place in the body that differ (summary, the
+                            default); every place that differs with both
+                            values (list); or that for the headers and a line
+                            diff of the bodies, their keys sorted (diff; not
+                            with --compare shape). --json ignores it
+  --details-limit <n>       how many differences --details list prints for a
+                            request, or lines diff does (default: 100), and
+                            how many headers; 0: all of them, and no value
+                            or line cut short
   --select-a, --select-b <sel>=<opt>
                             as --select, on side A or side B only
   --var-a, --var-b <name>=<value>
@@ -375,13 +386,12 @@ the requests that failed again, name them:
   -i, --interactive         pick the environment, space, selector options
                             and jobs first (needs a terminal); its Compare
                             row makes it a compare run, with an environment
-                            and options for each side and a Details row
-                            (hidden is --brief). It starts from what the
-                            last -i run used, kept in .postui/suite.toml; an
-                            option given here wins over that, and requests
-                            named here are the ones sent. The run then
-                            starts with the command that does the same
-                            again without -i
+                            and options for each side and a row for
+                            --details. It starts from what the last -i run
+                            used, kept in .postui/suite.toml; an option
+                            given here wins over that, and requests named
+                            here are the ones sent. The run then starts with
+                            the command that does the same again without -i
   --plain                   plain text even at a terminal
   -o, --output <file>       also write the report to <file>: the plain text,
                             or the JSON with --json
@@ -551,7 +561,8 @@ const SPECS: [Spec; 13] = [
     Spec { name: "init",     flags: &["--json", "--name"],                                                                                                                                      positional: Some(Positional::Dir),     usage: INIT_USAGE },
     Spec { name: "run",      flags: &["--project", "--json", "--env", "--select", "--var", "--show-secrets", "--timeout", "--jq", "--view", "--output", "--dry-run", "--include", "--verbose"], positional: Some(Positional::Request), usage: RUN_USAGE },
     Spec { name: "suite",    flags: &["--project", "--json", "--space", "--env", "--select", "--var", "--show-secrets", "--timeout", "--output", "--jobs", "--interactive", "--plain",
-                                      "--against", "--compare", "--select-a", "--select-b", "--var-a", "--var-b", "--speed", "--brief"],                                                        positional: Some(Positional::Requests), usage: SUITE_USAGE },
+                                      "--against", "--compare", "--select-a", "--select-b", "--var-a", "--var-b", "--speed", "--details",
+                                      "--details-limit"],                                                                                                                                       positional: Some(Positional::Requests), usage: SUITE_USAGE },
     Spec { name: "edit begin",  flags: &["--project", "--json", "--note"],                                                                                                                      positional: None,                      usage: EDIT_BEGIN_USAGE },
     Spec { name: "edit end",    flags: &["--project", "--json", "--force"],                                                                                                                     positional: None,                      usage: EDIT_END_USAGE },
     Spec { name: "edit status", flags: &["--project", "--json"],                                                                                                                                positional: None,                      usage: EDIT_STATUS_USAGE },
@@ -682,6 +693,7 @@ pub fn parse(args: &[OsString]) -> Result<Parsed, String> {
                 jobs: options.jobs.is_some(),
                 compare: options.compare.is_some(),
                 speed: options.speed.is_some(),
+                details: options.details.is_some(),
             },
         },
         "edit begin" => Command::EditBegin { g, note: options.note },
@@ -772,11 +784,12 @@ fn sides(o: &Options, opts: RunOpts) -> Result<(RunOpts, Option<Box<CompareOpts>
         ("--var-b", &o.vars_b),
     ];
     if o.against.is_none() && o.compare.is_none() {
-        // `--speed` and `--brief` are about a compare run's rows; an
-        // ordinary run has no such rows (task #353, T9).
+        // `--speed` and the `--details` flags are about a compare run's
+        // rows; an ordinary run has no such rows (task #353, T9).
         let given = one_side.iter().find(|(_, given)| !given.is_empty()).map(|(flag, _)| *flag);
         let given = given.or(o.speed.is_some().then_some("--speed"));
-        return match given.or(o.brief.then_some("--brief")) {
+        let given = given.or(o.details.is_some().then_some("--details"));
+        return match given.or(o.details_limit.is_some().then_some("--details-limit")) {
             Some(flag) => Err(format!("{flag} needs a compare run: give --against or --compare")),
             None => Ok((opts, None)),
         };
@@ -790,6 +803,25 @@ fn sides(o: &Options, opts: RunOpts) -> Result<(RunOpts, Option<Box<CompareOpts>
         None => Speed::default(),
         Some(word) => Speed::parse(word)
             .ok_or_else(|| format!("--speed takes factor, diff, both or none, not '{word}'"))?,
+    };
+    let details = match o.details.as_deref() {
+        None => Details::default(),
+        Some(word) => Details::parse(word)
+            .ok_or_else(|| format!("--details takes none, summary, list or diff, not '{word}'"))?,
+    };
+    if details.with(strictness) != details {
+        return Err("--details diff needs --compare exact; with shape, use --details list".into());
+    }
+    let details_limit = match o.details_limit.as_deref() {
+        None => DETAILS_LIMIT,
+        // The `-i` form can still end at a `--details` it applies to (#370,
+        // D6a).
+        Some(_) if !details.limited() && !o.interactive => {
+            return Err("--details-limit needs --details list or diff".into());
+        }
+        Some(n) => n.parse().map_err(|_| {
+            format!("--details-limit takes a whole number, 0 for no limit, not '{n}'")
+        })?,
     };
     let side = |label: &str, selects: &[(String, String)], vars: &[(String, String)]| {
         Ok::<_, String>(RunOpts {
@@ -808,8 +840,16 @@ fn sides(o: &Options, opts: RunOpts) -> Result<(RunOpts, Option<Box<CompareOpts>
         }
     }
     let (against, selects_b) = (o.against.clone(), o.selects_b.clone());
-    let brief = o.brief;
-    let compare = CompareOpts { strictness, b, one_side_vars, against, selects_b, speed, brief };
+    let compare = CompareOpts {
+        strictness,
+        b,
+        one_side_vars,
+        against,
+        selects_b,
+        speed,
+        details,
+        details_limit,
+    };
     Ok((a, Some(Box::new(compare))))
 }
 
@@ -867,9 +907,8 @@ struct Options {
     against: Option<String>,
     compare: Option<String>,
     speed: Option<String>,
-    /// `--brief`: a compare run's rows alone; [`sides`] refuses it on an
-    /// ordinary run.
-    brief: bool,
+    details: Option<String>,
+    details_limit: Option<String>,
     jq: Option<String>,
     /// `--view` (`Some(None)`) or `--view=NAME`.
     view: Option<Option<String>>,
@@ -953,7 +992,6 @@ fn scan(spec: &Spec, args: &[&OsString]) -> Result<Options, String> {
             "--force" => Some(&mut o.force),
             "--user" => Some(&mut o.user),
             "--plain" => Some(&mut o.plain),
-            "--brief" => Some(&mut o.brief),
             "--interactive" => Some(&mut o.interactive),
             // `skill install`'s place, where every other command's is a
             // project to name.
@@ -1021,6 +1059,8 @@ fn scan(spec: &Spec, args: &[&OsString]) -> Result<Options, String> {
             "--against" => &mut o.against,
             "--compare" => &mut o.compare,
             "--speed" => &mut o.speed,
+            "--details" => &mut o.details,
+            "--details-limit" => &mut o.details_limit,
             "--space" => &mut o.space,
             "--env" => &mut o.env,
             "--jq" => &mut o.jq,
@@ -1722,29 +1762,77 @@ mod tests {
         );
     }
 
-    /// Task #353 (T2, T9): `--brief` is a compare run's, with `--against`
-    /// or `--compare`; on an ordinary run it is a mistake, as a one-side
-    /// flag is.
+    /// #370 (D1, D2): `--details` picks what goes under a compare run's
+    /// rows, `summary` when not given; on an ordinary run it is a mistake,
+    /// as a one-side flag is. `--brief`, which it replaced, is unknown.
     #[test]
-    fn brief_is_a_compare_runs_flag() {
-        let brief = |args: &[&str]| compare_parts(args).1.expect("a compare run").brief;
-        assert!(brief(&["suite", "--against", "v2", "--brief"]));
-        assert!(brief(&["suite", "--brief", "--compare", "shape"]));
-        assert!(!brief(&["suite", "--against", "v2"]));
-        // The JSON has no rows to shorten: the flag is taken and ignored.
-        assert!(brief(&["suite", "--compare", "exact", "--brief", "--json"]));
+    fn suite_details_flag() {
+        let details = |args: &[&str]| compare_parts(args).1.expect("a compare run").details;
+        assert_eq!(details(&["suite", "--against", "v2"]), Details::Summary);
+        for (word, want) in [
+            ("none", Details::None),
+            ("summary", Details::Summary),
+            ("list", Details::List),
+            ("diff", Details::Diff),
+        ] {
+            assert_eq!(details(&["suite", "--against", "v2", "--details", word]), want);
+            let inline = format!("--details={word}");
+            assert_eq!(details(&["suite", &inline, "--compare", "exact"]), want);
+            // The JSON has no lines under its rows: taken and ignored (D7).
+            assert_eq!(details(&["suite", "--against", "v2", &inline, "--json"]), want);
+        }
         let err = |args: &[&str]| parsed(args).unwrap_err();
-        let needs = "--brief needs a compare run: give --against or --compare";
-        assert_eq!(err(&["suite", "--brief"]), needs);
-        assert_eq!(err(&["suite", "-i", "--brief"]), needs);
+        let needs = "--details needs a compare run: give --against or --compare";
+        assert_eq!(err(&["suite", "--details", "none"]), needs);
+        assert_eq!(err(&["suite", "-i", "--details", "none"]), needs);
         assert_eq!(
-            err(&["suite", "--against", "v2", "--brief", "--brief"]),
-            "--brief is given twice"
+            err(&["suite", "--against", "v2", "--details", "all"]),
+            "--details takes none, summary, list or diff, not 'all'"
         );
-        assert_eq!(err(&["suite", "--against", "v2", "--brief=yes"]), "--brief takes no value");
-        assert_eq!(err(&["run", "a", "--brief"]), "unknown option '--brief'");
-        let usage = help(&["suite", "--help"]);
-        assert!(usage.contains("[--brief]") && usage.contains("\n  --brief  "), "{usage}");
+        // D11: `shape` has no values to diff.
+        assert_eq!(details(&["suite", "--compare=shape", "--details=list"]), Details::List);
+        let shape = "--details diff needs --compare exact; with shape, use --details list";
+        assert_eq!(err(&["suite", "--compare", "shape", "--details", "diff"]), shape);
+        assert_eq!(err(&["suite", "-i", "--compare", "shape", "--details", "diff"]), shape);
+        assert_eq!(err(&["suite", "--against", "v2", "--details"]), "--details needs a value");
+        assert_eq!(
+            err(&["suite", "--against", "v2", "--details", "none", "--details", "none"]),
+            "--details is given twice"
+        );
+        assert_eq!(err(&["run", "a", "--details", "none"]), "unknown option '--details'");
+        assert_eq!(err(&["suite", "--against", "v2", "--brief"]), "unknown option '--brief'");
+    }
+
+    /// #370 (D5, D6, D6a): `--details-limit` is a whole number, 100 when not
+    /// given, and needs a `--details` it applies to, or `-i`, whose form can
+    /// end at one.
+    #[test]
+    fn suite_details_limit_flag() {
+        let limit = |more: &[&str]| {
+            let args = [&["suite", "--against", "v2"], more].concat();
+            compare_parts(&args).1.expect("a compare run").details_limit
+        };
+        assert_eq!(limit(&[]), 100);
+        assert_eq!(limit(&["--details", "list"]), 100);
+        assert_eq!(limit(&["--details", "list", "--details-limit", "0"]), 0);
+        assert_eq!(limit(&["--details", "diff", "--details-limit", "7"]), 7);
+        assert_eq!(limit(&["--details-limit=2000", "--details=list", "--json"]), 2000);
+        assert_eq!(limit(&["-i", "--details-limit", "5"]), 5);
+        let err = |more: &[&str]| parsed(&[&["suite"], more].concat()).unwrap_err();
+        let compare = "--details-limit needs a compare run: give --against or --compare";
+        assert_eq!(err(&["--details-limit", "5"]), compare);
+        assert_eq!(err(&["-i", "--details-limit", "5"]), compare);
+        let list = "--details-limit needs --details list or diff";
+        assert_eq!(err(&["--against", "v2", "--details-limit", "5"]), list);
+        for word in ["none", "summary"] {
+            assert_eq!(err(&["--against", "v2", "--details", word, "--details-limit", "5"]), list);
+        }
+        for n in ["-1", "all", "1.5"] {
+            assert_eq!(
+                err(&["--against", "v2", "--details", "list", "--details-limit", n]),
+                format!("--details-limit takes a whole number, 0 for no limit, not '{n}'")
+            );
+        }
     }
 
     #[test]

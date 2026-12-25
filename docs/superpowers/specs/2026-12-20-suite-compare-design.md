@@ -6,6 +6,10 @@ I offered that the user picked, **mine** a call of mine they saw and did
 not object to, or one made while writing this (those are listed in §17
 for veto).
 
+2026-12-24: what goes under a row is now `--details`' to say (task #370,
+`2026-12-24-compare-details-design.md`). Secrets in a body's values are
+masked before they are JSON, in the `--json` report too.
+
 ## 1. Intent
 
 The user wants to run the same set of requests against two things at

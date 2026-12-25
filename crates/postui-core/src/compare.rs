@@ -1,5 +1,10 @@
 //! A compare run's comparison of two responses to one request (#346 spec,
-//! §8 and §10): what differs between side A's response and side B's.
+//! §8 and §10): what differs between side A's response and side B's, and
+//! [`detail`], what `--details` prints of it under a row.
+
+mod detail;
+
+pub use detail::{Detail, DetailLine, LineKind, View};
 
 use std::time::Duration;
 
@@ -88,6 +93,22 @@ pub struct Comparison {
 }
 
 impl Comparison {
+    /// The status and headers in `head`, then what the bodies differ in.
+    fn of(head: Found, body: Found) -> Comparison {
+        let headers = head.kept.len() + head.more;
+        let total = headers + body.kept.len() + body.more;
+        let mut differences = head.kept;
+        differences.extend(body.kept);
+        differences.truncate(MAX_DIFFERENCES);
+        Comparison {
+            more: total - differences.len(),
+            // The status is the first of them, so what is past the cap is
+            // headers.
+            more_headers: headers.saturating_sub(MAX_DIFFERENCES),
+            differences,
+        }
+    }
+
     pub fn is_match(&self) -> bool {
         self.differences.is_empty() && self.more == 0
     }
@@ -98,30 +119,41 @@ impl Comparison {
 /// headers (in `a`'s order, then those only `b` has), then the skip
 /// entries that failed, or else the body's. Status codes of two classes
 /// ([`status_ends_it`]) are the only difference given. Removing the skip
-/// paths is bound by `limit` on each side.
+/// paths is bound by `limit` on each side. Beside the comparison, what
+/// `view` asks to be written of it; the comparison is the same whatever it
+/// asks.
 pub fn compare(
     strictness: Strictness,
     a: &Response,
     b: &Response,
     skips: &Skips,
     limit: Duration,
-) -> Comparison {
-    let mut found = Found::default();
+    view: &View,
+) -> (Comparison, Vec<DetailLine>) {
+    let mask = view.mask;
+    // The status isn't one of the headers the limit counts.
+    let cap = view.detail.head_cap().saturating_add(1);
+    let mut head = Found { cap, mask, ..Found::default() };
     if a.status != b.status {
-        found.push(Difference::Status { a: a.status, b: b.status });
+        head.push(Difference::Status { a: a.status, b: b.status });
     }
-    if status_ends_it(a.status, b.status) {
-        return Comparison { differences: found.kept, ..Comparison::default() };
+    let (cap, extras) = (view.detail.body_cap(), view.detail.extras());
+    let mut found = Found { cap, extras, mask, ..Found::default() };
+    let mut json = None;
+    if !status_ends_it(a.status, b.status) {
+        match strictness {
+            Strictness::Exact => exact_headers(a, b, skips, &mut head),
+            Strictness::Shape => media_type(a, b, skips, &mut head),
+        }
+        if view.detail == Detail::Summary {
+            // Nothing but the comparison reads them.
+            found.cap = MAX_DIFFERENCES.saturating_sub(head.kept.len());
+        }
+        json = body(strictness, a.body, b.body, skips, limit, &mut found);
     }
-    match strictness {
-        Strictness::Exact => exact_headers(a, b, skips, &mut found),
-        Strictness::Shape => media_type(a, b, skips, &mut found),
-    }
-    // The status alone can't fill the cap, so what is past it so far is
-    // headers.
-    let more_headers = found.more;
-    body(strictness, a.body, b.body, skips, limit, &mut found);
-    Comparison { differences: found.kept, more: found.more, more_headers }
+    let bodies = detail::Bodies { sent: [a.body, b.body], json };
+    let lines = detail::lines(view, &head, &found, &bodies, detail::DIFF_TIME);
+    (Comparison::of(head, found), lines)
 }
 
 /// Whether two status codes start with a different digit (task #364). One
@@ -200,7 +232,8 @@ fn media_type(a: &Response, b: &Response, skips: &Skips, found: &mut Found) {
 
 /// The bodies (spec §8.1, §8.2, §8.3). A skip entry that doesn't compile,
 /// or a removal stopped at `limit`, fails the comparison in place of the
-/// body's differences.
+/// body's differences. Two JSON bodies compared `exact` are returned as they
+/// were compared, for a diff of them.
 fn body(
     strictness: Strictness,
     a: &[u8],
@@ -208,7 +241,7 @@ fn body(
     skips: &Skips,
     limit: Duration,
     found: &mut Found,
-) {
+) -> Option<(JqDocument, JqDocument)> {
     let mut compiles = true;
     for entry in &skips.paths {
         if let Err(e) = jq::skip_compiles(entry) {
@@ -221,7 +254,7 @@ fn body(
         }
     }
     if !compiles {
-        return;
+        return None;
     }
     // JSON is UTF-8: a body that isn't is compared as bytes, never read
     // lossily, which would make two different bytes the same U+FFFD.
@@ -236,7 +269,10 @@ fn body(
                     message: e.message(),
                     stopped_ms: e.stopped_at().map(checks::millis),
                 }),
-                (Ok((da, db)), Strictness::Exact) => jq::diff::exact(&da, &db, found),
+                (Ok((da, db)), Strictness::Exact) => {
+                    jq::diff::exact(&da, &db, found);
+                    return Some((da, db));
+                }
                 (Ok((da, db)), Strictness::Shape) => jq::diff::shape(&da, &db, found),
             }
         }
@@ -254,6 +290,7 @@ fn body(
         }
         _ => {}
     }
+    None
 }
 
 /// The first line (1-based) where two texts that differ part: a line one
@@ -342,10 +379,10 @@ impl Difference {
                 let what = if *shape { "shape" } else { "body" };
                 format!("{what} differs at {}: only on {}", v(at), label(*side))
             }
-            Difference::Length { at, a, b } if at.is_empty() => {
+            Difference::Length { at, a, b, .. } if at.is_empty() => {
                 format!("body differs: {a} values vs {b}")
             }
-            Difference::Length { at, a, b } => {
+            Difference::Length { at, a, b, .. } => {
                 format!("body differs at {}: {a} items vs {b}", v(at))
             }
             Difference::Kinds { at, a, b } => format!("shape differs at {}: {a} vs {b}", v(at)),
@@ -452,9 +489,9 @@ pub enum Side {
     B,
 }
 
-/// The most differences kept for one request; the rest are only counted
+/// The most differences a [`Comparison`] holds; the rest are only counted
 /// ([`Found`]), so two huge bodies that differ everywhere cost no more
-/// than this many lines of text.
+/// than this many lines of text, unless a list asks for more of them.
 pub const MAX_DIFFERENCES: usize = 100;
 
 /// One thing that differs between the two responses.
@@ -488,11 +525,13 @@ pub enum Difference {
         value: String,
     },
     /// `exact`: an array's length, or with `at` empty a stream's count of
-    /// values.
+    /// values. `extra` is what the longer side has past the shorter one's
+    /// end, from its start and at most [`Found::extras`] of it.
     Length {
         at: String,
         a: usize,
         b: usize,
+        extra: Vec<String>,
     },
     /// `shape`: the kinds seen at `at` on each side (`string`,
     /// `number or string`).
@@ -524,15 +563,34 @@ pub enum Difference {
     },
 }
 
-/// Differences as they are found: the first [`MAX_DIFFERENCES`] kept, the
-/// rest counted.
-#[derive(Default)]
-pub struct Found {
+/// Differences as they are found: the first `cap` kept, the rest counted.
+pub struct Found<'m> {
     pub kept: Vec<Difference>,
     pub more: usize,
+    /// [`MAX_DIFFERENCES`], unless a list was asked for more.
+    pub cap: usize,
+    /// How many of a longer array's extra items a [`Difference::Length`]
+    /// has.
+    pub extras: usize,
+    /// Masks each string, number and key of a value before it is written as
+    /// JSON, where a `"` or `\` in a secret is escaped and no longer reads
+    /// as it (compare details spec, D13).
+    pub mask: &'m dyn Fn(&str) -> String,
 }
 
-impl Found {
+impl Default for Found<'_> {
+    fn default() -> Self {
+        Found {
+            kept: Vec::new(),
+            more: 0,
+            cap: MAX_DIFFERENCES,
+            extras: 0,
+            mask: &|text| text.to_string(),
+        }
+    }
+}
+
+impl Found<'_> {
     pub fn push(&mut self, d: Difference) {
         if self.full() {
             self.more += 1;
@@ -544,7 +602,7 @@ impl Found {
     /// Whether no more differences are kept: a caller with a costly one to
     /// build counts it instead (`more += 1`).
     pub fn full(&self) -> bool {
-        self.kept.len() >= MAX_DIFFERENCES
+        self.kept.len() >= self.cap
     }
 }
 
@@ -563,6 +621,21 @@ mod tests {
 
     fn headers(pairs: &[(&str, &str)]) -> Vec<(String, Vec<u8>)> {
         pairs.iter().map(|(n, v)| (n.to_string(), v.as_bytes().to_vec())).collect()
+    }
+
+    /// The comparison alone, with nothing masked.
+    fn compare(
+        strictness: Strictness,
+        a: &Response,
+        b: &Response,
+        skips: &Skips,
+        limit: Duration,
+    ) -> Comparison {
+        let mask = |text: &str| text.to_string();
+        let view = View { detail: Detail::Summary, labels: ["v1", "v2"], mask: &mask };
+        let (comparison, lines) = super::compare(strictness, a, b, skips, limit, &view);
+        assert_eq!(lines, []);
+        comparison
     }
 
     fn diffs(strictness: Strictness, a: &Response, b: &Response, skips: &Skips) -> Vec<Difference> {
@@ -872,10 +945,13 @@ mod tests {
             "shape differs at .items[].email: only on v1"
         );
         assert_eq!(
-            line(Length { at: at(".items"), a: 5, b: 7 }),
+            line(Length { at: at(".items"), a: 5, b: 7, extra: vec![] }),
             "body differs at .items: 5 items vs 7"
         );
-        assert_eq!(line(Length { at: String::new(), a: 5, b: 7 }), "body differs: 5 values vs 7");
+        assert_eq!(
+            line(Length { at: String::new(), a: 5, b: 7, extra: vec![] }),
+            "body differs: 5 values vs 7"
+        );
         assert_eq!(
             line(Kinds { at: at(".items[].id"), a: "string".into(), b: "number".into() }),
             "shape differs at .items[].id: string vs number"
@@ -919,7 +995,7 @@ mod tests {
         for d in [
             Value { at: at(), a: at(), b: at() },
             OnlyOn { at: at(), side: Side::A, shape: false, value: at() },
-            Length { at: at(), a: 1, b: 2 },
+            Length { at: at(), a: 1, b: 2, extra: vec![] },
             Text { line: 1 },
             Bytes { a: 1, b: 2 },
             JsonOnOne { json: Side::A },
@@ -989,7 +1065,7 @@ mod tests {
             one(OnlyOn { at: at(".k"), side: Side::A, shape: false, value: at("1") }),
             "1 field"
         );
-        assert_eq!(one(Length { at: at(".items"), a: 5, b: 7 }), "1 field");
+        assert_eq!(one(Length { at: at(".items"), a: 5, b: 7, extra: vec![] }), "1 field");
         assert_eq!(one(Kinds { at: at(".id"), a: at("string"), b: at("number") }), "1 field");
         assert_eq!(
             one(OnlyOn { at: at(".k"), side: Side::B, shape: true, value: at("string") }),
@@ -1000,7 +1076,7 @@ mod tests {
         assert_eq!(one(Bytes { a: 1, b: 2 }), "body");
         assert_eq!(one(JsonOnOne { json: Side::A }), "body");
         // A stream's count of values, and nothing else.
-        assert_eq!(one(Length { at: String::new(), a: 2, b: 3 }), "body");
+        assert_eq!(one(Length { at: String::new(), a: 2, b: 3, extra: vec![] }), "body");
         let skip = |entry: &str| Skip { entry: at(entry), message: at("bad"), stopped_ms: None };
         assert_eq!(one(skip(".x[")), "skip error");
         assert_eq!(

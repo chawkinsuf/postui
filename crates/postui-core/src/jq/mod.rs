@@ -14,6 +14,7 @@ pub mod ai;
 pub mod complete;
 mod delpaths;
 pub mod diff;
+pub(crate) mod lines;
 pub mod path;
 pub mod shape;
 pub use path::{PathSeg, collect_into_array, compose, render_path};

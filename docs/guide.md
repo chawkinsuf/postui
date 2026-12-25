@@ -312,7 +312,7 @@ main
 A value can be longer than its side's column. Side A's has the room left of
 the `│`, which follows the request names. When that is too little, the `│`
 and both sides' columns move right, at most ten columns, if the terminal has
-them to spare. With `--brief`, the room for how much differs is not spare.
+them to spare. With `--details none`, the room for how much differs is not spare.
 Side B's has the room up to the terminal's edge. A value that doesn't fit is
 cut in the middle, its start and end kept (`customer-port…staging-blue`). The
 first line of the run names each of them in full, side A left of each `↔`.
@@ -375,16 +375,71 @@ between them, until the next Tab. On the cursor's row, the value on that
 side, or both, is highlighted and keeps its `‹ ›` arrows. On both, a row whose two values differ takes side A's
 next value on both sides. A Speed row, after At once, picks what `--speed` does.
 
-`--brief` prints the rows alone, one line a request:
+`--details` says what goes under each row that failed:
+
+- `summary`, the default: a failed check, the full reason a side has no
+  response, and the first header and the first place in the body that differ,
+  each with how many more there are.
+- `none`: nothing, so the run is one line a request.
+- `list`: every place that differs, with what each side has there.
+- `diff`: the headers as `list` has them, and a line diff of the two bodies.
+
+`list` and `diff` are for looking into one request, or a few, by name:
 
 ```sh
-postui suite --env v1 --against v2 --brief
+postui suite main/orders --env v1 --against v2 --details list
 ```
 
-Nothing goes under a row then: not what differs, not a failed check, not
-the full reason a side has no response. Run it again without `--brief`, or with `--json`,
-to see those. `--json` is the same with `--brief` or without. In `-i`, the
-Details row (`shown` or `hidden`) sets it.
+```
+    header x-served-by
+      v1  a
+      v2  b
+    .total
+      v1  120
+      v2  118.5
+    .items: 2 items vs 3
+      v2  [2] {"sku":"C-3","qty":1,"price":0}
+    .customer.phone: only on v2
+      v2  null
+```
+
+The places are jq paths, so one can go into `skip` as it is (below). Arrays
+compare by position: an item added at the start of one makes every item
+after it differ. `diff` shows it as the one item:
+
+```
+    --- v1
+    +++ v2
+    @@ .items[0] @@
+      {
+        "items": [
+          {
+    +       "id": 0
+    +       "name": "n0"
+    +     }
+    +     {
+            "id": 1
+            "name": "n1"
+          }
+```
+
+A diff is of what was compared: the `skip` paths are left out, an object's
+keys are sorted, and `1` and `1.0` are the same. It has no commas. An `@@`
+line gives the path of the object or array its first change is in, both
+paths when the sides' differ. Bodies that aren't JSON are compared line by
+line. `diff` needs `--compare exact`, and a body whose diff would take over
+5 seconds is listed instead.
+
+Both print up to 100 differences, or lines of a diff, for each request, and
+up to 100 headers, then say how many are left. `--details-limit 1000` prints
+more and `--details-limit 0` all of them, with the values and lines of text
+that are otherwise cut to 200 characters whole, and every extra item of a
+longer array, not the first 3. Secrets are masked, but the rest of the two
+responses prints as it came, into the `-o` file too. A secret that is itself
+JSON is masked only where its exact text appears, so if a server sends it
+back as an object, any report that prints values can print the ones in it.
+`--json` has its own list and ignores both flags. In `-i`, the Details row picks between the
+four, `diff` only while Compare is at `exact`.
 
 A request passes only when both sides pass their checks and the two
 responses match, so two sides that fail alike still fail. A request that is

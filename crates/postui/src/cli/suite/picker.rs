@@ -13,13 +13,13 @@
 //! side, stepped together or a side at a time, and the picks become each
 //! side's options as `--against`, `--compare` and the one-side flags would
 //! give them. A Speed row is then `--speed` (task #355), and a Details
-//! row, the last, `--brief` (task #353). At
-//! `off` the form is the one above.
+//! row, the last, `--details` (task #370). At `off` the form is the one
+//! above.
 //!
 //! With requests named on the command line, the Space row is one that says
 //! how many ([`Form::only`], task #366).
 
-use super::compare::{CompareOpts, Speed, on_side};
+use super::compare::{CompareOpts, DETAILS_LIMIT, Details, Speed, on_side};
 use super::last::{self, Start, Typed};
 use super::live::{put, wipe};
 use super::paint::{Seg, Tone, fit, pad_right, paint, printable, width};
@@ -48,9 +48,6 @@ const LACKS: &str = "–";
 const AT_ONCE: usize = 16;
 /// The Compare row's values after `off`, in order.
 const STRICTNESS: [Strictness; 2] = [Strictness::Exact, Strictness::Shape];
-/// The Details row's values: the lines under a compare run's rows printed,
-/// or `--brief` (task #353).
-const DETAILS: [&str; 2] = ["shown", "hidden"];
 /// The Space row's place: below Compare, whether Compare is on or off, and
 /// above the rows that hold a value a side while it is on (task #352).
 const SPACE_ROW: usize = 1;
@@ -295,10 +292,13 @@ impl Row {
         Row::plain("Speed", Kind::Speed, values, at)
     }
 
-    /// The Details row, at `hidden` when `brief`.
-    fn details(brief: bool) -> Row {
-        let values = DETAILS.iter().map(|word| word.to_string()).collect();
-        Row::plain("Details", Kind::Details, values, usize::from(brief))
+    /// The Details row, at `details` (#370, D14), with the values a run
+    /// with this strictness can have.
+    fn details(details: Details, strictness: Strictness) -> Row {
+        let details = details.with(strictness);
+        let at = Details::offered(strictness).position(|d| d == details).unwrap_or(0);
+        let values = Details::offered(strictness).map(|d| d.as_str().to_string()).collect();
+        Row::plain("Details", Kind::Details, values, at)
     }
 }
 
@@ -317,9 +317,9 @@ pub(super) struct Form {
     /// The `--speed` the form was given: where the Speed row starts, also
     /// when Compare is turned on (#355).
     speed: Speed,
-    /// The `brief` the form was given: where the Details row starts, also
-    /// when Compare is turned on.
-    brief: bool,
+    /// The `--details` the form was given: where the Details row starts,
+    /// also when Compare is turned on.
+    details: Details,
     /// How many requests the command line named, if it named any.
     named: Option<usize>,
     rows: Vec<Row>,
@@ -336,7 +336,7 @@ impl Form {
     /// selections `opts.selects` gives or the saved ones, and `jobs`. With
     /// `compare`, Compare starts at its strictness, side B at its
     /// environment (side A's when it names none) and selections, as the run
-    /// takes them, and the Details row at its `--brief`.
+    /// takes them, and the Details row at its `--details`.
     pub(super) fn new(
         catalog: Catalog,
         space: Option<&str>,
@@ -392,10 +392,10 @@ impl Form {
         let at = if jobs > AT_ONCE { AT_ONCE } else { jobs.max(1) - 1 };
         rows.push(Row::plain("At once", Kind::Jobs, counts, at));
         let speed = compare.map(|c| c.speed).unwrap_or_default();
-        let brief = compare.is_some_and(|c| c.brief);
-        if compare.is_some() {
+        let details = compare.map(|c| c.details).unwrap_or_default();
+        if let Some(c) = compare {
             rows.push(Row::speed(speed));
-            rows.push(Row::details(brief));
+            rows.push(Row::details(details, c.strictness));
         }
         let b = compare.map_or(opts, |c| &c.b);
         let selects_b = compare.map(|c| c.selects_b.clone()).unwrap_or_default();
@@ -412,7 +412,7 @@ impl Form {
             selects_b,
             against,
             speed,
-            brief,
+            details,
             named: None,
             rows,
             cursor,
@@ -589,12 +589,32 @@ impl Form {
         let kind = row.kind;
         match kind {
             Kind::Compare if self.on() != was_on => self.turn(self.on()),
+            Kind::Compare => self.offer_details(),
             Kind::Env if changed.contains(&true) => {
                 let fresh = [0, 1].map(|side| changed[side].then(|| self.selects[side].clone()));
                 self.layout(fresh);
             }
             _ => {}
         }
+    }
+
+    /// The Details row after Compare went between `exact` and `shape`:
+    /// `diff` is there only in `exact`, and moves to `list` when it goes
+    /// (#370, D14).
+    fn offer_details(&mut self) {
+        let (Some(strictness), Some(details)) = (self.strictness(), self.details_value()) else {
+            return;
+        };
+        let row = self.rows.iter_mut().find(|row| row.kind == Kind::Details);
+        if let Some(row) = row {
+            *row = Row::details(details, strictness);
+        }
+    }
+
+    /// The Details row's value, while there is one.
+    fn details_value(&self) -> Option<Details> {
+        let row = self.rows.iter().find(|row| row.kind == Kind::Details)?;
+        Details::parse(row.cells[0].as_ref()?.value())
     }
 
     /// Compare turned on or off. On, side B starts as a copy of side A: in
@@ -606,9 +626,9 @@ impl Form {
     fn turn(&mut self, on: bool) {
         self.focus = Focus::Both;
         self.rows.retain(|row| !matches!(row.kind, Kind::Speed | Kind::Details));
-        if on {
+        if let Some(strictness) = self.strictness() {
             self.rows.push(Row::speed(self.speed));
-            self.rows.push(Row::details(self.brief));
+            self.rows.push(Row::details(self.details, strictness));
         }
         if let Some(env) = self.env_row() {
             let against = self.against;
@@ -757,11 +777,10 @@ impl Form {
     /// how many go at once, and with Compare on the compare run: its
     /// strictness, side B as side A is (from `compare`'s side B, else
     /// `opts`), `compare`'s one-side names, the `--against` (by slug) and
-    /// `--select-b`s the form holds, the Speed row's `--speed`, and
-    /// `--brief` when the Details row is at `hidden`. Each side keeps the
-    /// `vars` it was
-    /// given; with Compare off, side A keeps only the `--var`s, since a
-    /// `--var-a` needs a compare run.
+    /// `--select-b`s the form holds, and the Speed and Details rows'
+    /// `--speed` and `--details`. Each side keeps the `vars` it was given;
+    /// with Compare off, side A keeps only the `--var`s, since a `--var-a`
+    /// needs a compare run.
     pub(super) fn picks(
         &self,
         opts: &RunOpts,
@@ -783,8 +802,7 @@ impl Form {
         let jobs = jobs.and_then(|cell| cell.value().parse().ok()).unwrap_or(1);
         let speed = self.rows.iter().find(|row| row.kind == Kind::Speed);
         let speed = speed.and_then(|row| row.cells[0].as_ref()).map(|cell| Speed::ALL[cell.at]);
-        let details = self.rows.iter().find(|row| row.kind == Kind::Details);
-        let brief = details.is_some_and(|row| row.cells[0].as_ref().is_some_and(|c| c.at == 1));
+        let details = self.details_value();
         let given = compare;
         let compare = self.strictness().map(|strictness| CompareOpts {
             strictness,
@@ -793,7 +811,9 @@ impl Form {
             against: self.against.map(|at| self.catalog.envs[at].slug.clone()),
             selects_b: self.selects_b.clone(),
             speed: speed.unwrap_or(self.speed),
-            brief,
+            details: details.unwrap_or(self.details),
+            // No row (#370, D14).
+            details_limit: given.map_or(DETAILS_LIMIT, |c| c.details_limit),
         });
         let mut a = side(0, opts);
         if let (None, Some(given)) = (&compare, given) {
@@ -1159,7 +1179,8 @@ mod tests {
             against: env.map(str::to_string),
             selects_b,
             speed: Speed::default(),
-            brief: false,
+            details: Details::default(),
+            details_limit: DETAILS_LIMIT,
         }
     }
 
@@ -1838,14 +1859,14 @@ mod tests {
         let mut form = form_with(pair(), &a, Some(&c));
         to(&mut form, "Environment");
         let row = |form: &Form, label: &str| line_of(form, label).trim_end().to_string();
-        assert_eq!(row(&form, "Environment"), "▸ Environment  ‹ v1     ›  ‹ v2     ›");
+        assert_eq!(row(&form, "Environment"), "▸ Environment  ‹ v1      ›  ‹ v2      ›");
         form.press(Key::Tab);
-        assert_eq!(row(&form, "Environment"), "▸ Environment    v1        ‹ v2     ›");
+        assert_eq!(row(&form, "Environment"), "▸ Environment    v1         ‹ v2      ›");
         form.press(Key::Down);
-        assert_eq!(row(&form, "Environment"), "  Environment  ‹ v1     ›  ‹ v2     ›");
-        assert_eq!(row(&form, "customer"), "▸ customer       acme      ‹ acme   ›");
+        assert_eq!(row(&form, "Environment"), "  Environment  ‹ v1      ›  ‹ v2      ›");
+        assert_eq!(row(&form, "customer"), "▸ customer       acme       ‹ acme    ›");
         form.press(Key::Tab);
-        assert_eq!(row(&form, "customer"), "▸ customer     ‹ acme   ›    acme");
+        assert_eq!(row(&form, "customer"), "▸ customer     ‹ acme    ›    acme");
     }
 
     /// The form opens on both, also when the flags give the two sides
@@ -2322,14 +2343,14 @@ mod tests {
             [
                 "postui suite  my-api",
                 "",
-                "  Compare      ‹ exact  ›",
-                "  Space        ‹ all    ›",
-                "  Environment  ‹ v1     ›  ‹ v2     ›",
-                "  customer     ‹ acme   ›  ‹ acme   ›",
-                "▸ region       ‹ east   ›  ‹ west   ›",
-                "  At once      ‹ 3      ›",
-                "  Speed        ‹ factor ›",
-                "  Details      ‹ shown  ›",
+                "  Compare      ‹ exact   ›",
+                "  Space        ‹ all     ›",
+                "  Environment  ‹ v1      ›  ‹ v2      ›",
+                "  customer     ‹ acme    ›  ‹ acme    ›",
+                "▸ region       ‹ east    ›  ‹ west    ›",
+                "  At once      ‹ 3       ›",
+                "  Speed        ‹ factor  ›",
+                "  Details      ‹ summary ›",
                 "",
                 "  9 requests",
                 "",
@@ -2442,9 +2463,9 @@ mod tests {
         assert_eq!(text_in(&form, 38, 100)[13], "  ↑↓ move  ←→ change  tab side");
     }
 
-    /// Task #353 (T10): while Compare is on a Details row, `shown` or
-    /// `hidden`, is the last row, with one value. It goes when Compare is
-    /// turned off, and no row above it moves either way.
+    /// Task #353 (T10), #370 (D14): while Compare is on, a Details row with
+    /// one value of `--details` is the last. It goes when Compare is turned
+    /// off, and no row above it moves either way.
     #[test]
     fn a_details_row_is_last_while_compare_is_on() {
         let mut form = form();
@@ -2455,7 +2476,7 @@ mod tests {
         let labels: Vec<&str> = form.rows.iter().map(|r| r.label.as_str()).collect();
         assert_eq!(labels.last(), Some(&"Details"));
         assert_eq!(labels.iter().filter(|l| **l == "Details").count(), 1);
-        assert_eq!(values(&form, "Details"), pair_of("shown", ""));
+        assert_eq!(values(&form, "Details"), pair_of("summary", ""));
         let on = text(&form);
         let row_of = |lines: &[String], label: &str| {
             lines.iter().position(|l| l.chars().skip(2).collect::<String>().starts_with(label))
@@ -2469,14 +2490,18 @@ mod tests {
         presses(&mut form, &[Key::Down; 9]);
         assert!(text(&form).iter().any(|l| l.starts_with("▸ Details")));
         assert!(!text(&form).last().unwrap().contains("tab"));
-        form.press(Key::Right);
-        assert_eq!(value(&form, "Details"), "hidden");
-        form.press(Key::Tab);
-        assert_eq!(value(&form, "Details"), "hidden");
-        form.press(Key::Right);
-        assert_eq!(value(&form, "Details"), "shown");
         form.press(Key::Left);
-        assert_eq!(value(&form, "Details"), "hidden");
+        assert_eq!(value(&form, "Details"), "none");
+        form.press(Key::Tab);
+        assert_eq!(value(&form, "Details"), "none");
+        let n = Details::ALL.len();
+        let mut seen = Vec::new();
+        for _ in 0..n {
+            form.press(Key::Right);
+            seen.push(Details::parse(&value(&form, "Details")).unwrap());
+        }
+        assert_eq!(seen[..n - 1], Details::ALL[1..]);
+        assert_eq!(seen[n - 1], Details::None);
         // At once, now two rows up, still steps and is still the run's jobs.
         presses(&mut form, &[Key::Up, Key::Up, Key::Right, Key::Right]);
         assert_eq!(value(&form, "At once"), "3");
@@ -2484,43 +2509,89 @@ mod tests {
         // exact to shape keeps the row; off drops it.
         to(&mut form, "Compare");
         form.press(Key::Right);
-        assert_eq!(value(&form, "Details"), "hidden");
+        assert_eq!(value(&form, "Details"), "none");
         form.press(Key::Right);
         let lines = text(&form);
         assert!(lines.iter().all(|l| !l.contains("Details")), "{lines:#?}");
         assert_eq!(form.picks(&opts(None, &[]), None).2, 3);
     }
 
-    /// Task #353 (T10): the Details row starts at what `--brief` gave, and
-    /// `hidden` is the run's `--brief`. Turning Compare off drops it, and on
-    /// again starts the row at the flag's value, as side B starts again.
+    /// Task #353 (T10), #370 (D14): the Details row starts at what
+    /// `--details` gave, and its value is the run's `--details`. Turning
+    /// Compare off drops it, and on again starts the row at the flag's
+    /// value, as side B starts again.
     #[test]
-    fn the_details_row_is_the_runs_brief() {
+    fn the_details_row_is_the_runs_details() {
         let a = opts(None, &[]);
         let c = compare_of(&a, Some("v2"), &[]);
-        let mut form = form_with(pair(), &a, Some(&c));
-        assert_eq!(value(&form, "Details"), "shown");
-        assert!(!form.picks(&a, Some(&c)).3.unwrap().brief);
-        to(&mut form, "Details");
-        form.press(Key::Right);
-        assert!(form.picks(&a, Some(&c)).3.unwrap().brief);
+        for details in Details::ALL {
+            let c = CompareOpts { details, ..c.clone() };
+            let mut form = Form::new(pair(), None, &a, Some(&c), 3).unwrap();
+            assert_eq!(value(&form, "Details"), details.as_str());
+            let (_, _, jobs, compare) = form.picks(&a, Some(&c));
+            assert_eq!((jobs, compare.unwrap().details), (3, details));
+            to(&mut form, "Details");
+            form.press(Key::Left);
+            let stepped = Details::parse(&value(&form, "Details")).unwrap();
+            assert_ne!(stepped, details);
+            assert_eq!(form.picks(&a, Some(&c)).3.unwrap().details, stepped);
+            // Off: an ordinary run, which has no `--details`.
+            to(&mut form, "Compare");
+            form.press(Key::Left);
+            assert_eq!(form.picks(&a, Some(&c)).3, None);
+            form.press(Key::Right);
+            assert_eq!(value(&form, "Details"), details.as_str());
+            assert_eq!(form.picks(&a, Some(&c)).3.unwrap().details, details);
+        }
+    }
 
-        let brief = CompareOpts { brief: true, ..c.clone() };
-        let mut form = Form::new(pair(), None, &a, Some(&brief), 3).unwrap();
-        assert_eq!(value(&form, "Details"), "hidden");
-        let (_, _, jobs, compare) = form.picks(&a, Some(&brief));
-        assert_eq!(jobs, 3);
-        assert!(compare.unwrap().brief);
-        to(&mut form, "Details");
-        form.press(Key::Left);
-        assert!(!form.picks(&a, Some(&brief)).3.unwrap().brief);
-        // Off: an ordinary run, which has no `--brief`.
+    /// #370 (D11, D14): the Details row has `diff` only while Compare is at
+    /// `exact`. Moving to `shape` at `diff` moves it to `list`, where it
+    /// stays; any other value isn't touched.
+    #[test]
+    fn details_has_no_diff_in_shape() {
+        let a = opts(None, &[]);
+        let diff = CompareOpts { details: Details::Diff, ..compare_of(&a, Some("v2"), &[]) };
+        let offered = |form: &mut Form| {
+            to(form, "Details");
+            let mut seen = vec![value(form, "Details")];
+            loop {
+                form.press(Key::Right);
+                let next = value(form, "Details");
+                if next == seen[0] {
+                    return seen;
+                }
+                seen.push(next);
+            }
+        };
+        let mut form = Form::new(pair(), None, &a, Some(&diff), 1).unwrap();
+        assert_eq!(value(&form, "Details"), "diff");
+        to(&mut form, "Compare");
+        form.press(Key::Right);
+        assert_eq!(
+            (value(&form, "Compare"), value(&form, "Details")),
+            ("shape".into(), "list".into())
+        );
+        assert_eq!(form.picks(&a, Some(&diff)).3.unwrap().details, Details::List);
+        assert_eq!(offered(&mut form), ["list", "none", "summary"]);
         to(&mut form, "Compare");
         form.press(Key::Left);
-        assert_eq!(form.picks(&a, Some(&brief)).3, None);
-        form.press(Key::Right);
-        assert_eq!(value(&form, "Details"), "hidden");
-        assert!(form.picks(&a, Some(&brief)).3.unwrap().brief);
+        assert_eq!(
+            (value(&form, "Compare"), value(&form, "Details")),
+            ("exact".into(), "list".into())
+        );
+        assert_eq!(offered(&mut form), ["list", "diff", "none", "summary"]);
+        // Off, then on at `shape`: the form's own `diff` is `list` there.
+        to(&mut form, "Compare");
+        presses(&mut form, &[Key::Left, Key::Left]);
+        assert_eq!(
+            (value(&form, "Compare"), value(&form, "Details")),
+            ("shape".into(), "list".into())
+        );
+        // Given both, the form starts at what a run can have.
+        let shape = CompareOpts { strictness: Strictness::Shape, ..diff };
+        let form = Form::new(pair(), None, &a, Some(&shape), 1).unwrap();
+        assert_eq!(value(&form, "Details"), "list");
     }
 
     /// `-i` on a compare run checks each side as the run does, in its
@@ -2568,7 +2639,7 @@ mod tests {
             space: Some("admin".into()),
             jobs: Some(3),
             speed: Some("diff".into()),
-            brief: false,
+            details: None,
             a: side_of("dev", &[("customer", "acme"), ("locale", "fr")]),
             b: Some(side_of("prod", &[("region", "eu"), ("locale", "en")])),
         };
@@ -2616,15 +2687,15 @@ mod tests {
             form_of(&g, None, &opts(Some("prod"), &[]), None, 1, Typed::default()).unwrap().form;
         assert_eq!(values(&form, "Environment"), pair_of("Production", "Production"));
         assert_eq!(values(&form, "region"), pair_of("(none)", "eu"));
-        // `--compare exact --brief`: the Details row, `shown` in the last
-        // run.
+        // `--compare exact --details none`: the Details row, `summary` in
+        // the last run.
         let none = opts(None, &[]);
         let form = form_of(&g, None, &none, None, 1, Typed::default()).unwrap().form;
-        assert_eq!(value(&form, "Details"), "shown");
-        let brief = CompareOpts { brief: true, ..compare_of(&none, None, &[]) };
-        let typed = Typed { compare: true, ..Typed::default() };
-        let form = form_of(&g, None, &none, Some(&brief), 1, typed).unwrap().form;
-        assert_eq!(value(&form, "Details"), "hidden");
+        assert_eq!(value(&form, "Details"), "summary");
+        let alone = CompareOpts { details: Details::None, ..compare_of(&none, None, &[]) };
+        let typed = Typed { compare: true, details: true, ..Typed::default() };
+        let form = form_of(&g, None, &none, Some(&alone), 1, typed).unwrap().form;
+        assert_eq!(value(&form, "Details"), "none");
     }
 
     /// L9: what the last run had and the project no longer has falls back
@@ -2756,7 +2827,7 @@ mod tests {
             space: None,
             jobs: Some(1),
             speed: None,
-            brief: false,
+            details: None,
             a: side_of("v1", &[("region", "west")]),
             b: Some(side_of("v2", &[("region", "south")])),
         };
@@ -2805,7 +2876,7 @@ mod tests {
         let Opened { mut form, start, root, .. } =
             form_of(&g, None, &given, None, 1, Typed::default()).unwrap();
         // Compare to shape; space to Admin; side B to dev, its customer to
-        // acme; 2 at once; Details to hidden.
+        // acme; 2 at once; Details to none.
         to(&mut form, "Compare");
         presses(&mut form, &[Key::Left, Key::Down, Key::Left]);
         to(&mut form, "Environment");
@@ -2816,12 +2887,12 @@ mod tests {
         to(&mut form, "At once");
         form.press(Key::Right);
         to(&mut form, "Details");
-        form.press(Key::Right);
+        form.press(Key::Left);
         let (space, a, jobs, compare) = form.picks(&start.opts, start.compare.as_ref());
         assert_eq!(keep(&root, space.as_deref(), &a, jobs, compare.as_ref()), None);
         assert_eq!(
             std::fs::read_to_string(dir.path().join(".postui/suite.toml")).unwrap(),
-            "compare = \"shape\"\nspace = \"admin\"\njobs = 2\nbrief = true\n\n[a]\n\
+            "compare = \"shape\"\nspace = \"admin\"\njobs = 2\ndetails = \"none\"\n\n[a]\n\
              environment = \"prod\"\n\n[a.selections]\n\n[b]\nenvironment = \"dev\"\n\n\
              [b.selections]\ncustomer = \"acme\"\n"
         );
@@ -2832,7 +2903,7 @@ mod tests {
         assert_eq!(values(&next, "Environment"), pair_of("Production", "dev"));
         assert_eq!(values(&next, "customer"), pair_of("–", "acme"));
         assert_eq!(value(&next, "At once"), "2");
-        assert_eq!(value(&next, "Details"), "hidden");
+        assert_eq!(value(&next, "Details"), "none");
     }
 
     /// Task #366: with requests named, the form says how many in the Space
@@ -2904,6 +2975,8 @@ mod tests {
         let mut c = compare_of(&a, None, &[]);
         c.b.vars.push(pair_of("w", "it is"));
         c.one_side_vars = vec!["w".into()];
+        // `--details-limit 7`, on the line once the form ends at `list`.
+        c.details_limit = 7;
         let Opened { mut form, start, .. } =
             form_of(&g, None, &a, Some(&c), 1, Typed::default()).unwrap();
         to(&mut form, "Details");
@@ -2931,13 +3004,15 @@ mod tests {
             assert_eq!((&g2, &which2, jobs2), (&g, &which, jobs), "{line}");
             assert_eq!(sorted(&opts), sorted(&a), "{line}");
             let side_b = |c: &CompareOpts| {
-                (c.strictness, sorted(&c.b), c.one_side_vars.clone(), c.speed, c.brief)
+                let details = (c.details, c.details_limit);
+                (c.strictness, sorted(&c.b), c.one_side_vars.clone(), c.speed, details)
             };
             assert_eq!(compare2.as_deref().map(side_b), compare.as_ref().map(side_b), "{line}");
             let ends = if compared {
                 " --space admin --env dev --against prod --select-a customer=acme \
                  --select-a locale=fr --select-b region=eu --select-b locale=en --var v=1 \
-                 --var-b w='it is' --jobs 3 --speed diff --timeout 7 --brief --show-secrets"
+                 --var-b w='it is' --jobs 3 --speed diff --details list --details-limit 7 \
+                 --timeout 7 --show-secrets"
             } else {
                 " --space admin --env dev --select customer=acme --select locale=fr --var v=1 \
                  --jobs 3 --timeout 7 --show-secrets"

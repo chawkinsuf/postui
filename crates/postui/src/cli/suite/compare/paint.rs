@@ -17,9 +17,10 @@ use super::super::paint::{
 };
 use super::board::Cell;
 use super::speed::{self, Speed, Times};
-use super::{ComparePlan, CompareResult};
+use super::{ComparePlan, CompareResult, Details};
 use crate::http::Failure;
 use crate::ui::cells;
+use postui_core::compare::LineKind;
 use postui_core::model::Method;
 use std::time::{Duration, Instant};
 
@@ -107,7 +108,7 @@ fn widest(lines: &[Line], name: impl Fn(&str) -> usize) -> usize {
 }
 
 /// A column the compare view can leave out whole on a terminal too narrow
-/// for it (task #353, T11; without `--brief` too since #356).
+/// for it (task #353, T11; without `--details none` too since #356).
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum Column {
     /// The time column after side B's cells (#355).
@@ -136,8 +137,8 @@ const NAME_MIN: usize = 12;
 /// ([`Layout::shifted`]).
 const SHIFT_MAX: usize = 10;
 
-/// The width [`Layout::shifted`] keeps after `differs` with `--brief` for
-/// how much does: as wide as this one.
+/// The width [`Layout::shifted`] keeps after `differs` with `--details none`
+/// for how much does: as wide as this one.
 const DESCRIPTION: &str = "  status, 10 headers, 10 fields";
 
 /// How the rows are laid out: the rows' lead, how far their cells are moved
@@ -166,7 +167,7 @@ impl Layout {
 
     /// The layout on a terminal `cols` wide, for rows whose [`lead`] is
     /// `lead` and [`floor`] is `floor`, the time column as `speed` says: the
-    /// band's and the rows printed for good, with `--brief` or without
+    /// band's and the rows printed for good, with `--details none` or without
     /// (task #353, T11; #356). The lead narrows to what the terminal leaves
     /// after the rest of a row through `differs`. The time column is left
     /// out only when a row with it doesn't fit at [`NAME_MIN`] columns of
@@ -203,7 +204,7 @@ impl Layout {
     ///
     /// What the rows show through `differs` and side B's longest value in
     /// the header keep their room, so it hides no column and shortens no
-    /// name. With `--brief` a [`DESCRIPTION`] after `differs` keeps its
+    /// name. With `--details none` a [`DESCRIPTION`] after `differs` keeps its
     /// room too: it is on no other line. Without, the differences are under
     /// the row, and the shift can cut the description. All of it is known
     /// before the run starts; only the terminal's width can change it. None
@@ -212,7 +213,7 @@ impl Layout {
         self,
         lines: &[(String, [String; 2])],
         cols: usize,
-        brief: bool,
+        details: Details,
     ) -> Layout {
         let Some(bar) = self.bar() else { return self };
         let (listed, _) = listed(lines);
@@ -221,7 +222,7 @@ impl Layout {
         let b = listed.iter().map(|(_, [_, b])| cells(b)).max().unwrap_or(0);
         // A space each side of the `│`.
         let needed = (indent + a + gap + 1).saturating_sub(bar);
-        let description = if brief { cells(DESCRIPTION) } else { 0 };
+        let description = if details == Details::None { cells(DESCRIPTION) } else { 0 };
         let used = (self.lead + self.rest() + description).max(bar + 2 + b);
         Layout { shift: needed.min(cols.saturating_sub(used)).min(SHIFT_MAX), ..self }
     }
@@ -591,22 +592,36 @@ pub(super) fn row(
 
 /// The lines under a final row, each indented 4 more than the row (`depth`
 /// levels in): each side's send error or failed checks, its label first,
-/// then what differs (§11). A file that can't be read gives its message
-/// after the first line, which its row shows, or all of it when its row
-/// was `cut` to the terminal's width (#356).
+/// then what differs (§11), a list's places bold and its side labels dim,
+/// a diff's removed lines red and its added ones green (#370). A file that
+/// can't be read gives its message after the first line, which its row
+/// shows, or all of it when its row was `cut` to the terminal's width
+/// (#356).
 pub(super) fn under(
     done: &CompareResult,
     labels: &[String; 2],
     depth: usize,
     cut: bool,
-) -> Vec<Seg> {
+) -> Vec<Vec<Seg>> {
     let indent = " ".repeat(depth * 2 + 4);
-    let (skip, tone) = match done.method {
+    let (skip, failed) = match done.method {
         None => (usize::from(!cut), Tone::NotSent),
         Some(_) => (0, Tone::Bad),
     };
-    let lines = done.under(labels).into_iter().skip(skip);
-    lines.map(|line| seg(format!("{indent}{line}"), Some(tone), 0)).collect()
+    let lines = done.under_lines(labels).into_iter().skip(skip);
+    lines
+        .map(|line| {
+            let tone = match line.kind {
+                None => Some(failed),
+                Some(LineKind::Head) => Some(Tone::Bold),
+                Some(LineKind::Side(_) | LineKind::Same) => None,
+                Some(LineKind::Removed) => Some(Tone::Bad),
+                Some(LineKind::Added) => Some(Tone::Ok),
+                Some(LineKind::Note) => Some(Tone::Dim),
+            };
+            vec![toned(format!("{indent}{}", line.lead), Tone::Dim), seg(line.text, tone, 0)]
+        })
+        .collect()
 }
 
 /// A side's progress line: its label padded to `label_col`, a bar of the
@@ -695,7 +710,7 @@ mod tests {
     use super::*;
     use crate::cli::out::count;
     use postui_core::checks::Timing;
-    use postui_core::compare::Strictness;
+    use postui_core::compare::{DetailLine, Side, Strictness};
     use postui_core::model::Checks;
 
     fn text(segs: &[Seg]) -> String {
@@ -747,6 +762,7 @@ mod tests {
                 .collect(),
             more: 0,
             lines: lines.iter().map(|l| l.to_string()).collect(),
+            detail: None,
             summary: if lines.is_empty() { String::new() } else { count(lines.len(), "field") },
         });
         CompareResult {
@@ -872,7 +888,7 @@ mod tests {
     /// the first to give way on a row too wide, ending in `…`; then the row
     /// is cut at the edge. The name is never shortened there: the layout's
     /// lead alone sets it, so the cells stay where the lead puts them
-    /// (#356: with `--brief` or without).
+    /// (#356: with `--details none` or without).
     #[test]
     fn a_row_too_wide_loses_its_description_before_its_end() {
         let done = result([sent(200, 80), sent(200, 310)], Some(&["body differs at .v"]));
@@ -903,7 +919,7 @@ mod tests {
         Layout::whole(lead, Speed::Off)
     }
 
-    /// A `--brief` layout at `lead` leaving out the first `hidden` columns
+    /// A `--details none` layout at `lead` leaving out the first `hidden` columns
     /// of [`GIVE_WAY`], with no time column.
     fn hiding(lead: usize, hidden: usize) -> Layout {
         timed(lead, hidden, Speed::Off)
@@ -1137,7 +1153,7 @@ mod tests {
         fit(&mut narrow, 30);
         assert_eq!(text(&narrow), "  !        x  main/x.toml: TO…");
         let under = |cut| -> Vec<String> {
-            under(&done, &labels(), 1, cut).iter().map(|s| text(std::slice::from_ref(s))).collect()
+            under(&done, &labels(), 1, cut).iter().map(|s| text(s)).collect()
         };
         assert_eq!(under(false), ["      at line 1"]);
         // A row cut to the width (#356): the whole message goes under it.
@@ -1324,10 +1340,8 @@ mod tests {
             Some(&["status differs: 200 vs 201", "body differs at .v"]),
         );
         for cut in [false, true] {
-            let lines: Vec<String> = under(&done, &labels(), 2, cut)
-                .iter()
-                .map(|s| text(std::slice::from_ref(s)))
-                .collect();
+            let lines: Vec<String> =
+                under(&done, &labels(), 2, cut).iter().map(|s| text(s)).collect();
             assert_eq!(
                 lines,
                 [
@@ -1339,6 +1353,45 @@ mod tests {
                 "{cut}"
             );
         }
+    }
+
+    /// #370: a list's lines under a row, in place of the summary's: a place
+    /// bold, the side labels dim and padded alike, a value as it is, what
+    /// was left out dim; and a diff's red and green. A failed check stays
+    /// red, above them.
+    #[test]
+    fn details_under_a_row_are_toned_by_what_each_line_is() {
+        let mut a = sent(200, 10);
+        a.checks = checked(&[201], &[], 200, "");
+        let mut done = result([a, sent(200, 10)], Some(&["body differs at .v"]));
+        let line = |kind, text: &str| DetailLine { kind, text: text.into() };
+        done.comparison.as_mut().unwrap().detail = Some(vec![
+            line(LineKind::Head, ".v"),
+            line(LineKind::Side(Side::A), "1"),
+            line(LineKind::Side(Side::B), "2"),
+            line(LineKind::Note, "@@ .a @@"),
+            line(LineKind::Same, "  {"),
+            line(LineKind::Removed, "- 1"),
+            line(LineKind::Added, "+ 2"),
+            line(LineKind::Note, "… 3 more lines"),
+        ]);
+        let labels = ["v1".to_string(), "prod".to_string()];
+        let lines: Vec<String> =
+            under(&done, &labels, 1, false).iter().map(|s| paint(s, true)).collect();
+        assert_eq!(
+            lines,
+            [
+                "\x1b[90m      \x1b[0m\x1b[31mv1: check failed: status 200, expected 201\x1b[0m",
+                "\x1b[90m      \x1b[0m\x1b[1m.v\x1b[0m",
+                "\x1b[90m        v1    \x1b[0m1",
+                "\x1b[90m        prod  \x1b[0m2",
+                "\x1b[90m      \x1b[0m\x1b[90m@@ .a @@\x1b[0m",
+                "\x1b[90m      \x1b[0m  {",
+                "\x1b[90m      \x1b[0m\x1b[31m- 1\x1b[0m",
+                "\x1b[90m      \x1b[0m\x1b[32m+ 2\x1b[0m",
+                "\x1b[90m      \x1b[0m\x1b[90m… 3 more lines\x1b[0m",
+            ]
+        );
     }
 
     /// A plan whose sides use `envs`, one environment when the two names
@@ -1364,7 +1417,7 @@ mod tests {
             changed: Vec::new(),
             lines: Vec::new(),
             total: 40,
-            brief: false,
+            details: Details::Summary,
         }
     }
 
@@ -1482,7 +1535,7 @@ mod tests {
                         let layout = Layout::fit(cols, lead(&list), floor(&list), speed).shifted(
                             &heads(p),
                             cols,
-                            false,
+                            Details::Summary,
                         );
                         let mut drawn = row(
                             &line,
@@ -1778,18 +1831,18 @@ mod tests {
     const BLUE: &str = "customer-portal-staging-blue";
 
     /// The layout of a list of `line` on a terminal `cols` wide, under the
-    /// column header of environments `a` and `b`, with `--brief` or without,
+    /// column header of environments `a` and `b`, with `--details none` or without,
     /// before the shift and after it.
     fn shifted_at(
         line: &Line,
         [a, b]: [&str; 2],
         speed: Speed,
         cols: usize,
-        brief: bool,
+        details: Details,
     ) -> [Layout; 2] {
         let list = [line.clone()];
         let before = Layout::fit(cols, lead(&list), floor(&list), speed);
-        let after = before.shifted(&heads(&plan([Some(a), Some(b)], 3)), cols, brief);
+        let after = before.shifted(&heads(&plan([Some(a), Some(b)], 3)), cols, details);
         [before, after]
     }
 
@@ -1801,16 +1854,16 @@ mod tests {
     fn a_long_side_a_value_moves_the_bar_into_spare_width() {
         let line = request_at(1, "req-00");
         let green = "customer-portal-staging-green";
-        let shift = |a: &str, cols: usize, brief: bool| {
-            shifted_at(&line, [a, green], Speed::Factor, cols, brief)[1].shift
+        let shift = |a: &str, cols: usize, details: Details| {
+            shifted_at(&line, [a, green], Speed::Factor, cols, details)[1].shift
         };
-        for brief in [false, true] {
+        for details in [Details::Summary, Details::None] {
             // The rows' `│` is in column 34: room for 26 beside `env`.
-            assert_eq!(shift(&"x".repeat(26), 200, brief), 0);
-            assert_eq!(shift(&"x".repeat(27), 200, brief), 1);
-            assert_eq!(shift(BLUE, 200, brief), 2);
-            assert_eq!(shift(&"x".repeat(36), 200, brief), 10);
-            assert_eq!(shift(&"x".repeat(37), 200, brief), 10);
+            assert_eq!(shift(&"x".repeat(26), 200, details), 0);
+            assert_eq!(shift(&"x".repeat(27), 200, details), 1);
+            assert_eq!(shift(BLUE, 200, details), 2);
+            assert_eq!(shift(&"x".repeat(36), 200, details), 10);
+            assert_eq!(shift(&"x".repeat(37), 200, details), 10);
         }
         // The rows take 73 columns through `differs`; what is past them is
         // spare. Narrower, the time column is left out and they take 59,
@@ -1818,23 +1871,25 @@ mod tests {
         for (cols, moved) in
             [(50, 0), (65, 0), (66, 1), (67, 2), (72, 2), (73, 0), (74, 1), (75, 2), (90, 2)]
         {
-            assert_eq!(shift(BLUE, cols, false), moved, "{cols}");
+            assert_eq!(shift(BLUE, cols, Details::Summary), moved, "{cols}");
         }
-        assert_eq!(shift(&"x".repeat(40), 79, false), 6);
-        // With `--brief` the description after `differs` keeps its room, 31
+        assert_eq!(shift(&"x".repeat(40), 79, Details::Summary), 6);
+        // With `--details none` the description after `differs` keeps its room, 31
         // columns more.
         for (cols, moved) in [(50, 0), (72, 0), (90, 0), (104, 0), (105, 1), (106, 2), (107, 2)] {
-            assert_eq!(shift(BLUE, cols, true), moved, "{cols}");
+            assert_eq!(shift(BLUE, cols, Details::None), moved, "{cols}");
         }
-        assert_eq!(shift(&"x".repeat(40), 110, true), 6);
+        assert_eq!(shift(&"x".repeat(40), 110, Details::None), 6);
         // `both` has a wider time column, so less to spare.
-        let both = |cols| shifted_at(&line, [BLUE, "v2"], Speed::Both, cols, true)[1].shift;
+        let both =
+            |cols| shifted_at(&line, [BLUE, "v2"], Speed::Both, cols, Details::None)[1].shift;
         assert_eq!([both(106), both(150)], [0, 2]);
         // Side B's value keeps its room: here it needs 101 columns from the
         // `│` on, more than the rows do.
         let long = "y".repeat(99);
-        for brief in [false, true] {
-            let long_b = |cols| shifted_at(&line, [BLUE, &long], Speed::Off, cols, brief)[1].shift;
+        for details in [Details::Summary, Details::None] {
+            let long_b =
+                |cols| shifted_at(&line, [BLUE, &long], Speed::Off, cols, details)[1].shift;
             assert_eq!([135, 136, 137, 200].map(long_b), [0, 1, 2, 2]);
         }
         // A line past the cap is not shown and has no say.
@@ -1842,22 +1897,25 @@ mod tests {
         p.differing =
             (0..5).map(|n| (format!("sel-{n}"), Some("a".into()), Some("b".into()))).collect();
         p.differing[4].1 = Some("x".repeat(40));
-        assert_eq!(Layout::whole(14, Speed::Off).shifted(&heads(&p), 200, false).shift, 0);
+        assert_eq!(
+            Layout::whole(14, Speed::Off).shifted(&heads(&p), 200, Details::Summary).shift,
+            0
+        );
         // A run with no request has no column header.
-        assert_eq!(Layout::whole(14, Speed::Off).shifted(&[], 200, false).shift, 0);
+        assert_eq!(Layout::whole(14, Speed::Off).shifted(&[], 200, Details::Summary).shift, 0);
     }
 
     /// #361: at every width the shift hides no column and shortens no
     /// name, a row it moved fits the terminal through `differs`, with
-    /// `--brief` a [`DESCRIPTION`] after it too, and side B's value is
+    /// `--details none` a [`DESCRIPTION`] after it too, and side B's value is
     /// shown as it was.
     #[test]
     fn the_shift_takes_only_spare_width() {
         let green = "customer-portal-staging-green";
         let p = plan([Some(BLUE), Some(green)], 3);
-        for brief in [false, true] {
+        for details in [Details::Summary, Details::None] {
             let mut done = result([sent(200, 80), sent(200, 310)], Some(&["body differs at .v"]));
-            let kept = if brief { DESCRIPTION.trim_start() } else { "" };
+            let kept = if details == Details::None { DESCRIPTION.trim_start() } else { "" };
             done.comparison.as_mut().unwrap().summary = kept.into();
             let cells = landed(&done);
             let mut moved = 0;
@@ -1865,8 +1923,9 @@ mod tests {
             {
                 for speed in Speed::ALL {
                     for cols in 0..160 {
-                        let at = format!("{brief} {line:?} {speed:?} {cols}");
-                        let [before, after] = shifted_at(&line, [BLUE, green], speed, cols, brief);
+                        let at = format!("{details:?} {line:?} {speed:?} {cols}");
+                        let [before, after] =
+                            shifted_at(&line, [BLUE, green], speed, cols, details);
                         assert_eq!(Layout { shift: 0, ..after }, before, "{at}");
                         if after.shift == 0 {
                             continue;
@@ -1890,7 +1949,7 @@ mod tests {
                     }
                 }
             }
-            assert!(moved > 100, "{brief} {moved}");
+            assert!(moved > 100, "{details:?} {moved}");
         }
     }
 
@@ -1929,7 +1988,7 @@ mod tests {
         let line = request_at(1, "req-00");
         let green = "customer-portal-staging-green";
         let head = |a: &str, cols: usize| {
-            let layout = shifted_at(&line, [a, green], Speed::Factor, cols, false)[1];
+            let layout = shifted_at(&line, [a, green], Speed::Factor, cols, Details::Summary)[1];
             text(&columns(&plan([Some(a), Some(green)], 3), layout, cols)[0])
         };
         assert_eq!(head(BLUE, 90), format!("  env  {BLUE} │ {green}"));

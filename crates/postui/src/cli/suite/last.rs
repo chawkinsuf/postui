@@ -4,7 +4,7 @@
 //! at the default it had before. Both functions are pure; `picker` reads
 //! and writes the file.
 
-use super::compare::{CompareOpts, Speed};
+use super::compare::{CompareOpts, DETAILS_LIMIT, Details, Speed};
 use super::picker::Catalog;
 use crate::cli::run::RunOpts;
 use postui_core::compare::Strictness;
@@ -20,6 +20,8 @@ pub struct Typed {
     pub compare: bool,
     /// `--speed` (task #355).
     pub speed: bool,
+    /// `--details` (task #370).
+    pub details: bool,
 }
 
 /// The command line the form starts from: what [`start`] makes of the one
@@ -65,9 +67,13 @@ pub(super) fn start(
         ..opts.clone()
     };
     let last_strictness = last.compare.as_deref().and_then(Strictness::parse);
+    // A strictness that can't have the `--details` typed isn't taken from the
+    // last run (#370, D14).
+    let can_have =
+        |c: &CompareOpts, s: Strictness| !typed.details || c.details.with(s) == c.details;
     let strictness = match compare {
         Some(c) if typed.compare => Some(c.strictness),
-        Some(c) => Some(last_strictness.unwrap_or(c.strictness)),
+        Some(c) => Some(last_strictness.filter(|s| can_have(c, *s)).unwrap_or(c.strictness)),
         None => last_strictness,
     };
     // The last run's side B, if it was a compare run. Without one, side B
@@ -95,9 +101,14 @@ pub(super) fn start(
             Some(c) if typed.speed => c.speed,
             _ => last.speed.as_deref().and_then(Speed::parse).unwrap_or_default(),
         },
-        // `--brief` has no opposite flag, so one not typed is the last
-        // run's Details row.
-        brief: compare.is_some_and(|c| c.brief) || last.brief,
+        // The Details row (task #370), as Speed's, but no `diff` in `shape`.
+        details: match compare {
+            Some(c) if typed.details => c.details,
+            _ => last.details.as_deref().and_then(Details::parse).unwrap_or_default(),
+        }
+        .with(strictness),
+        // Only what was typed: no run keeps it.
+        details_limit: compare.map_or(DETAILS_LIMIT, |c| c.details_limit),
     });
     Start {
         space: space.or_else(|| {
@@ -131,7 +142,10 @@ pub(super) fn remembered(
             .map(|c| c.speed)
             .filter(|s| *s != Speed::default())
             .map(|s| s.as_str().into()),
-        brief: compare.is_some_and(|c| c.brief),
+        details: compare
+            .map(|c| c.details)
+            .filter(|d| *d != Details::default())
+            .map(|d| d.as_str().into()),
         a: side(opts),
         b: compare.map(|c| side(&c.b)),
     }
@@ -188,21 +202,21 @@ mod tests {
             space: Some("admin".into()),
             jobs: Some(4),
             speed: None,
-            brief: false,
+            details: None,
             a: side("v2", &[("region", "west"), ("customer", "acme")]),
             b: None,
         }
     }
 
     /// The last run: v1 against v2 by shape, all spaces, 3 at once, its
-    /// Details row at `hidden`.
+    /// Details row at `none`.
     fn compared() -> SuitePicks {
         SuitePicks {
             compare: Some("shape".into()),
             space: None,
             jobs: Some(3),
             speed: None,
-            brief: true,
+            details: Some("none".into()),
             a: side("v1", &[("region", "east")]),
             b: Some(side("v2", &[("region", "west")])),
         }
@@ -226,7 +240,8 @@ mod tests {
             against: against.map(str::to_string),
             selects_b: pairs(selects_b),
             speed: Default::default(),
-            brief: false,
+            details: Default::default(),
+            details_limit: DETAILS_LIMIT,
         }
     }
 
@@ -277,7 +292,7 @@ mod tests {
         assert_eq!(got.opts.env.as_deref(), Some("v1"));
         assert_eq!(got.opts.selects, pairs(&[("region", "east")]));
         let c = got.compare.unwrap();
-        assert_eq!((c.strictness, c.brief), (Strictness::Shape, true));
+        assert_eq!((c.strictness, c.details), (Strictness::Shape, Details::None));
         assert_eq!(c.b.env.as_deref(), Some("v2"));
         assert_eq!(c.b.selects, pairs(&[("region", "west")]));
         assert_eq!(c.b.vars, typed.vars);
@@ -347,26 +362,82 @@ mod tests {
         assert_eq!(got.compare.unwrap().b.env.as_deref(), Some("v2"));
     }
 
-    /// L2, L3: the Details row (task #353). A typed `--brief` is `hidden`
-    /// over a last run at `shown`; with none typed it is the last run's,
-    /// and an ordinary last run leaves it at `shown`.
+    /// L2, L3, #370 (D14): the Details row. A typed `--details` wins, the
+    /// default's word too; with none typed it is the last run's, and an
+    /// ordinary last run, or a word that is none of `--details`'s, leaves
+    /// it at `summary`.
     #[test]
     fn the_details_row_is_typed_else_the_last_runs() {
         let a = opts(None, &[]);
         let cat = catalog();
-        let brief = |last: &SuitePicks, c: &CompareOpts| {
-            start(Some(last), none(), &cat, None, &a, Some(c), 1).compare.unwrap().brief
+        let details = |last: &SuitePicks, typed: Typed, c: Option<&CompareOpts>| {
+            start(Some(last), typed, &cat, None, &a, c, 1).compare.unwrap().details
         };
         let against = typed_compare(&a, Strictness::Exact, Some("qa"), &[]);
-        let typed = CompareOpts { brief: true, ..against.clone() };
-        let shown = SuitePicks { brief: false, ..compared() };
-        assert!(brief(&shown, &typed));
-        assert!(!brief(&shown, &against));
-        assert!(brief(&compared(), &against));
-        assert!(!brief(&ordinary(), &against));
-        assert!(brief(&ordinary(), &typed));
-        let got = start(Some(&compared()), none(), &cat, None, &a, None, 1);
-        assert!(got.compare.unwrap().brief);
+        let alone = CompareOpts { details: Details::None, ..against.clone() };
+        let typed = Typed { details: true, ..none() };
+        let summary = SuitePicks { details: None, ..compared() };
+        assert_eq!(details(&summary, typed, Some(&alone)), Details::None);
+        assert_eq!(details(&summary, none(), Some(&against)), Details::Summary);
+        assert_eq!(details(&compared(), none(), Some(&against)), Details::None);
+        assert_eq!(details(&compared(), none(), None), Details::None);
+        assert_eq!(details(&compared(), typed, Some(&against)), Details::Summary);
+        assert_eq!(details(&ordinary(), none(), Some(&against)), Details::Summary);
+        assert_eq!(details(&ordinary(), typed, Some(&alone)), Details::None);
+        let odd = SuitePicks { details: Some("hidden".into()), ..compared() };
+        assert_eq!(details(&odd, none(), None), Details::Summary);
+        let list = SuitePicks { details: Some("list".into()), ..compared() };
+        assert_eq!(details(&list, none(), None), Details::List);
+    }
+
+    /// L2, #370 (D14): `shape` has no `diff`. Of the two, the one typed
+    /// stays; with both the last run's, or `shape` typed, it is a list.
+    #[test]
+    fn a_typed_diff_or_strictness_wins_over_the_last_runs() {
+        let a = opts(None, &[]);
+        let rows = |last: &SuitePicks, typed: Typed, c: Option<&CompareOpts>| {
+            let c = start(Some(last), typed, &catalog(), None, &a, c, 1).compare.unwrap();
+            (c.strictness, c.details, c.b.env)
+        };
+        let v2 = || Some("v2".to_string());
+        let shape = SuitePicks { details: Some("diff".into()), ..compared() };
+        let exact = SuitePicks { compare: Some("exact".into()), ..shape.clone() };
+        assert_eq!(rows(&exact, none(), None), (Strictness::Exact, Details::Diff, v2()));
+        assert_eq!(rows(&shape, none(), None), (Strictness::Shape, Details::List, v2()));
+        // `--compare shape`.
+        let c = typed_compare(&a, Strictness::Shape, None, &[]);
+        let typed = Typed { compare: true, ..none() };
+        assert_eq!(rows(&exact, typed, Some(&c)), (Strictness::Shape, Details::List, v2()));
+        // `--against v2 --details …`: only `diff` can't go with `shape`.
+        let typed = Typed { details: true, ..none() };
+        for (details, strictness) in [
+            (Details::None, Strictness::Shape),
+            (Details::Summary, Strictness::Shape),
+            (Details::List, Strictness::Shape),
+            (Details::Diff, Strictness::Exact),
+        ] {
+            let against = typed_compare(&a, Strictness::Exact, Some("v2"), &[]);
+            let c = CompareOpts { details, ..against };
+            assert_eq!(rows(&compared(), typed, Some(&c)), (strictness, details, v2()));
+        }
+    }
+
+    /// #370 (D14): `--details-limit` is what was typed, and never kept.
+    #[test]
+    fn the_details_limit_is_only_what_was_typed() {
+        let a = opts(None, &[]);
+        let limit = |last: Option<&SuitePicks>, c: Option<&CompareOpts>| {
+            start(last, none(), &catalog(), None, &a, c, 1).compare.unwrap().details_limit
+        };
+        let typed = CompareOpts {
+            details_limit: 7,
+            ..typed_compare(&a, Strictness::Exact, Some("qa"), &[])
+        };
+        assert_eq!(limit(Some(&compared()), Some(&typed)), 7);
+        assert_eq!(limit(Some(&compared()), None), DETAILS_LIMIT);
+        assert_eq!(limit(None, Some(&typed)), 7);
+        let kept = toml::to_string(&remembered(None, &a, 1, Some(&typed))).unwrap();
+        assert!(!kept.contains("limit"), "{kept}");
     }
 
     /// L3, L10: a compare flag typed after an ordinary run. `--against`
@@ -428,11 +499,11 @@ mod tests {
         let mut c = typed_compare(&a, Strictness::Shape, Some("v2"), &[]);
         c.b.selects = pairs(&[("region", "west")]);
         c.one_side_vars = vec!["token".into()];
-        c.brief = true;
+        c.details = Details::None;
         let kept = remembered(None, &a, 3, Some(&c));
         assert_eq!(kept, compared());
-        c.brief = false;
-        assert!(!remembered(None, &a, 3, Some(&c)).brief);
+        c.details = Details::Summary;
+        assert_eq!(remembered(None, &a, 3, Some(&c)).details, None);
         let text = toml::to_string(&kept).unwrap();
         assert!(!text.contains("token"), "{text}");
     }

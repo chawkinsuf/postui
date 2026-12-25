@@ -10,7 +10,8 @@ use jaq_json::Val;
 
 use crate::compare::{Difference, Found, Side};
 use crate::jq::JqDocument;
-use crate::jq::path::{push_bracket, push_key};
+use crate::jq::path::{is_identifier, push_bracket, push_key};
+use crate::prepare::SECRET_MASK;
 
 /// Keeps the difference `make` builds, or only counts it once `found` is
 /// full, so a difference past the cap is never formatted.
@@ -22,9 +23,9 @@ fn add(found: &mut Found, make: impl FnOnce() -> Difference) {
     }
 }
 
-/// An object key's text. JSON keys are strings; anything else is printed
-/// as jq prints it.
-fn key_text(key: &Val) -> Cow<'_, str> {
+/// A scalar's text, an object key's among them: a string's own, without
+/// quotes or escapes; anything else as jq prints it.
+pub(super) fn key_text(key: &Val) -> Cow<'_, str> {
     match key {
         Val::TStr(bytes) | Val::BStr(bytes) => String::from_utf8_lossy(bytes),
         other => Cow::Owned(other.to_string()),
@@ -55,7 +56,7 @@ impl At<'_> {
 pub(crate) fn exact(a: &JqDocument, b: &JqDocument, found: &mut Found) {
     let (a, b) = (&a.0, &b.0);
     if a.len() != b.len() {
-        add(found, || Difference::Length { at: String::new(), a: a.len(), b: b.len() });
+        length(String::new, a, b, found);
     }
     let stream = a.len() > 1 || b.len() > 1;
     for (n, (a, b)) in a.iter().zip(b.iter()).enumerate() {
@@ -66,27 +67,28 @@ pub(crate) fn exact(a: &JqDocument, b: &JqDocument, found: &mut Found) {
 
 /// Every difference between `a` and `b`, found at `at` and under it.
 fn exact_value(a: &Val, b: &Val, at: &mut At, found: &mut Found) {
+    let mask = found.mask;
     match (a, b) {
         (Val::Obj(x), Val::Obj(y)) => {
             for (key, va) in x.iter() {
                 let len = at.path.len();
-                push_key(&mut at.path, &key_text(key));
+                push_masked_key(&mut at.path, key, mask);
                 match y.get(key) {
                     Some(vb) => exact_value(va, vb, at, found),
-                    None => add(found, || only_on(at, Side::A, false, va.to_string())),
+                    None => add(found, || only_on(at, Side::A, false, json_text(va, mask))),
                 }
                 at.path.truncate(len);
             }
             for (key, vb) in y.iter().filter(|(key, _)| !x.contains_key(*key)) {
                 let len = at.path.len();
-                push_key(&mut at.path, &key_text(key));
-                add(found, || only_on(at, Side::B, false, vb.to_string()));
+                push_masked_key(&mut at.path, key, mask);
+                add(found, || only_on(at, Side::B, false, json_text(vb, mask)));
                 at.path.truncate(len);
             }
         }
         (Val::Arr(x), Val::Arr(y)) => {
             if x.len() != y.len() {
-                add(found, || Difference::Length { at: at.text(), a: x.len(), b: y.len() });
+                length(|| at.text(), x, y, found);
             }
             for (i, (va, vb)) in x.iter().zip(y.iter()).enumerate() {
                 let len = at.path.len();
@@ -96,7 +98,92 @@ fn exact_value(a: &Val, b: &Val, at: &mut At, found: &mut Found) {
             }
         }
         _ if a == b => {}
-        _ => add(found, || Difference::Value { at: at.text(), a: a.to_string(), b: b.to_string() }),
+        _ => add(found, || Difference::Value {
+            at: at.text(),
+            a: json_text(a, mask),
+            b: json_text(b, mask),
+        }),
+    }
+}
+
+/// Two arrays, or a stream's values, that are not of one length.
+fn length(at: impl FnOnce() -> String, a: &[Val], b: &[Val], found: &mut Found) {
+    let (mask, extras) = (found.mask, found.extras);
+    add(found, || {
+        let longer = if a.len() > b.len() { a } else { b };
+        let extra = longer.iter().skip(a.len().min(b.len())).take(extras);
+        Difference::Length {
+            at: at(),
+            a: a.len(),
+            b: b.len(),
+            extra: extra.map(|value| json_text(value, mask)).collect(),
+        }
+    });
+}
+
+/// Appends `key` to `path`, masked first where the path would escape it.
+/// Any other key is left for the mask the finished path goes through.
+pub(super) fn push_masked_key(path: &mut String, key: &Val, mask: &dyn Fn(&str) -> String) {
+    let text = key_text(key);
+    if is_identifier(&text) {
+        push_key(path, &text);
+    } else {
+        push_key(path, &mask(&text));
+    }
+}
+
+/// `value` as compact JSON, each string, number and key through `mask`
+/// before it is written ([`Found::mask`]). What isn't masked is written as
+/// jq writes it.
+fn json_text(value: &Val, mask: &dyn Fn(&str) -> String) -> String {
+    let mut out = String::new();
+    write_json(value, mask, &mut out);
+    out
+}
+
+pub(super) fn write_json(value: &Val, mask: &dyn Fn(&str) -> String, out: &mut String) {
+    let start = out.len();
+    match value {
+        Val::Arr(items) => {
+            out.push('[');
+            for (i, item) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                write_json(item, mask, out);
+            }
+            out.push(']');
+        }
+        Val::Obj(map) => {
+            out.push('{');
+            for (i, (key, value)) in map.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                write_json(key, mask, out);
+                out.push(':');
+                write_json(value, mask, out);
+            }
+            out.push('}');
+        }
+        _ => {
+            let text = key_text(value);
+            let masked = mask(&text);
+            match value {
+                Val::TStr(_) | Val::BStr(_) if masked != *text => {
+                    out.push_str(&serde_json::to_string(&masked).expect("strings always encode"));
+                }
+                Val::TStr(_) | Val::BStr(_) => out.push_str(&value.to_string()),
+                _ => out.push_str(&masked),
+            }
+            return;
+        }
+    }
+    // An array or object whose own text is a secret no longer reads as it
+    // once another secret in it is masked.
+    if out[start..].contains(SECRET_MASK) && mask(&value.to_string()) == SECRET_MASK {
+        out.truncate(start);
+        out.push_str(SECRET_MASK);
     }
 }
 
@@ -185,9 +272,10 @@ fn shape_seen(a: &Seen, b: &Seen, at: &mut At, found: &mut Found) {
         add(found, || Difference::Kinds { at: at.text(), a: a.kind_names(), b: b.kind_names() });
     }
     if let (Some(x), Some(y)) = (&a.object, &b.object) {
+        let mask = found.mask;
         for (key, sa) in x.iter() {
             let len = at.path.len();
-            push_key(&mut at.path, &key_text(key));
+            push_masked_key(&mut at.path, key, mask);
             match y.get(key) {
                 Some(sb) => shape_seen(sa, sb, at, found),
                 None => add(found, || only_on(at, Side::A, true, sa.key_kinds())),
@@ -196,7 +284,7 @@ fn shape_seen(a: &Seen, b: &Seen, at: &mut At, found: &mut Found) {
         }
         for (key, sb) in y.iter().filter(|(key, _)| !x.contains_key(*key)) {
             let len = at.path.len();
-            push_key(&mut at.path, &key_text(key));
+            push_masked_key(&mut at.path, key, mask);
             add(found, || only_on(at, Side::B, true, sb.key_kinds()));
             at.path.truncate(len);
         }
@@ -249,6 +337,98 @@ mod tests {
         Value { at: at.into(), a: a.into(), b: b.into() }
     }
 
+    fn length(at: &str, a: usize, b: usize) -> Difference {
+        Length { at: at.into(), a, b, extra: vec![] }
+    }
+
+    /// Compare details spec (D6): the longer side's extra items, as many as
+    /// asked for, an array's or a stream's.
+    #[test]
+    fn a_length_has_the_extra_items_asked_for() {
+        let extras = |a: &str, b: &str, extras: usize| {
+            let mut found = Found { extras, ..Found::default() };
+            exact(&doc(a), &doc(b), &mut found);
+            match found.kept.swap_remove(0) {
+                Length { extra, .. } => extra,
+                other => panic!("{other:?}"),
+            }
+        };
+        let (short, long) = (r#"{"i":[1]}"#, r#"{"i":[1,{"a": 2.50},3,4]}"#);
+        assert_eq!(extras(short, long, 2), [r#"{"a":2.50}"#, "3"]);
+        assert_eq!(extras(long, short, usize::MAX), [r#"{"a":2.50}"#, "3", "4"]);
+        assert_eq!(extras(long, short, 0), [""; 0]);
+        assert_eq!(extras("1", "1 2 3", 3), ["2", "3"]);
+    }
+
+    /// Compare details spec (D13): a secret is masked in the value it is
+    /// in, before JSON escaping hides it, in strings, numbers and keys. A
+    /// value that differs only there still differs.
+    #[test]
+    fn values_are_masked_before_they_are_escaped() {
+        let mask = |text: &str| text.replace(r#"p"a\ss"#, "***").replace("90210", "***");
+        let mut found = Found { mask: &mask, extras: 3, ..Found::default() };
+        exact(
+            &doc(r#"{"v":"a p\"a\\ss","n":90210,"o":{"p\"a\\ss":[1.50,null,"é\n"]},"l":[]}"#),
+            &doc(r#"{"v":"b","n":1,"l":["p\"a\\ss"]}"#),
+            &mut found,
+        );
+        let only = OnlyOn {
+            at: ".o".into(),
+            side: Side::A,
+            shape: false,
+            value: r#"{"***":[1.50,null,"é\n"]}"#.into(),
+        };
+        let list = Length { at: ".l".into(), a: 0, b: 1, extra: vec![r#""***""#.into()] };
+        assert_eq!(
+            found.kept,
+            [value(".v", r#""a ***""#, r#""b""#), value(".n", "***", "1"), only, list]
+        );
+    }
+
+    /// Compare details spec (D13): a secret in a key is masked in the paths,
+    /// `shape`'s too, before the path escapes it.
+    #[test]
+    fn a_secret_in_a_key_is_masked_in_the_paths() {
+        let mask = |text: &str| text.replace(r#"p"w"#, "***");
+        let (a, b) = (
+            doc(r#"{"p\"w":{"n":1},"a p\"w":1,"l":[{"p\"w":1}]}"#),
+            doc(r#"{"p\"w":{"n":"2"},"b p\"w":1,"l":[{"p\"w":"1"}]}"#),
+        );
+        for (f, item) in [(exact as fn(&_, &_, &mut Found), "[0]"), (shape, "[]")] {
+            let mut found = Found { mask: &mask, ..Found::default() };
+            f(&a, &b, &mut found);
+            let paths: Vec<&str> = found
+                .kept
+                .iter()
+                .map(|d| match d {
+                    Value { at, .. } | Kinds { at, .. } | OnlyOn { at, .. } => at.as_str(),
+                    other => panic!("{other:?}"),
+                })
+                .collect();
+            let in_list = format!(r#".l{item}["***"]"#);
+            assert_eq!(paths, [r#".["***"].n"#, r#".["a ***"]"#, &in_list, r#".["b ***"]"#]);
+        }
+    }
+
+    /// Compare details spec (D13): a secret that is JSON is masked where its
+    /// exact text is a value, also when a part of it is a secret too.
+    #[test]
+    fn a_json_secret_is_masked_where_its_exact_text_is() {
+        let json = r#"{"id":"svc","key":"abcd"}"#;
+        let mask = |text: &str| text.replace(json, SECRET_MASK).replace("abcd", SECRET_MASK);
+        let shown = |body: &str| json_text(&doc(body).0[0], &mask);
+        assert_eq!(shown(json), SECRET_MASK);
+        assert_eq!(
+            shown(&format!(r#"{{"c":[{json}],"k":"abcd"}}"#)),
+            format!(r#"{{"c":[{SECRET_MASK}],"k":"{SECRET_MASK}"}}"#)
+        );
+        // In another order it is not the secret's text.
+        assert_eq!(
+            shown(r#"{"key":"abcd","id":"svc"}"#),
+            format!(r#"{{"key":"{SECRET_MASK}","id":"svc"}}"#)
+        );
+    }
+
     #[test]
     fn exact_equal_values_find_nothing() {
         for (a, b) in [
@@ -285,13 +465,10 @@ mod tests {
         let (kept, _) = found(r#"{"a":1,"total":{"n":[2]}}"#, r#"{"a":1}"#, exact);
         assert_eq!(kept, [only(Side::A, r#"{"n":[2]}"#)]);
         let (kept, _) = found(r#"{"items":[1,2,3]}"#, r#"{"items":[1,2]}"#, exact);
-        assert_eq!(kept, [Length { at: ".items".into(), a: 3, b: 2 }]);
+        assert_eq!(kept, [length(".items", 3, 2)]);
         // The items both have are compared too.
         let (kept, _) = found(r#"{"items":[1,5,3]}"#, r#"{"items":[1,2]}"#, exact);
-        assert_eq!(
-            kept,
-            [Length { at: ".items".into(), a: 3, b: 2 }, value(".items[1]", "5", "2")]
-        );
+        assert_eq!(kept, [length(".items", 3, 2), value(".items[1]", "5", "2")]);
         // A value of another kind is a value difference.
         let (kept, _) = found(r#"{"a":[1]}"#, r#"{"a":{"b":1}}"#, exact);
         assert_eq!(kept, [value(".a", "[1]", r#"{"b":1}"#)]);
@@ -301,7 +478,7 @@ mod tests {
     #[test]
     fn exact_streams_compare_in_order() {
         let (kept, _) = found("{\"a\":1}\n{\"a\":2}\n", "{\"a\":1}\n{\"a\":2}\n{\"a\":3}\n", exact);
-        assert_eq!(kept, [Length { at: String::new(), a: 2, b: 3 }]);
+        assert_eq!(kept, [length("", 2, 3)]);
         let (kept, _) = found("{\"a\":1}\n{\"a\":2}\n", "{\"a\":1}\n{\"a\":5}\n", exact);
         assert_eq!(kept, [value("value 2: .a", "2", "5")]);
     }

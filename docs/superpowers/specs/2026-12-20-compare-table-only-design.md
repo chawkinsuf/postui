@@ -7,6 +7,10 @@ own words, **mine (approved)** an option I offered that the user picked,
 **mine** a call of mine, listed in §8 for veto. Amends the suite compare
 design (`2026-12-20-suite-compare-design.md`, "the compare spec" below).
 
+2026-12-24: `--brief` is now `--details none`, and the Details row's
+`shown` and `hidden` are `summary` and `none` (task #370,
+`2026-12-24-compare-details-design.md`). No release had `--brief`.
+
 ## 1. What is asked, and what is there today
 
 The task (you): "I'd like an option to just keep the simple table as the
