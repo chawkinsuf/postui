@@ -317,24 +317,36 @@ fn escaped(text: &str) -> String {
 /// before the point where they part so that it shows, with `…` as the first
 /// or last of them where something was cut.
 fn cut(texts: [&str; 2]) -> [String; 2] {
-    let long = |text: &&str| text.chars().nth(SHOWN_CHARS).is_some();
-    if !texts.iter().any(long) {
+    if !texts.into_iter().any(is_long) {
         return texts.map(str::to_string);
     }
-    let parting = texts[0].chars().zip(texts[1].chars()).take_while(|(a, b)| a == b).count();
+    let parting = parting(texts[0], texts[1]);
+    texts.map(|text| window(text, parting))
+}
+
+/// Whether `text` is over [`SHOWN_CHARS`] characters.
+fn is_long(text: &str) -> bool {
+    text.chars().nth(SHOWN_CHARS).is_some()
+}
+
+/// How many characters `a` and `b` start with alike.
+fn parting(a: &str, b: &str) -> usize {
+    a.chars().zip(b.chars()).take_while(|(a, b)| a == b).count()
+}
+
+/// The [`SHOWN_CHARS`] characters of `text` around the one at `parting`.
+fn window(text: &str, parting: usize) -> String {
     let start = if parting < SHOWN_CHARS - BEFORE_PARTING { 0 } else { parting - BEFORE_PARTING };
-    texts.map(|text| {
-        let mut chars = text.chars().skip(start);
-        let mut shown: Vec<char> = chars.by_ref().take(SHOWN_CHARS).collect();
-        if chars.next().is_some() {
-            shown[SHOWN_CHARS - 1] = '…';
-        }
-        match shown.first_mut() {
-            Some(first) if start > 0 => *first = '…',
-            _ => {}
-        }
-        shown.into_iter().collect()
-    })
+    let mut chars = text.chars().skip(start);
+    let mut shown: Vec<char> = chars.by_ref().take(SHOWN_CHARS).collect();
+    if chars.next().is_some() {
+        shown[SHOWN_CHARS - 1] = '…';
+    }
+    match shown.first_mut() {
+        Some(first) if start > 0 => *first = '…',
+        _ => {}
+    }
+    shown.into_iter().collect()
 }
 
 #[cfg(test)]

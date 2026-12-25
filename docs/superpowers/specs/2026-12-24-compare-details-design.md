@@ -71,7 +71,7 @@ two found (`json_diff_ng`, `serde_json_diff`) last released in 2024 and
 | D3 | `list` prints every place that differs with both values; `diff` prints a line diff of the two bodies | mine (approved) |
 | D4 | Both work for any number of requests, named or not | mine (approved) |
 | D5 | A limit for each request, 100 unless given: differences in `list`, printed diff lines (context too) in `diff`. What is left out is counted in a last line. Headers have their own count of it, in both forms | the default and that it is adjustable: you; what it counts, per request, and the headers: mine (approved) |
-| D6 | The limit's flag is `--details-limit N`. 0 lifts all three limits: the count, the 200-character cut of values and lines, and the 3 extra array items in `list`. Any other number changes only the count | what 0 lifts: mine (approved); the flag's name: mine |
+| D6 | The limit's flag is `--details-limit N`. 0 lifts all three limits: the count, the 200-character cut of values and text lines, and the 3 extra array items in `list`. Any other number changes only the count | what 0 lifts: mine (approved); the flag's name: mine |
 | D6a | `--details-limit` needs `--details list` or `diff` typed, or `-i` | mine |
 | D7 | `--json` ignores both flags and still holds at most 100 differences a request and 60 characters a value | mine |
 | D8 | Every output of the text follows `--details`: the live view, `--plain`, a pipe, `-o` | mine |
@@ -218,10 +218,21 @@ Past the limit, the last line is one of:
   characters print as escapes (`\r`, `\u{1b}`), so a body can't send
   commands to the terminal.
 - **Bytes, or JSON on one side only:** no diff, today's one line.
-- **A line over 200 characters** is cut as `list` cuts a value, and not at
-  `--details-limit 0`. In a run of
-  removed lines followed by added ones, the first pairs with the first, and
-  so on.
+- **A long line** keeps its indent and its key, and a value over 200
+  characters after them is cut to 200 (option A of the ticket's question
+  after review round 6, 2026-12-24, mine (approved); before, the whole line
+  was cut, and the first removed line paired with the first added one). At
+  `--details-limit 0` nothing is cut.
+  - The cut is around the point where the line parts from the one on the
+    other side of the same run of changes that shares its longest start,
+    indent and key counted, so a line of another key is never a match.
+  - A line with no match, or one that parts early, is cut from its start.
+    When two match equally well, both part at the same point.
+  - A key over 200 characters is cut with its value, as one text (mine). So
+    a line is at most its indent, 200 characters of key and 200 of value.
+  - Text that isn't JSON has no indent or key: the whole line is the value.
+  - The lines are matched and cut as masked, so a cut can shorten a mask and
+    never shows part of a secret (mine).
 
 ### Masking
 
@@ -291,6 +302,13 @@ parsed. The sends don't wait for it: neither side is ever held back (C4 of
 the compare spec, "id rather the requests just keep going", you), and
 stopping them for memory is #347's, a separate task (a memory cap for held
 responses).
+
+To cut a long line, the other side of its run is written out and sorted
+once, and each long line that is printed looks up its match there: a run of
+n lines costs n log n, and nothing when none of its printed lines is long.
+Two 20 MB bodies of 20,000 long lines that all differ took 0.14 s in a
+release build at the default limit, the diff included, and 0.47 s at a limit
+that prints them all. At `--details-limit 0` no line is matched.
 
 With `--details-limit 0` every printed line is kept whole until the end of
 the run, uncut values and all extra items included: for bodies that differ
@@ -366,6 +384,7 @@ two earlier specs get a dated note pointing here.
 | D9 | Status only (200 and 400); headers over the limit with a body that differs |
 | D10 | `1` against `1.0`, key order, a repeated key, a skip path, a stream, an item added first and last; a property test that a body differs exactly when its diff has a changed line, for integers under 2^53 |
 | The `@@` line | One path when the sides agree; both when they differ; a stream, a whole value added to it; an object and an array only one side has; text lines |
+| A long line | A key only one side has, on either side; two long fields of one object; an item removed; an object added before the one that changed; text; 120 levels deep; no match; a key over 200 characters; a secret at either edge of the cut |
 | D11, D14 | The error; the form's row when Compare moves to `shape` and back |
 | D12 | A deadline already passed gives the list and the note |
 | D13 | A secret with `"` and `\` in a value, a key and a number, in `list`, `diff` and `--json`; the same in a key in the paths, `shape`'s and the `@@` line's too; two secrets that differ; a secret over two lines of a text body |
@@ -392,9 +411,12 @@ Not named when the spec was approved:
 6. At most `--jobs` comparisons at once, without holding the sends (D13b).
 7. With `-i`, a typed `--details diff` starts Compare at `exact`, also when
    the last run was by `shape`.
+8. In `diff`, a key over 200 characters is cut with its value.
 
 Mine (approved), 2026-12-24, after going through them with the user:
 
+- In `diff`, a long line keeps its indent and key, and is cut against the
+  line that starts most like it (after review round 6).
 - 0 lifts all three limits (D6), and the cuts at 200 characters and 3 extra
   items otherwise.
 - `diff` with `shape` is an error (D11). A diff would mark every value

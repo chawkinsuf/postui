@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use similar::{Algorithm, DiffOp, capture_diff_slices_deadline, group_diff_ops};
 
-use super::{LineKind, ONLY_MASKED, Writer, cut, escaped};
+use super::{LineKind, ONLY_MASKED, Writer, escaped, is_long, parting, window};
 use crate::compare::Side;
 use crate::jq::JqDocument;
 use crate::jq::lines::{Line, Places, is_stream, lines};
@@ -31,6 +31,8 @@ struct Sides<'a, L> {
     b: &'a [L],
     /// A line as it is printed, but for its gutter and the cut.
     text: &'a dyn Fn(&L) -> String,
+    /// Where in that text, in bytes, what may be cut starts.
+    value: &'a dyn Fn(&L, &str) -> usize,
     /// Where a line of one side is, or would be put before it. Asked for
     /// from the first line on.
     place: &'a mut dyn FnMut(Side, usize) -> String,
@@ -50,11 +52,22 @@ impl Writer<'_> {
         let mask = self.view.mask;
         let (mut in_a, mut in_b) = (Places::new(&a, stream, mask), Places::new(&b, stream, mask));
         let text = |line: &Line| escaped(&mask(&line.text(mask)));
+        // After the indent and the key; after the indent alone when the key
+        // is long itself, or a mask lies over its end.
+        let value = |line: &Line, text: &str| {
+            let indent = text.len() - text.trim_start_matches(' ').len();
+            let head = escaped(&mask(&line.head(mask)));
+            match text.strip_prefix(&head) {
+                Some(_) if !is_long(head.trim_start_matches(' ')) => head.len(),
+                _ => indent,
+            }
+        };
         let mut place = |side, at| match side {
             Side::A => in_a.at(at),
             Side::B => in_b.at(at),
         };
-        self.changes(Sides { a: &a, b: &b, text: &text, place: &mut place }, limit, time)
+        let sides = Sides { a: &a, b: &b, text: &text, value: &value, place: &mut place };
+        self.changes(sides, limit, time)
     }
 
     /// The diff of two bodies that aren't JSON, masked whole first: a
@@ -67,7 +80,8 @@ impl Writer<'_> {
         }
         let (a, b): (Vec<&str>, Vec<&str>) = (a.split('\n').collect(), b.split('\n').collect());
         let mut place = |_, at| format!("line {}", at + 1);
-        let sides = Sides { a: &a, b: &b, text: &|line| escaped(line), place: &mut place };
+        let text = |line: &&str| escaped(line);
+        let sides = Sides { a: &a, b: &b, text: &text, value: &|_, _| 0, place: &mut place };
         self.changes(sides, limit, time)
     }
 
@@ -109,27 +123,27 @@ impl Writer<'_> {
             };
             self.push(LineKind::Note, format!("@@ {at} @@"));
         }
-        let Sides { a, b, text, .. } = *sides;
+        let Sides { a, b, .. } = *sides;
         for run in ops.chunk_by(|x, y| !is_equal(x) && !is_equal(y)) {
             let old = run[0].old_range().start..run[run.len() - 1].old_range().end;
             let new = run[0].new_range().start..run[run.len() - 1].new_range().end;
             if is_equal(&run[0]) {
-                self.side(LineKind::Same, &a[old], &[], text, left);
+                self.side(LineKind::Same, &a[old], &[], sides, left);
             } else {
-                self.side(LineKind::Removed, &a[old.clone()], &b[new.clone()], text, left);
-                self.side(LineKind::Added, &b[new], &a[old], text, left);
+                self.side(LineKind::Removed, &a[old.clone()], &b[new.clone()], sides, left);
+                self.side(LineKind::Added, &b[new], &a[old], sides, left);
             }
         }
     }
 
-    /// `lines` as `kind`, a long one cut around where it and the line of
-    /// `others` in its place part.
+    /// `lines` as `kind`, a long value cut around where its line parts from
+    /// the one of `others` that starts most like it.
     fn side<L>(
         &mut self,
         kind: LineKind,
         lines: &[L],
         others: &[L],
-        text: &dyn Fn(&L) -> String,
+        sides: &Sides<L>,
         left: &mut Left,
     ) {
         let gutter = match kind {
@@ -137,15 +151,33 @@ impl Writer<'_> {
             LineKind::Added => "+ ",
             _ => "  ",
         };
-        for (i, line) in lines[..left.take(lines.len())].iter().enumerate() {
-            let mut line = text(line);
-            if !self.whole {
-                let other = others.get(i).map(text).unwrap_or_default();
-                [line, _] = cut([&line, &other]);
+        // The texts of `others`, sorted, once a line is cut.
+        let mut sorted: Option<Vec<String>> = None;
+        for line in &lines[..left.take(lines.len())] {
+            let mut text = (sides.text)(line);
+            if !self.whole && is_long(&text) {
+                let (head, value) = text.split_at((sides.value)(line, &text));
+                if is_long(value) {
+                    let others = sorted.get_or_insert_with(|| {
+                        let mut texts: Vec<String> = others.iter().map(sides.text).collect();
+                        texts.sort_unstable();
+                        texts
+                    });
+                    let parting = longest_start(others, &text).saturating_sub(head.chars().count());
+                    text = format!("{head}{}", window(value, parting));
+                }
             }
-            self.push(kind, format!("{gutter}{line}"));
+            self.push(kind, format!("{gutter}{text}"));
         }
     }
+}
+
+/// How many characters `text` starts with alike with the one of `sorted`
+/// that shares the most. That is a neighbour of where `text` would go.
+fn longest_start(sorted: &[String], text: &str) -> usize {
+    let at = sorted.partition_point(|other| other.as_str() < text);
+    let near = &sorted[at.saturating_sub(1)..sorted.len().min(at + 1)];
+    near.iter().map(|other| parting(text, other)).max().unwrap_or(0)
 }
 
 fn is_equal(op: &DiffOp) -> bool {
@@ -358,18 +390,152 @@ mod tests {
         assert_eq!(lines[10..], ["--- v1", "+++ v2", "@@ . @@", "- 1", "+ 2"]);
     }
 
-    /// The nth removed line and the nth added one are cut to one window; at
-    /// 0 neither is.
+    /// The changed lines of a diff.
+    fn changed(a: &str, b: &str) -> Vec<String> {
+        let lines = diff(100, a, b).into_iter().skip(2);
+        lines.filter(|line| line.starts_with(['-', '+'])).collect()
+    }
+
+    /// Each long value is cut around where it parts from the other side's;
+    /// at 0 it is whole.
     #[test]
     fn a_long_line_is_cut_around_where_the_pair_parts() {
         let long = |end: &str| format!(r#"["{}{end}"]"#, "s".repeat(500));
         let (a, b) = (long("A"), long("B"));
         let lines = diff(100, &a, &b);
-        assert_eq!(lines[4], format!("- …{}A\"", "s".repeat(39)));
-        assert_eq!(lines[5], format!("+ …{}B\"", "s".repeat(39)));
+        assert_eq!(lines[4], format!("-   …{}A\"", "s".repeat(39)));
+        assert_eq!(lines[5], format!("+   …{}B\"", "s".repeat(39)));
         let lines = diff(0, &a, &b);
         assert_eq!(lines[4], format!("-   \"{}A\"", "s".repeat(500)));
         assert_eq!(lines[5], format!("+   \"{}B\"", "s".repeat(500)));
+    }
+
+    /// The nth removed line and the nth added one need not be of the same
+    /// thing.
+    #[test]
+    fn a_long_line_is_cut_against_the_one_that_starts_most_like_it() {
+        let (s, tail) = ("s".repeat(300), format!("…{}", "s".repeat(39)));
+        // A key only one side has, on either side.
+        let (one, two) =
+            (format!(r#"{{"id":"x","note":"{s}A"}}"#), format!(r#"{{"note":"{s}B"}}"#));
+        assert_eq!(
+            changed(&one, &two),
+            [
+                r#"-   "id": "x""#.to_string(),
+                format!(r#"-   "note": {tail}A""#),
+                format!(r#"+   "note": {tail}B""#)
+            ]
+        );
+        assert_eq!(
+            changed(&two, &one),
+            [
+                format!(r#"-   "note": {tail}B""#),
+                r#"+   "id": "x""#.to_string(),
+                format!(r#"+   "note": {tail}A""#)
+            ]
+        );
+        // An item removed.
+        assert_eq!(
+            changed(&format!(r#"["x","{s}A"]"#), &format!(r#"["{s}B"]"#)),
+            [r#"-   "x""#.to_string(), format!(r#"-   {tail}A""#), format!(r#"+   {tail}B""#)]
+        );
+        // An object added before the one that changed.
+        assert_eq!(
+            changed(
+                &format!(r#"[{{"note":"{s}A"}}]"#),
+                &format!(r#"[{{"note":"new"}},{{"note":"{s}B"}}]"#)
+            ),
+            [
+                format!(r#"-     "note": {tail}A""#),
+                r#"+     "note": "new""#.to_string(),
+                "+   }".to_string(),
+                "+   {".to_string(),
+                format!(r#"+     "note": {tail}B""#)
+            ]
+        );
+        // Text.
+        assert_eq!(
+            changed(&format!("same\nold\n{s}A\n"), &format!("same\n{s}B\n")),
+            ["- old".to_string(), format!("- {tail}A"), format!("+ {tail}B")]
+        );
+    }
+
+    /// The indent and the key stay, so two long fields can be told apart,
+    /// and so can lines nested deep.
+    #[test]
+    fn a_long_line_keeps_its_indent_and_key() {
+        let (s, tail) = ("s".repeat(300), format!("…{}", "s".repeat(39)));
+        let two = |end: &str| format!(r#"{{"about":"{s}{end}","terms":"{s}{end}{end}"}}"#);
+        assert_eq!(
+            changed(&two("A"), &two("B")),
+            [
+                format!(r#"-   "about": {tail}A""#),
+                format!(r#"-   "terms": {tail}AA""#),
+                format!(r#"+   "about": {tail}B""#),
+                format!(r#"+   "terms": {tail}BB""#)
+            ]
+        );
+        let deep = |v: &str| format!("{}{v}{}", "[".repeat(120), "]".repeat(120));
+        let indent = "  ".repeat(120);
+        let lines = diff(100, &deep(r#"{"k":1,"n":1}"#), &deep(r#"{"k":1,"n":2}"#));
+        assert_eq!(
+            lines[3..8],
+            [
+                format!("  {}[", "  ".repeat(119)),
+                format!("  {indent}{{"),
+                format!(r#"  {indent}  "k": 1"#),
+                format!(r#"- {indent}  "n": 1"#),
+                format!(r#"+ {indent}  "n": 2"#)
+            ]
+        );
+    }
+
+    /// With nothing on the other side that starts as it does, a long value
+    /// is cut from its start: one of another key is no match, though it
+    /// starts the same.
+    #[test]
+    fn a_long_line_without_a_match_is_cut_from_its_start() {
+        let s = "s".repeat(300);
+        let start = format!("\"{}…", "s".repeat(198));
+        assert_eq!(
+            changed(&format!(r#"{{"old":"{s}A"}}"#), &format!(r#"{{"new":"{s}B"}}"#)),
+            [format!(r#"-   "old": {start}"#), format!(r#"+   "new": {start}"#)]
+        );
+        assert_eq!(changed("[1]", &format!(r#"[1,"{s}"]"#)), [format!("+   {start}")]);
+    }
+
+    /// A key over 200 characters is cut with its value, as one text.
+    #[test]
+    fn a_very_long_key_is_cut_too() {
+        let (k, tail) = ("k".repeat(300), format!("…{}", "k".repeat(39)));
+        let body = |end: &str| format!(r#"{{"{k}{end}":1}}"#);
+        assert_eq!(
+            changed(&body("A"), &body("B")),
+            [format!(r#"-   {tail}A": 1"#), format!(r#"+   {tail}B": 1"#)]
+        );
+    }
+
+    /// The window is of the masked text, so an edge of it that falls on a
+    /// secret cuts the mask and never the secret.
+    #[test]
+    fn a_cut_across_a_secret_shows_only_its_mask() {
+        let mask = |text: &str| text.replace("t0k-abcdef", "●●●●●●");
+        let s = |n: usize| "s".repeat(n);
+        // The window starts 40 characters before the parting.
+        let start = |end: &str| format!(r#"{{"v":"{}t0k-abcdef{}{end}"}}"#, s(300), s(36));
+        // And ends 160 after it.
+        let past = |c: &str| format!(r#"{{"v":"{c}{}t0k-abcdef{}"}}"#, s(195), s(90));
+        let lines = [
+            masked_diff(100, &start("A"), &start("B"), &mask),
+            masked_diff(100, &past("A"), &past("B"), &mask),
+        ];
+        assert_eq!(lines[0][4], format!(r#"-   "v": …●●●{}A""#, s(36)));
+        assert_eq!(lines[1][4], format!(r#"-   "v": "A{}●●…"#, s(195)));
+        // One that lies over the key and the value.
+        let over = |text: &str| text.replace("v\": \"sss", "●●●●●●");
+        let body = |end: &str| format!(r#"{{"v":"{}{end}"}}"#, s(300));
+        let lines = masked_diff(100, &body("A"), &body("B"), &over);
+        assert_eq!(lines[4], format!("-   …{}A\"", s(39)));
     }
 
     /// D13: compared as they came and shown masked, so two secrets that

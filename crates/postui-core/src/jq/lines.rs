@@ -96,17 +96,23 @@ impl Line<'_> {
     /// The line as text, indented by two a level, what it holds through
     /// `mask` before it is written as JSON.
     pub(crate) fn text(&self, mask: &dyn Fn(&str) -> String) -> String {
-        let mut out = "  ".repeat(self.depth as usize);
-        if let Some(key) = self.key {
-            write_json(key, mask, &mut out);
-            out.push_str(": ");
-        }
+        let mut out = self.head(mask);
         match &self.what {
             What::Open(Kind::Array) => out.push('['),
             What::Open(Kind::Object) => out.push('{'),
             What::Close(Kind::Array) => out.push(']'),
             What::Close(Kind::Object) => out.push('}'),
             What::Value(value) => write_json(value, mask, &mut out),
+        }
+        out
+    }
+
+    /// What [`Line::text`] starts with: the indent, and a member's key.
+    pub(crate) fn head(&self, mask: &dyn Fn(&str) -> String) -> String {
+        let mut out = "  ".repeat(self.depth as usize);
+        if let Some(key) = self.key {
+            write_json(key, mask, &mut out);
+            out.push_str(": ");
         }
         out
     }

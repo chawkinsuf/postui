@@ -432,9 +432,9 @@ line. `diff` needs `--compare exact`, and a body whose diff would take over
 
 Both print up to 100 differences, or lines of a diff, for each request, and
 up to 100 headers, then say how many are left. `--details-limit 1000` prints
-more and `--details-limit 0` all of them, with the values and lines that are
-otherwise cut to 200 characters whole, and every extra item of a longer
-array, not the first 3. Secrets are masked, but the rest of the two
+more and `--details-limit 0` all of them, with the values and lines of text
+that are otherwise cut to 200 characters whole, and every extra item of a
+longer array, not the first 3. Secrets are masked, but the rest of the two
 responses prints as it came, into the `-o` file too. A secret that is itself
 JSON is masked only where its exact text appears, so if a server sends it
 back as an object, any report that prints values can print the ones in it.
