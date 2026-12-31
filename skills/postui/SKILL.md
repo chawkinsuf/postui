@@ -207,7 +207,8 @@ one. So can the request, when another variable holds the value or it is
 written out, not put in by the secret's own `{{token}}`: any enabled
 `[params]` row has the URL's whole query encoded (a `+`, `/` or `=`, say),
 a `user:password@` in the URL becomes a base64 `Authorization`, and header
-names go out in lowercase. A request that needs a missing secret won't
+names and the `Host` go out in lowercase. A secret shorter than 4 characters
+isn't looked for (`check` warns). A request that needs a missing secret won't
 prepare (`check` only warns about it). When what you are checking doesn't
 need the secret, such as a header the server ignores, `--var NAME=` sends
 the request with it empty for that run; otherwise ask the user to set it in

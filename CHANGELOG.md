@@ -66,9 +66,9 @@ layout without URLs and files; a script should read its `--json`.
   requests that passed, added up. The time on the last line is still how
   long the whole run took. The JSON has the sum as `totals.passed_ms`.
 - `postui suite` shows the start of the response body under a request whose
-  status failed, secrets masked. `--error-lines N` sets how many lines, 0
-  for all of it. The JSON has the text as each result's `error_body`. A
-  compare run doesn't have this.
+  status failed, with each secret's exact value masked. `--error-lines N`
+  sets how many lines, 0 for all of it. The JSON has the text as each
+  result's `error_body`. A compare run doesn't have this.
 - When a request failed, `postui suite` at a terminal now ends with keys and
   waits for one. `--plain`, `--json` and a pipe never wait, nor does a
   compare run.
@@ -141,7 +141,7 @@ layout without URLs and files; a script should read its `--json`.
   print. The mask looks for the exact value, so one that sending the request
   changes can still show: percent-encoded in the URL of a request with
   `[params]`, in base64 in the `Authorization` made from a `user:password@`
-  in the URL, or in lowercase in a header's name.
+  in the URL, or in lowercase in a header's name or the `Host` header.
 
 ## [0.5.1] - 2026-11-21
 
