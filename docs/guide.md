@@ -233,10 +233,10 @@ At a terminal that is 3 lines at most, in plain text 10 lines and 1,000
 characters, and a cut ends in `…`. `--error-lines N` shows N lines instead,
 with no limit on characters, and `--error-lines 0` the whole body. An empty
 body says `(empty body)`, one that isn't text `(not text)`. Secrets are
-masked. A request that failed only another check has that check's line and no
-body. `--json` has the same text as plain text does, in each result's
-`error_body`, whatever `--error-lines` says. A compare run has none of this:
-it has `--details`.
+masked, [within limits](#secrets-in-the-output). A request that failed only
+another check has that check's line and no body. `--json` has the same text
+as plain text does, in each result's `error_body`, whatever `--error-lines`
+says. A compare run has none of this: it has `--details`.
 
 When something failed, a run at a terminal ends with a line of keys and
 waits:
@@ -277,7 +277,9 @@ in the results. `o` says so and opens nothing while the project is open in
 another postui window, or while an agent is editing it.
 
 Secrets are masked in the results and in what you copy, unless the run had
-`--show-secrets`. After `o`, postui shows the response as it came, secrets
+`--show-secrets`. A secret in another form, such as percent-encoded in a URL,
+can [still show](#secrets-in-the-output), so look before you paste a copy
+somewhere public. After `o`, postui shows the response as it came, secrets
 included. A send in postui changes neither the table nor the file from `-o`.
 If that file couldn't be written the last time, the exit status is 1.
 There are no keys after a compare run, a run you stopped, or one with
@@ -553,10 +555,11 @@ Both print up to 100 differences, or lines of a diff, for each request, and
 up to 100 headers, then say how many are left. `--details-limit 1000` prints
 more and `--details-limit 0` all of them, with the values and lines of text
 that are otherwise cut to 200 characters whole, and every extra item of a
-longer array, not the first 3. Secrets are masked, but the rest of the two
-responses prints as it came, into the `-o` file too. A secret that is itself
-JSON is masked only where its exact text appears, so if a server sends it
-back as an object, any report that prints values can print the ones in it.
+longer array, not the first 3. Secrets are masked,
+[within limits](#secrets-in-the-output), but the rest of the two responses
+prints as it came, into the `-o` file too. A secret that is itself JSON is
+masked only where its exact text appears, so if a server sends it back as an
+object, any report that prints values can print the ones in it.
 `--json` has its own list and ignores both flags. In `-i`, the Details row picks between the
 four, `diff` only while Compare is at `exact`.
 
@@ -621,3 +624,30 @@ a computed `2/2`.
 Every request is sent twice, so a request that creates or deletes something
 does it on both sides. And two sides on one server share its load: each is
 timed while the server is also serving the other.
+
+### Secrets in the output
+
+`postui run` and `postui suite` print `●●●●●●` in place of a secret's value,
+unless you give `--show-secrets`. They look for the exact value, so a secret
+in another form can still show:
+
+- **In a response**, when the server sends the secret back changed, such as in
+  base64, percent-encoded or JSON-escaped, or when a jq filter changes it. A
+  secret that is itself JSON can show in parts.
+- **In the request**, when the secret is inside another variable or written
+  out in the request, and sending the request changes it. It is
+  percent-encoded in the URL of a request with `[params]`, in base64 in the
+  `Authorization` made from a `user:password@` in the URL, and in lowercase in
+  a header's name and the `Host` header.
+
+In those places in the request, a secret put in by its own `{{token}}` is
+hidden. A secret shorter than 4 characters isn't looked for, and
+`postui check` warns about it. `postui run -o` without a filter writes the
+body to the file as it came, secrets included.
+
+`postui vars` masks only the variable declared secret, not another variable or
+a selector option that holds the same value. The other commands mask nothing:
+they print names, URLs and jq filters as your project files have them. An error
+about a `project.toml`, `variables.toml` or environment file that doesn't
+parse quotes the line as it is, also from `run` and `suite`. One about
+`.postui/secrets.toml` quotes nothing.

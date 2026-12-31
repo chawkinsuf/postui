@@ -40,6 +40,8 @@ ai_confirmed = true
 EOF
 export XDG_CONFIG_HOME="$demo/config"
 export POSTUI_DEMO="$demo/project"
-postui() { "$repo/target/release/postui" "$@"; }
+# On PATH, not behind a function: a suite -i run prints the command that
+# repeats it, which starts with postui's name as it was called.
+export PATH="$repo/target/release:$PATH"
 clear
 return 0
