@@ -18,7 +18,7 @@ use crate::ui::cells;
 use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
 };
-use postui_core::prepare::SentHeader;
+use postui_core::prepare::{SECRET_MASK, SentHeader};
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -125,15 +125,68 @@ fn body(bytes: &[u8], mask: &Mask) -> Vec<Row> {
     lines.map(|line| Row::new(line.strip_suffix('\r').unwrap_or(line), None)).collect()
 }
 
-/// `text` indented, if it is a JSON object or array. Reading it undoes the
-/// escapes in its strings, so a secret one of them hid from `mask` is masked
-/// in what was read.
+/// `text`, already masked, indented, if it is a JSON object or array but for
+/// what the mask took from it. Reading it undoes the escapes in its strings,
+/// so a secret one of them hid from `mask` is masked in what was read. The
+/// text is masked before it is read as well, since a secret that is JSON
+/// itself is no longer one value then.
 fn indented(text: &str, mask: &Mask) -> Option<String> {
     if !text.trim_start().starts_with(['{', '[']) {
         return None;
     }
-    let value = serde_json::from_str(text).ok()?;
-    serde_json::to_string_pretty(&mask.apply_json(value)).ok()
+    let pretty = |text: &str| {
+        let value = serde_json::from_str(text).ok()?;
+        serde_json::to_string_pretty(&mask.apply_json(value)).ok()
+    };
+    pretty(text).or_else(|| {
+        let quoted = pretty(&bare_masks_quoted(text)?)?;
+        let (open, close) = (format!("\"{QUOTED}"), format!("{QUOTED}\""));
+        Some(quoted.replace(&open, "").replace(&close, ""))
+    })
+}
+
+/// Stands inside the quotes [`bare_masks_quoted`] adds, to find them again.
+/// Unicode keeps it out of text.
+const QUOTED: char = '\u{fdd0}';
+
+/// `text` with quotes around each value outside a string that has the mask
+/// in it, such as a masked number, so that it can be read as JSON. `None`
+/// when there is none.
+fn bare_masks_quoted(text: &str) -> Option<String> {
+    let mut out = String::with_capacity(text.len());
+    let (mut rest, mut any) = (text, false);
+    while !rest.is_empty() {
+        let around = |c: char| c.is_whitespace() || "{}[],:\"".contains(c);
+        let (value, after) = rest.split_at(rest.find(around).unwrap_or(rest.len()));
+        if value.contains(SECRET_MASK) {
+            any = true;
+            out.extend(['"', QUOTED]);
+            out.push_str(value);
+            out.extend([QUOTED, '"']);
+        } else {
+            out.push_str(value);
+        }
+        // Then a whole string, or the one character.
+        let len = match after.strip_prefix('"') {
+            Some(string) => 1 + string_end(string),
+            None => after.chars().next().map_or(0, char::len_utf8),
+        };
+        out.push_str(&after[..len]);
+        rest = &after[len..];
+    }
+    any.then_some(out)
+}
+
+/// Where the string `text` starts inside of ends, its closing quote
+/// included.
+fn string_end(text: &str) -> usize {
+    let mut escaped = false;
+    let closes = |c: char| {
+        let closes = c == '"' && !escaped;
+        escaped = c == '\\' && !escaped;
+        closes
+    };
+    text.find(closes).map_or(text.len(), |at| at + 1)
 }
 
 /// A failure's rows, made once, and where each row on the screen starts in
@@ -514,7 +567,6 @@ mod tests {
     use crate::http::{Failure, RawResponse};
     use crossterm::event::{KeyEvent, MouseEvent};
     use postui_core::model::Method;
-    use postui_core::prepare::{SECRET_MASK, SentHeader};
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::style::{Color, Modifier};
@@ -732,6 +784,55 @@ mod tests {
         // A 200 that failed is not marked as one that passed.
         let shown = screen(&mut view(), &Failures::new(vec![failed]), 100, 20);
         assert!(shown[2].starts_with("▌  200  Health"), "{shown:?}");
+    }
+
+    /// The body rows of a response of `bytes`, with `secrets` masked.
+    fn masked_body(bytes: &str, secrets: &[&str]) -> Vec<String> {
+        let mask = Mask::new(secrets.iter().map(|secret| secret.to_string()));
+        body(bytes.as_bytes(), &mask).into_iter().map(|row| row.text).collect()
+    }
+
+    /// Triage spec V2: JSON is indented also when what the mask hides is
+    /// outside a string, where the mask is no JSON. The mask shows as it
+    /// stands, without quotes the body never had.
+    #[test]
+    fn json_with_a_masked_number_is_indented() {
+        let bytes = r#"{"pin":123456,"a":[-99123456.5,"123456"],"b":"\\\" 123456"}"#;
+        assert_eq!(
+            masked_body(bytes, &["123456"]),
+            [
+                "{".to_string(),
+                format!("  \"pin\": {SECRET_MASK},"),
+                "  \"a\": [".to_string(),
+                format!("    -99{SECRET_MASK}.5,"),
+                format!("    \"{SECRET_MASK}\""),
+                "  ],".to_string(),
+                format!("  \"b\": \"\\\\\\\" {SECRET_MASK}\""),
+                "}".to_string(),
+            ]
+        );
+        // What isn't JSON with quotes there either shows as it came.
+        let cut = masked_body(r#"{"pin":123456,"a":"#, &["123456"]);
+        assert_eq!(cut, [format!("{{\"pin\":{SECRET_MASK},\"a\":")]);
+    }
+
+    /// A secret that is JSON itself is hidden whole: its values, taken one by
+    /// one, are no secrets the mask knows. One that JSON escapes is hidden
+    /// beside it.
+    #[test]
+    fn a_secret_that_is_json_is_not_shown() {
+        let secret = r#"{"user":"robot","key":"k3y/9"}"#;
+        let bytes = format!(r#"{{"creds":{secret},"path":"top\/secret","n":1}}"#);
+        assert_eq!(
+            masked_body(&bytes, &[secret, "top/secret"]),
+            [
+                "{".to_string(),
+                format!("  \"creds\": {SECRET_MASK},"),
+                format!("  \"path\": \"{SECRET_MASK}\","),
+                "  \"n\": 1".to_string(),
+                "}".to_string(),
+            ]
+        );
     }
 
     /// JSON is indented, its keys and numbers as they came. Other text keeps

@@ -320,7 +320,7 @@ pub(in crate::cli) async fn follow(done: Finished, again: Again, _host: &Host) -
     let (_, config, warnings) = Config::load(cfg!(target_os = "macos"));
     let clipboard = Clipboard::new(&config.ui);
     let mut triage = Triage::new(done, again);
-    triage.warn(&warnings);
+    triage.warn(&config, &warnings);
     at_keys(triage, &mut Tty { out: io::stdout() }, clipboard).await
 }
 
@@ -1257,26 +1257,46 @@ mod tests {
         assert!(!term.view.borrow().contains("newsecret"), "{}", term.view.borrow());
     }
 
-    /// A config that can't be read is the first note, as its `clipboard_cmd`
-    /// isn't used.
+    /// A config warning is the first note when a copy goes somewhere else for
+    /// it, whatever other warnings come before; any other leaves the line of
+    /// keys showing, on which nothing it is about matters.
     #[tokio::test]
-    async fn a_broken_config_is_the_first_note() {
+    async fn a_config_warning_about_the_clipboard_is_the_first_note() {
         let server = MockServer::start().await;
         for name in ["a", "b"] {
             answer(&server, name, &[status(500)]).await;
         }
         let dir = project(&server.uri());
-        put_file(dir.path(), "config/config.toml", "clipboard_cmd = [oldsecret");
-        let (_, _, warnings) = Config::load_from(Config::at(dir.path().join("config")), false);
-        let mut triage = ran(dir.path()).await;
-        triage.warn(&warnings);
-        let mut term = Fake::new([keys("xq")]);
-        at(triage, &mut term).await;
-        let shown = term.shown();
-        let lines: Vec<&str> = shown.split(&wiped()).collect();
-        assert!(lines[0].starts_with("\r\x1b[2Kcould not parse config.toml: "), "{shown:?}");
-        assert_eq!(lines[1], format!("{LINE}\r\n"));
-        assert!(!shown.contains("oldsecret"), "{shown:?}");
+        let (keys_file, theme) = (("keys.toml", "nope = ["), ("themes/t.toml", "nope = ["));
+        let config = |text| ("config.toml", text);
+        #[rustfmt::skip]
+        let table = [
+            (vec![keys_file],                                    LINE),
+            (vec![theme],                                        LINE),
+            (vec![config("theme = 5")],                          LINE),
+            (vec![config("clipboard_cmd = [oldsecret")],         "could not parse config.toml: "),
+            (vec![theme, config("clipboard_cmd = [oldsecret")],  "could not parse config.toml: "),
+            (vec![theme, config("clipboard_cmd = 5")],           "invalid value for \"clipboard_cmd\""),
+            (vec![config("theme = 5\nosc52_limit = \"x\"")],     "invalid value for \"osc52_limit\""),
+        ];
+        for (files, first) in table {
+            let at_config = tempfile::tempdir().unwrap();
+            for (file, text) in &files {
+                put_file(at_config.path(), file, text);
+            }
+            let (_, loaded, warnings) =
+                Config::load_from(Config::at(at_config.path().to_path_buf()), false);
+            assert!(!warnings.is_empty(), "{files:?}");
+            let mut triage = ran(dir.path()).await;
+            triage.warn(&loaded, &warnings);
+            let mut term = Fake::new([keys("xq")]);
+            at(triage, &mut term).await;
+            let shown = term.shown();
+            let lines: Vec<&str> = shown.split(&wiped()).collect();
+            assert!(lines[0].starts_with(&format!("\r\x1b[2K{first}")), "{files:?}: {shown:?}");
+            assert_eq!(lines[1], format!("{LINE}\r\n"));
+            assert!(!shown.contains("oldsecret"), "{shown:?}");
+        }
     }
 
     /// Triage spec C4: the line says how a copy went.

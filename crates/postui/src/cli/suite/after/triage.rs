@@ -13,6 +13,7 @@ use crate::cli::suite::{
     send_chosen,
 };
 use crate::clipboard::{Clipboard, CopyResult};
+use crate::config::Loaded;
 use crate::http::Failure;
 use std::future::Future;
 use std::process::ExitCode;
@@ -152,11 +153,16 @@ impl Triage {
         Failed { name: name.unwrap_or_default(), result, exchange: None }
     }
 
-    /// Has the first of `warnings`, from reading the user's config, as the
-    /// first note: a setting that isn't read, such as `clipboard_cmd`,
-    /// changes where a copy goes.
-    pub(super) fn warn(&mut self, warnings: &[String]) {
-        self.failures.note = warnings.first().map(|warning| self.first_line(warning));
+    /// Has what is wrong with the user's `config` as the first note, if a
+    /// copy goes somewhere else for it: the file wasn't read, or one of
+    /// `warnings`, from loading it, names a clipboard setting. Any other
+    /// warning would cover the line of keys for nothing.
+    pub(super) fn warn(&mut self, config: &Loaded, warnings: &[String]) {
+        let clipboard = |warning: &&String| {
+            ["clipboard_cmd", "osc52_limit"].iter().any(|setting| warning.contains(setting))
+        };
+        let warning = config.config_error.as_ref().or_else(|| warnings.iter().find(clipboard));
+        self.failures.note = warning.map(|warning| self.first_line(warning));
     }
 
     /// Notes that something, `what`, failed, and the first line of `why`.
