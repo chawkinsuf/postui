@@ -188,6 +188,7 @@ mod tests {
             error: None,
             failure: None,
             checks: Vec::new(),
+            error_text: None,
         }
     }
 

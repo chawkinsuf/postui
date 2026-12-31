@@ -3,8 +3,9 @@
 //! caller allows (suite compare spec 2026-12-20 §6). An ordinary run drives
 //! one; a compare run drives two, each at its own pace.
 
+use super::excerpt::error_text;
 use super::{SuiteResult, evaluate};
-use crate::cli::checks::shown;
+use crate::cli::checks::{shown, status_failed};
 use crate::cli::run::{Session, prepare_one, refused, shown_url};
 use crate::http::{Failure, RawResponse, SendError, send_raw};
 use postui_core::checks::{Outcome, Timing};
@@ -39,9 +40,9 @@ pub(super) enum Step {
     Landed(Box<Landed>),
 }
 
-/// What a send gives back: its status, times, size, checks and, when the
-/// side keeps responses, the response; or why nothing came back, unmasked.
-type Sent = Result<(u16, Timing, usize, Vec<Outcome>, Option<Kept>), SendError>;
+/// What a send gives back: its status, times, size, checks and the response;
+/// or why nothing came back, unmasked.
+type Sent = Result<(u16, Timing, usize, Vec<Outcome>, Kept), SendError>;
 
 /// One side's queue: what it has started, what is in flight, and the
 /// warnings its prepares gave.
@@ -62,8 +63,9 @@ pub(super) struct SideRun {
 }
 
 impl SideRun {
-    /// A side that runs `slugs` against the session `s`; `keep` keeps each
-    /// response for comparing.
+    /// A side that runs `slugs` against the session `s`. `keep` is a compare
+    /// run's: each response is kept for comparing. Without it, a result its
+    /// status failed has its `error_text`.
     pub(super) fn new(s: Session, slugs: Arc<[String]>, show_secrets: bool, keep: bool) -> SideRun {
         let limit = s.project.meta().jq_limit();
         SideRun {
@@ -118,6 +120,7 @@ impl SideRun {
             error: None,
             failure: None,
             checks: Vec::new(),
+            error_text: None,
         };
         let s = &mut self.s;
         let compare = match prepare_one(s, slug) {
@@ -146,20 +149,19 @@ impl SideRun {
                 // so the next can be prepared while it runs.
                 let client = s.clients.for_request(&request).clone();
                 let (checks, compare) = (read.checks, read.compare);
-                let (limit, keep) = (self.limit, self.keep);
+                let limit = self.limit;
                 self.flight.spawn(async move {
                     let sent = match send_raw(&client, &request).await {
                         Ok(raw) => {
                             let RawResponse { status, headers, bytes, ttfb, elapsed, .. } = raw;
                             let size = bytes.len();
                             let timing = Timing::of(ttfb, elapsed);
-                            // Shared, so keeping the body for comparing
-                            // costs no copy.
+                            // Shared, so giving the body back costs no copy.
                             let body = Arc::new(bytes);
                             let outcomes =
                                 evaluate(checks, status, timing, limit, Arc::clone(&body)).await;
-                            let kept = keep.then_some(Kept { status, headers, body });
-                            Ok((status, timing, size, outcomes, kept))
+                            let response = Kept { status, headers, body };
+                            Ok((status, timing, size, outcomes, response))
                         }
                         Err(e) => Err(e),
                     };
@@ -188,7 +190,11 @@ impl SideRun {
                 result.elapsed_ms = Some(timing.elapsed_ms);
                 result.size = Some(size);
                 result.checks = shown(&outcomes, &self.s.mask);
-                kept = response;
+                if self.keep {
+                    kept = Some(response);
+                } else if status_failed(status, &result.checks) {
+                    result.error_text = Some(error_text(&response.body, &self.s.mask));
+                }
             }
             Err(e) => result.fail(e.kind, self.s.mask.apply(&e.message)),
         }
@@ -211,6 +217,39 @@ mod tests {
     use super::*;
     use crate::cli::Global;
     use crate::cli::run::{RunOpts, session};
+
+    /// Triage spec §4: an ordinary run's result has what the server said when
+    /// its status failed; a compare run's has the response and no text.
+    #[tokio::test]
+    async fn only_an_ordinary_run_has_the_error_text() {
+        use wiremock::{Mock, MockServer, ResponseTemplate, matchers::any};
+        let server = MockServer::start().await;
+        Mock::given(any())
+            .respond_with(ResponseTemplate::new(500).set_body_string("no\n\nluck"))
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("requests/main")).unwrap();
+        std::fs::write(dir.path().join("project.toml"), "spaces = [\"main\"]\n").unwrap();
+        let request = format!("method = \"GET\"\nurl = \"{}\"\n", server.uri());
+        std::fs::write(dir.path().join("requests/main/a.toml"), request).unwrap();
+        let g = Global { project: Some(dir.path().to_str().unwrap().into()), json: false };
+        let opts = RunOpts {
+            env: None,
+            selects: vec![],
+            vars: vec![],
+            show_secrets: false,
+            timeout: Some(Duration::from_secs(30)),
+        };
+        for keep in [true, false] {
+            let slugs: Arc<[String]> = Arc::from(["main/a".to_string()]);
+            let mut side = SideRun::new(session(&g, &opts).unwrap(), slugs, false, keep);
+            side.start_next();
+            let landed = side.join_next().await.unwrap().unwrap();
+            let said = (!keep).then(|| vec!["no".to_string(), "luck".to_string()]);
+            assert_eq!((landed.result.error_text, landed.kept.is_some()), (said, keep));
+        }
+    }
 
     /// Spec §6: a side that keeps responses lands each one with its status,
     /// headers and body beside the result, and the request's own

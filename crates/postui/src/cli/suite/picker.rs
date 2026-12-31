@@ -2948,6 +2948,7 @@ mod tests {
             jobs,
             output: None,
             plain: false,
+            error_lines: None,
         };
         let line = rerun.command("postui").unwrap();
         assert!(line.contains("suite main/a main/a -p "), "{line}");
@@ -3053,6 +3054,7 @@ mod tests {
                 jobs,
                 output: None,
                 plain: false,
+                error_lines: None,
             };
             let line = rerun.command("postui").unwrap();
             let Command::Suite {

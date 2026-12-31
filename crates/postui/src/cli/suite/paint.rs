@@ -6,6 +6,7 @@
 
 use super::super::checks::{ShownCheck, failure_lines, status_check, total_failed};
 use super::super::out::count;
+use super::excerpt::wrapped;
 use super::outline::Line;
 use super::{Plan, SuiteResult};
 use crate::ui::{cells, ellipsize_start, graphemes, take_cells};
@@ -400,15 +401,20 @@ fn row_of(
 
 /// The lines under a final row, each indented 4 more than the row (`depth`
 /// levels in): a `!` row's message after its first line, or a sent row's
-/// `check failed:` lines.
-pub(super) fn under(state: &RowState, depth: usize) -> Vec<Seg> {
+/// `check failed:` lines and then what the server said, on `error_lines`
+/// rows at most (0: all) of a terminal `cols` wide.
+pub(super) fn under(state: &RowState, depth: usize, error_lines: usize, cols: usize) -> Vec<Seg> {
     let RowState::Done(r) = state else { return Vec::new() };
     let (skip, tone) = match r.status {
         None => (1, Tone::NotSent),
         Some(_) => (0, Tone::Bad),
     };
     let indent = " ".repeat(depth * 2 + 4);
-    r.under().iter().skip(skip).map(|l| seg(format!("{indent}{l}"), Some(tone), 0)).collect()
+    let why = r.under();
+    let why = why.iter().skip(skip).map(|l| seg(format!("{indent}{l}"), Some(tone), 0));
+    let said = r.error_text.as_deref().unwrap_or_default();
+    let said = wrapped(said, error_lines, cols.saturating_sub(indent.len()));
+    why.chain(said.iter().map(|l| plain(format!("{indent}{l}")))).collect()
 }
 
 /// The total row at the foot of the list (#369), bold: the times of the
@@ -554,6 +560,7 @@ mod tests {
             error: error.map(Into::into),
             failure: None,
             checks: Vec::new(),
+            error_text: None,
         }
     }
 
@@ -646,13 +653,14 @@ mod tests {
         assert_eq!(band.iter().find(|s| s.text == "200").unwrap().tone, Some(Tone::Ok));
         let done = row(&line, &state, 4);
         assert!(paint(&done, false).ends_with("  https://dev/users/42"), "{}", paint(&done, false));
+        let segs = under(&state, 1, 3, 80);
         let lines: Vec<String> =
-            under(&state, 1).iter().map(|s| paint(std::slice::from_ref(s), false)).collect();
+            segs.iter().map(|s| paint(std::slice::from_ref(s), false)).collect();
         assert_eq!(
             lines,
             ["      check failed: .a == 1 gave false", "      check failed: .b gave \"x\""]
         );
-        assert!(under(&state, 1).iter().all(|s| s.tone == Some(Tone::Bad)));
+        assert!(segs.iter().all(|s| s.tone == Some(Tone::Bad)));
         // A row that passed keeps its URL in the band.
         let ok = RowState::Done(result(Some(200), None));
         let band = band_row(&line, Some(&ok), 4, Instant::now(), 0);
@@ -888,8 +896,8 @@ mod tests {
         let r = row(&request(1, Some(Method::Get), "L"), &state, 1);
         assert!(paint(&r, false).ends_with("  a"));
         assert!(!paint(&r, false).contains('b'));
-        assert_eq!(under(&state, 1), [seg("      b", Some(Tone::NotSent), 0)]);
-        assert!(under(&RowState::Done(result(Some(200), None)), 1).is_empty());
+        assert_eq!(under(&state, 1, 3, 80), [seg("      b", Some(Tone::NotSent), 0)]);
+        assert!(under(&RowState::Done(result(Some(200), None)), 1, 3, 80).is_empty());
     }
 
     #[test]

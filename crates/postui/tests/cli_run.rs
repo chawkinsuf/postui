@@ -1822,6 +1822,102 @@ fn suite_text_puts_each_error_under_its_row() {
     assert!(text.contains("main/c-unresolved  {{bsae}}/x\n    unresolved: bsae\n"), "{text}");
 }
 
+/// Triage spec E1 to E7: a row its status failed has the start of the body
+/// under it, after its failed checks, and in the JSON's `error_body`; one
+/// that only another check failed, or that passed, has none. Masked.
+#[test]
+fn suite_shows_what_a_failure_said() {
+    let home = Home::new();
+    let server = Server::start();
+    let checked = |path: &str, checks: &str| format!("{}\n[checks]\n{checks}\n", get(path));
+    let echo = "method = \"POST\"\nurl = \"{{base}}/echo\"\nsubstitute_body = true\n\n\
+                [body]\ntype = \"json\"\ntext = '{\"t\": \"{{token}}\"}'\n\n\
+                [checks]\nstatus = 201\n";
+    let root = write_suite_project(
+        &home,
+        &server.base(),
+        &[
+            ("main/a-boom", &get("/boom")),
+            ("main/b-check", &checked("/ok", "jq = ['.id == 7']")),
+            ("main/c-expected", &checked("/boom", "status = 500")),
+            ("main/d-echo", echo),
+            ("main/e-trace", &get("/trace")),
+            ("main/f-unresolved", "method = \"GET\"\nurl = \"{{bsae}}/x\"\n"),
+        ],
+    );
+    let text = |more: &[&str]| {
+        let out = home.run(&[&["suite", "-p", s(&root)], more].concat());
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    // What is under each row, by its slug.
+    let under = |text: &str, slug: &str| -> Vec<String> {
+        let from = text.lines().skip_while(|l| !l.split_whitespace().any(|w| w == slug)).skip(1);
+        from.take_while(|l| l.starts_with("    ")).map(|l| l.trim_start().to_string()).collect()
+    };
+    let shown = text(&[]);
+    assert_eq!(under(&shown, "main/a-boom"), [r#"{ "error": "boom" }"#], "{shown}");
+    assert_eq!(under(&shown, "main/b-check"), ["check failed: .id == 7 gave false"], "{shown}");
+    assert_eq!(under(&shown, "main/c-expected"), [""; 0], "{shown}");
+    let echoed = format!("{{\"t\": \"{MASK}\"}}");
+    assert_eq!(
+        under(&shown, "main/d-echo"),
+        ["check failed: status 200, expected 201", &echoed],
+        "{shown}"
+    );
+    let ten = under(&shown, "main/e-trace");
+    assert_eq!((ten.len(), ten[0].as_str(), ten[9].as_str()), (10, "line 1", "line 10…"));
+    assert_eq!(under(&shown, "main/f-unresolved"), ["unresolved: bsae"], "{shown}");
+
+    let all = text(&["--error-lines", "0"]);
+    let lines: Vec<String> = (1..=12).map(|n| format!("line {n}")).collect();
+    assert_eq!(under(&all, "main/e-trace"), lines, "{all}");
+    let one = text(&["--error-lines=1"]);
+    assert_eq!(under(&one, "main/e-trace"), ["line 1…"], "{one}");
+    assert_eq!(under(&one, "main/a-boom"), [r#"{ "error": "boom" }"#], "{one}");
+
+    // The JSON has the text's own lines, whatever `--error-lines` says.
+    for more in [&[][..], &["--error-lines", "1"]] {
+        let printed = text(&[&["--json"], more].concat());
+        assert!(!printed.contains(SECRET), "{printed}");
+        let v: serde_json::Value = serde_json::from_str(&printed).unwrap();
+        let said: Vec<&serde_json::Value> =
+            v["results"].as_array().unwrap().iter().map(|r| &r["error_body"]).collect();
+        let trace = ten.join("\n");
+        let want = serde_json::json!([r#"{ "error": "boom" }"#, null, null, echoed, trace, null]);
+        assert_eq!(serde_json::json!(said), want);
+        assert!(v["results"][1].as_object().unwrap().contains_key("error_body"), "{v}");
+    }
+}
+
+/// Triage spec §4: a compare run's output has none of it, in the text or
+/// the JSON.
+#[test]
+fn a_compare_run_has_no_error_bodies() {
+    let home = Home::new();
+    let server = Server::start();
+    let root = write_suite_project(&home, &server.base(), &[("main/boom", &get("/boom"))]);
+    let compared = ["suite", "-p", s(&root), "--compare", "exact"];
+    let out = home.run(&compared);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let text = String::from_utf8(out.stdout).unwrap();
+    // The heading, the sides' names, the row, a blank line, the totals.
+    let lines: Vec<&str> = text.lines().collect();
+    let [_, _, row, "", totals] = lines.as_slice() else { panic!("{text}") };
+    assert!(row.contains(" match ") && row.ends_with("  main/boom"), "{text}");
+    assert!(totals.starts_with("1 requests, 0 passed, 1 failed, "), "{text}");
+
+    let v = json(&home.run_json(&compared));
+    for side in v["results"][0]["sides"].as_array().unwrap() {
+        let mut keys: Vec<&str> = side.as_object().unwrap().keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            ["checks", "elapsed_ms", "error", "passed", "size", "status", "ttfb_ms", "url"]
+        );
+    }
+}
+
 #[test]
 fn suite_masks_a_secret_written_in_a_refused_request() {
     let home = Home::new();

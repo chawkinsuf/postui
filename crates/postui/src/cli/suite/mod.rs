@@ -8,6 +8,7 @@
 
 mod board;
 pub(super) mod compare;
+mod excerpt;
 mod last;
 mod live;
 mod outline;
@@ -39,6 +40,7 @@ use std::time::{Duration, Instant};
 use tokio::time::MissedTickBehavior;
 
 pub(super) use compare::{CompareLive, QuietCompare, compare_suite};
+pub(super) use excerpt::LIVE_LINES;
 pub(super) use last::Typed;
 pub(super) use live::{FileNote, Live};
 pub(super) use outline::{Line, Listed};
@@ -123,11 +125,14 @@ pub struct SuiteReport {
     /// only those that did.
     #[serde(skip)]
     cancelled: bool,
+    /// `--error-lines`, for the text.
+    #[serde(skip)]
+    error_lines: Option<usize>,
 }
 
 /// One request's outcome. `status`, `ttfb_ms`, `elapsed_ms` and `size` are
 /// `null` when nothing came back; `method` and `url` too when its file is
-/// broken. The JSON adds `passed` ([`SuiteResult::passed`]).
+/// broken. The JSON adds `error_body` and `passed` ([`results_json`]).
 #[derive(Clone, Serialize)]
 pub(super) struct SuiteResult {
     pub(super) request: String,
@@ -147,17 +152,29 @@ pub(super) struct SuiteResult {
     /// Each of its `[checks]`, in file order; empty for a request without
     /// any, or one never sent (suite checks spec §2.3).
     pub(super) checks: Vec<ShownCheck>,
+    /// The response's body as lines to show, whole and masked, when its
+    /// status is what failed ([`checks::status_failed`]); never in a compare
+    /// run. The JSON gives it cut, as `error_body`.
+    #[serde(skip)]
+    pub(super) error_text: Option<Vec<String>>,
 }
 
-/// `results` as the JSON gives them: each one's fields and `passed`.
+/// `results` as the JSON gives them: each one's fields, `error_body` and
+/// `passed`. `error_body` is the text's own cut, whatever `--error-lines`
+/// says (triage spec E6, E7).
 fn results_json<S: Serializer>(results: &[SuiteResult], s: S) -> Result<S::Ok, S::Error> {
     #[derive(Serialize)]
     struct Shown<'a> {
         #[serde(flatten)]
         result: &'a SuiteResult,
+        error_body: Option<String>,
         passed: bool,
     }
-    s.collect_seq(results.iter().map(|result| Shown { result, passed: result.passed() }))
+    s.collect_seq(results.iter().map(|result| Shown {
+        result,
+        error_body: result.error_text.as_ref().map(|text| excerpt::plain(text, None).join("\n")),
+        passed: result.passed(),
+    }))
 }
 
 #[derive(Serialize)]
@@ -198,7 +215,8 @@ impl SuiteResult {
     }
 
     /// What goes under the row: why nothing came back, else a
-    /// `check failed:` line for each check that failed.
+    /// `check failed:` line for each check that failed. An ordinary run has
+    /// the start of `error_text` after it.
     pub(super) fn under(&self) -> Vec<String> {
         let error = self.error.iter().flat_map(|e| e.lines().map(str::to_string));
         error.chain(failure_lines(&self.checks)).collect()
@@ -486,11 +504,18 @@ pub async fn suite(
         output_file: None,
         write_failed: false,
         cancelled,
+        error_lines: None,
     };
     Ok((report, side.s.mask))
 }
 
 impl SuiteReport {
+    /// Sets how many lines of an error body the text shows (`--error-lines`;
+    /// 0: all of them, `None`: the usual cut).
+    pub fn set_error_lines(&mut self, lines: Option<usize>) {
+        self.error_lines = lines;
+    }
+
     /// 1 when any request failed to prepare or send, or its status or a
     /// check failed it, or `-o` could not be written.
     pub fn status(&self) -> ExitCode {
@@ -521,8 +546,9 @@ impl SuiteReport {
 
     /// A heading (naming the jobs when more than one went at once), a row a
     /// request (status, time, method, slug, URL, size) with why nothing
-    /// came back or which checks failed under it, the total row (#369), the
-    /// totals, and where `-o` wrote it.
+    /// came back or which checks failed under it, then the start of a failed
+    /// status's body, the total row (#369), the totals, and where `-o` wrote
+    /// it.
     pub fn text(&self) -> String {
         let mut out = format!(
             "suite  environment {}  {}",
@@ -533,7 +559,11 @@ impl SuiteReport {
             out.push_str(&format!("  jobs {}", self.jobs));
         }
         out.push('\n');
-        let unders: Vec<String> = self.results.iter().map(|r| r.under().join("\n")).collect();
+        let under = |r: &SuiteResult| {
+            let said = r.error_text.as_deref().unwrap_or_default();
+            [r.under(), excerpt::plain(said, self.error_lines)].concat().join("\n")
+        };
+        let unders: Vec<String> = self.results.iter().map(under).collect();
         let mut rows: Vec<(Vec<String>, &str)> = self
             .results
             .iter()
@@ -900,6 +930,7 @@ mod tests {
             error: status.is_none().then(|| "refused".into()),
             failure: None,
             checks: Vec::new(),
+            error_text: None,
         };
         let report = |results: Vec<SuiteResult>| SuiteReport {
             environment: None,
@@ -912,6 +943,7 @@ mod tests {
             output_file: None,
             write_failed: false,
             cancelled: false,
+            error_lines: None,
         };
         let mut results = vec![
             result("main/a", Some(200), Some(1400)),

@@ -204,8 +204,27 @@ added up, then a line with the counts and how long the whole run took:
 ```
 
 `total of 5` says how many requests are in the sum, and it is just `total`
-when every request passed. There is no total row when none did. `--jobs N`
-(or `-j N`) runs N requests at
+when every request passed. There is no total row when none did.
+
+A request that failed on its status has the start of the response body under
+its row:
+
+```
+  ✗ GET    Get invoice by ID  500    2 ms    71 B  http://127.0.0.1:8080/v1/invoices/7
+      {"error": "relation \"invoices_v2\" does not exist", "trace": "abc123"}
+```
+
+JSON is put on one line. Other text keeps its lines, without the blank ones.
+At a terminal that is 3 lines at most, in plain text 10 lines and 1,000
+characters, and a cut ends in `…`. `--error-lines N` shows N lines instead,
+with no limit on characters, and `--error-lines 0` the whole body. An empty
+body says `(empty body)`, one that isn't text `(not text)`. Secrets are
+masked. A request that failed only another check has that check's line and no
+body. `--json` has the same text as plain text does, in each result's
+`error_body`, whatever `--error-lines` says. A compare run has none of this:
+it has `--details`.
+
+`--jobs N` (or `-j N`) runs N requests at
 once; the default is one at a time. Requests that depend on each other
 (create, then delete) may race when more than one runs at once. `-i` opens
 a picker for the environment, space, selector options and jobs before the

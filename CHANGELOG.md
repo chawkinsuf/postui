@@ -75,6 +75,10 @@ change the project file format.
   them did. The time on the last line is still how long the whole run took.
   The plain text has the row too, and the JSON has the sum as
   `totals.passed_ms`.
+- `postui suite` shows what the server said under a request whose status
+  failed: the start of the response body, secrets masked. `--error-lines N`
+  sets how many lines, 0 for all of it. The JSON has the text as each
+  result's `error_body`. A compare run doesn't change.
 - The agent skill has a recipe for working through the failures of a
   compare run, from a report you saved with `-o` to a last full run. It has
   the agent ask you before it leaves anything out of the comparison,

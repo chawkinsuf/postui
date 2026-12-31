@@ -434,7 +434,9 @@ postui suite [<name>...] [--space S]
 
   A result's `sides`, side A first, each hold that side's URL, status,
   times, size, error and checks as an ordinary suite result does, and
-  whether that side passed. `match` is `null` when a side had no response.
+  whether that side passed. An ordinary result's `error_body` isn't there: a
+  compare run shows no error bodies and refuses `--error-lines`. `match` is
+  `null` when a side had no response.
   Each difference has `kind` (`status`, `header`, `body`, `shape` or
   `skip`), `at` (the header name, the body path, `line N` for text, the
   skip entry, or `null`), `a` and `b` (the two values as short text,

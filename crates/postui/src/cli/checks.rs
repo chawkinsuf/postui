@@ -35,6 +35,12 @@ pub(super) fn passed(status: u16, checks: &[ShownCheck]) -> bool {
     postui_core::checks::passes(status, status_check(checks), all)
 }
 
+/// Whether the status itself fails: the status check says so, or there is
+/// none and it is 400 or more.
+pub(super) fn status_failed(status: u16, checks: &[ShownCheck]) -> bool {
+    !postui_core::checks::passes(status, status_check(checks), true)
+}
+
 /// One check's outcome, every string in it through the run's mask.
 #[derive(Clone, Debug)]
 pub(super) struct ShownCheck {
@@ -182,6 +188,20 @@ mod tests {
         // A status that passes and a filter that fails.
         assert!(!passed(200, &checked(&[200], &[".ok"], 200, r#"{"ok":false}"#)));
         assert!(passed(200, &checked(&[200], &[".ok"], 200, r#"{"ok":true}"#)));
+    }
+
+    /// Triage spec E1, E2: whether the status is what failed, by the status
+    /// check when there is one; a jq check's failure is not the status's.
+    #[test]
+    fn a_status_fails_by_its_check_or_the_400_rule() {
+        assert!(status_failed(500, &[]));
+        assert!(status_failed(400, &[]));
+        assert!(!status_failed(399, &[]));
+        assert!(!status_failed(500, &checked(&[500], &[], 500, "")));
+        assert!(status_failed(200, &checked(&[201], &[], 200, "")));
+        assert!(!status_failed(200, &checked(&[], &[".ok"], 200, "{}")));
+        assert!(!status_failed(404, &checked(&[404], &[".ok"], 404, "{}")));
+        assert!(status_failed(404, &checked(&[], &[".ok"], 404, r#"{"ok":true}"#)));
     }
 
     /// §2.3's JSON: the status check's object and a jq check's, in file

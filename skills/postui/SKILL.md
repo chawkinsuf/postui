@@ -56,7 +56,7 @@ text; add `--json` only when a script needs to parse it.
 postui run <request> [--env E] [--select SELECTOR=OPTION]... [--var NAME=VALUE]...
                      [--jq F | --view[=NAME]] [-o FILE] [-i | -v] [--dry-run] [--timeout SECS]
 postui suite [<name>...] [--space S] [--env E] [--select SELECTOR=OPTION]... [--var NAME=VALUE]...
-             [-j N] [--plain] [-o FILE] [--timeout SECS]
+             [-j N] [--plain] [--error-lines N] [-o FILE] [--timeout SECS]
 ```
 
 - A name is a full slug (`main/orders/list`), a path inside a space
@@ -113,6 +113,13 @@ postui suite [<name>...] [--space S] [--env E] [--select SELECTOR=OPTION]... [--
   when there's no terminal; pass `--plain` if your shell runs under a
   pseudo-terminal. Don't use `-i` (it opens a picker for a person). Use
   `--jobs N` (N at once) only when the requests don't depend on each other.
+- When a request's status is what failed, `suite` prints the start of the
+  response body under its row, secrets masked: at most 10 lines and 1,000
+  characters, a cut ending in `…`. Read it before you send the request again
+  with `run`. `--error-lines N` prints N lines, 0 the whole body. The JSON
+  has the same text in each result's `error_body` (always the default cut),
+  `null` for a request that passed, had no response, or failed only another
+  check.
 - `suite --against E` or `--compare exact|shape` is a compare run: every
   request goes to two sides at once (two environments, or one with
   different selections or variables), and a request fails unless both

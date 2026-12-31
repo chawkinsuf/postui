@@ -94,6 +94,9 @@ pub enum Command {
         jobs: usize,
         /// `--plain`: the plain text even at a terminal.
         plain: bool,
+        /// `--error-lines`: how many lines of an error body go under a
+        /// failed row, 0 for all of them; `None` when not given.
+        error_lines: Option<usize>,
         /// `-i/--interactive`: pick the environment, space, selector options
         /// and jobs first.
         interactive: bool,
@@ -323,7 +326,7 @@ usage: postui suite [<name>...] [--space <space>]
                     [--select-a …]... [--select-b …]...
                     [--var-a …]... [--var-b …]...
                     [--speed factor|diff|both|none]
-                    [-j <n>] [-i] [--plain]
+                    [-j <n>] [-i] [--plain] [--error-lines <n>]
                     [-o <file>] [--timeout <secs>] [--show-secrets] [--json]
 
 Sends every request of the project (of one space, or only what is named) in
@@ -338,8 +341,9 @@ When a name matches nothing, or more than one thing, nothing is sent.
 
 A request that can't be read or prepared is reported and the suite goes on.
 A request fails on a status of 400 or more, or on its [checks] (status, time
-limits, jq filters; a status check replaces the 400 rule). Nothing is
-written to the project, except that -i keeps its picks for the next -i. Each
+limits, jq filters; a status check replaces the 400 rule). When its status is
+what failed, the start of the response body is under it. Nothing is written
+to the project, except that -i keeps its picks for the next -i. Each
 secret's exact value is masked in everything printed; a value the server
 transforms is not. Exits 1 when any request failed.
 
@@ -403,6 +407,11 @@ failed again, name them:
                             here is what is sent. The run then starts with
                             the command that does the same again without -i
   --plain                   plain text even at a terminal
+  --error-lines <n>         how many lines of the response body to show under
+                            a request whose status failed (default: 3 at a
+                            terminal; in plain text 10, and at most 1,000
+                            characters); 0: all of it. --json ignores it, and
+                            a compare run doesn't take it
   -o, --output <file>       also write the report to <file>: the plain text,
                             or the JSON with --json
   --timeout <secs>          give up on a request if its response hasn't
@@ -572,7 +581,7 @@ const SPECS: [Spec; 13] = [
     Spec { name: "run",      flags: &["--project", "--json", "--env", "--select", "--var", "--show-secrets", "--timeout", "--jq", "--view", "--output", "--dry-run", "--include", "--verbose"], positional: Some(Positional::Request), usage: RUN_USAGE },
     Spec { name: "suite",    flags: &["--project", "--json", "--space", "--env", "--select", "--var", "--show-secrets", "--timeout", "--output", "--jobs", "--interactive", "--plain",
                                       "--against", "--compare", "--select-a", "--select-b", "--var-a", "--var-b", "--speed", "--details",
-                                      "--details-limit"],                                                                                                                                       positional: Some(Positional::Requests), usage: SUITE_USAGE },
+                                      "--details-limit", "--error-lines"],                                                                                                                      positional: Some(Positional::Requests), usage: SUITE_USAGE },
     Spec { name: "edit begin",  flags: &["--project", "--json", "--note"],                                                                                                                      positional: None,                      usage: EDIT_BEGIN_USAGE },
     Spec { name: "edit end",    flags: &["--project", "--json", "--force"],                                                                                                                     positional: None,                      usage: EDIT_END_USAGE },
     Spec { name: "edit status", flags: &["--project", "--json"],                                                                                                                                positional: None,                      usage: EDIT_STATUS_USAGE },
@@ -689,6 +698,7 @@ pub fn parse(args: &[OsString]) -> Result<Parsed, String> {
                     .collect::<Result<_, _>>()?,
             }),
             opts,
+            error_lines: error_lines(options.error_lines.as_deref(), compare.is_some())?,
             compare,
             output: options.output.map(PathBuf::from),
             jobs: jobs(options.jobs.as_deref())?,
@@ -888,6 +898,19 @@ fn jobs(given: Option<&str>) -> Result<usize, String> {
     }
 }
 
+/// `--error-lines`, read: a whole number, `None` when not given. A `compare`
+/// run shows no error bodies, so there it is a mistake (triage spec E7).
+fn error_lines(given: Option<&str>, compare: bool) -> Result<Option<usize>, String> {
+    let Some(n) = given else { return Ok(None) };
+    if compare {
+        let wrong = "--error-lines is for a run of one side; a compare run has --details";
+        return Err(wrong.into());
+    }
+    n.parse().map(Some).map_err(|_| {
+        format!("--error-lines takes a whole number, 0 for the whole error, not '{n}'")
+    })
+}
+
 /// Every option a command line can carry, before the command picks its own.
 #[derive(Default)]
 struct Options {
@@ -927,6 +950,7 @@ struct Options {
     user: bool,
     into_project: bool,
     jobs: Option<String>,
+    error_lines: Option<String>,
     plain: bool,
     interactive: bool,
 }
@@ -1073,6 +1097,7 @@ fn scan(spec: &Spec, args: &[&OsString]) -> Result<Options, String> {
             "--timeout" => &mut o.timeout,
             "--note" => &mut o.note,
             "--jobs" => &mut o.jobs,
+            "--error-lines" => &mut o.error_lines,
             _ => &mut o.name,
         };
         if slot.is_some() {
@@ -1116,7 +1141,18 @@ pub async fn run(cmd: Command) -> ExitCode {
                 Err(e) => out::fail(&e, g.json),
             }
         }
-        Command::Suite { g, which, opts, compare, output, jobs, plain, interactive, typed } => {
+        Command::Suite {
+            g,
+            which,
+            opts,
+            compare,
+            output,
+            jobs,
+            plain,
+            error_lines,
+            interactive,
+            typed,
+        } => {
             use std::io::IsTerminal;
             // Lossy: a value that isn't UTF-8 is still set, and isn't `dumb`.
             let env = |name: &str| std::env::var_os(name).map(|v| v.to_string_lossy().into_owned());
@@ -1155,6 +1191,7 @@ pub async fn run(cmd: Command) -> ExitCode {
                     jobs,
                     output,
                     plain,
+                    error_lines,
                 };
                 print_rerun(&rerun);
             }
@@ -1173,13 +1210,17 @@ pub async fn run(cmd: Command) -> ExitCode {
                 };
             }
             if let suite::Mode::Live { color } = mode {
-                return live_suite(&g, &which, &opts, output.as_deref(), jobs, color).await;
+                let output = output.as_deref();
+                return live_suite(&g, &which, &opts, output, jobs, error_lines, color).await;
             }
             // JSON, or the plain text: printed once at the end, as before
             // the live view (spec 2026-11-13 §4).
             let watch = &mut suite::Quiet;
             match suite::suite(&g, &which, &opts, jobs, watch, std::future::pending()).await {
-                Ok((report, mask)) => print_report(report, &mask, g.json, output.as_deref()),
+                Ok((mut report, mask)) => {
+                    report.set_error_lines(error_lines);
+                    print_report(report, &mask, g.json, output.as_deref())
+                }
                 Err(e) => out::fail(&e, g.json),
             }
         }
@@ -1268,14 +1309,17 @@ async fn live_suite(
     opts: &RunOpts,
     output: Option<&std::path::Path>,
     jobs: usize,
+    error_lines: Option<usize>,
     color: bool,
 ) -> ExitCode {
-    let mut live = suite::Live::new(std::io::stdout(), color, terminal_size());
+    let live_lines = error_lines.unwrap_or(suite::LIVE_LINES);
+    let mut live = suite::Live::new(std::io::stdout(), color, terminal_size(), live_lines);
     let cancel = ctrl_c_cancels().await;
     let (mut report, mask) = match suite::suite(g, which, opts, jobs, &mut live, cancel).await {
         Ok(done) => done,
         Err(e) => return out::fail(&e, g.json),
     };
+    report.set_error_lines(error_lines);
     let note = live_output(&mut report, &mask, output);
     live.finish(&report, note);
     live_status(&report)
@@ -1844,6 +1888,34 @@ mod tests {
                 format!("--details-limit takes a whole number, 0 for no limit, not '{n}'")
             );
         }
+    }
+
+    /// Triage spec E7: `--error-lines` is a whole number, not given unless
+    /// typed, and is refused with a compare run. `--json` ignores it.
+    #[test]
+    fn suite_error_lines_flag() {
+        let lines = |more: &[&str]| match command(&[&["suite"], more].concat()) {
+            Command::Suite { error_lines, .. } => error_lines,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(lines(&[]), None);
+        assert_eq!(lines(&["--error-lines", "0"]), Some(0));
+        assert_eq!(lines(&["--error-lines=12", "--json"]), Some(12));
+        assert_eq!(lines(&["-i", "--error-lines", "1"]), Some(1));
+        let err = |more: &[&str]| parsed(&[&["suite"], more].concat()).unwrap_err();
+        for n in ["x", "-1", "1.5"] {
+            assert_eq!(
+                err(&["--error-lines", n]),
+                format!("--error-lines takes a whole number, 0 for the whole error, not '{n}'")
+            );
+        }
+        assert_eq!(err(&["--error-lines"]), "--error-lines needs a value");
+        let compare = "--error-lines is for a run of one side; a compare run has --details";
+        assert_eq!(err(&["--compare", "exact", "--error-lines", "1"]), compare);
+        assert_eq!(err(&["--against", "v2", "--error-lines", "x"]), compare);
+        assert_eq!(err(&["-i", "--against", "v2", "--error-lines", "1"]), compare);
+        let run = parsed(&["run", "a", "--error-lines", "1"]).unwrap_err();
+        assert_eq!(run, "unknown option '--error-lines'");
     }
 
     #[test]
