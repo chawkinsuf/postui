@@ -20,15 +20,15 @@ pub(in crate::cli) enum Line {
 }
 
 /// A request as the listing gives it: its slug, method and display name.
-pub(super) struct Listed {
+pub(in crate::cli) struct Listed {
     pub slug: String,
     pub method: Option<Method>,
     pub name: String,
 }
 
 /// A space's requests in sidebar order: its slug, display name and
-/// requests.
-pub(super) struct SpaceRequests {
+/// requests. As visible as [`super::Chosen`], which holds them.
+pub(in crate::cli) struct SpaceRequests {
     pub slug: String,
     pub name: String,
     pub requests: Vec<Listed>,

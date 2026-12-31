@@ -4,7 +4,7 @@
 //! project is opened read-only ([`open`]), so nothing here can write (R16).
 
 use super::out::{count, fields, rel, table, table_under};
-use super::{CliError, Global, target};
+use super::{CliError, Global, names, target};
 use indexmap::IndexMap;
 use postui_core::model::Method;
 use postui_core::prepare::SECRET_MASK;
@@ -339,15 +339,13 @@ pub(super) fn displayed(project: &Project, space: &str) -> Vec<String> {
     )
 }
 
-/// The spaces a `--space` names: that one, or every space in project order
-/// when `None`. A space the project doesn't have is the error.
+/// The spaces a `--space` names, by slug or display name: that one, or every
+/// space in project order when `None`. A space the project doesn't have is
+/// the error.
 pub(super) fn spaces_of(project: &Project, space: Option<&str>) -> Result<Vec<String>, CliError> {
     match space {
         None => Ok(project.spaces().to_vec()),
-        Some(wanted) if project.spaces().iter().any(|s| s == wanted) => {
-            Ok(vec![wanted.to_string()])
-        }
-        Some(wanted) => Err(no_such_space(wanted)),
+        Some(wanted) => Ok(vec![names::space(project, wanted)?]),
     }
 }
 

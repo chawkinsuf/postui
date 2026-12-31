@@ -24,6 +24,7 @@ use super::last::{self, Start, Typed};
 use super::live::{put, wipe};
 use super::paint::{Seg, Tone, fit, pad_right, paint, printable, width};
 use super::{Which, chosen};
+use crate::cli::names;
 use crate::cli::read::{displayed, match_env, no_such_space};
 use crate::cli::run::{RunOpts, Session, session};
 use crate::cli::{CliError, Global};
@@ -932,8 +933,9 @@ fn form_of(
         postui_core::project::Error::Parse { file, error } => CliError::at(error, root.join(file)),
         other => CliError::at(other.to_string(), root.join(SUITE_TOML)),
     })?;
+    let space = space.map(|space| names::space(&s.project, space)).transpose()?;
     let catalog = Catalog::of(&mut s.project);
-    let start = last::start(last.as_ref(), typed, &catalog, space, opts, compare, jobs);
+    let start = last::start(last.as_ref(), typed, &catalog, space.as_deref(), opts, compare, jobs);
     // The run's check of `side`, as typed, in `env`, the environment it
     // starts in. The run's words call it "here", so one the command line
     // didn't give is named first.
@@ -973,8 +975,8 @@ struct Opened {
     s: Session,
 }
 
-/// [`form_of`] for the requests `which` picks. A name that is no request is
-/// the error, before the form shows.
+/// [`form_of`] for the requests `which` picks. A name that matches nothing,
+/// or several things, is the error, before the form shows.
 fn form_for(
     g: &Global,
     which: &Which,
@@ -983,21 +985,23 @@ fn form_for(
     jobs: usize,
     typed: Typed,
 ) -> Result<Opened, CliError> {
-    let mut opened = form_of(g, which.space(), opts, compare, jobs, typed)?;
-    if which.named() {
-        let (spaces, _) = chosen(&opened.s, which)?;
+    let mut opened = form_of(g, which.space.as_deref(), opts, compare, jobs, typed)?;
+    if !which.names.is_empty() {
+        let spaces = chosen(&opened.s, which)?.spaces;
         opened.form.only(spaces.iter().map(|space| space.requests.len()).sum());
     }
     Ok(opened)
 }
 
 /// What the run sends, and the space to keep for the next `-i`, given the
-/// form's `space`: the requests named on the command line stay what is
-/// sent, and the space kept stays the last run's.
+/// form's `space`. With names on the command line the form has no Space row:
+/// they stay what is sent, looked up where the command line said, and the
+/// space kept is its `--space`, else still the last run's.
 fn sent(which: &Which, space: Option<String>, start: &Start) -> (Which, Option<String>) {
-    match which {
-        Which::Named(_) => (which.clone(), start.space.clone()),
-        _ => (space.clone().map_or(Which::All, Which::Space), space),
+    if which.names.is_empty() {
+        (Which { space: space.clone(), names: Vec::new() }, space)
+    } else {
+        (which.clone(), start.space.clone())
     }
 }
 
@@ -1718,7 +1722,7 @@ mod tests {
             let opts = opts(None, selects);
             let g = &g;
             async move {
-                pick(g, &Which::All, &opts, None, 1, Typed::default(), false)
+                pick(g, &Which::default(), &opts, None, 1, Typed::default(), false)
                     .await
                     .err()
                     .unwrap()
@@ -2914,7 +2918,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let g = shop_after_a_compare_run(dir.path());
         let none = RunOpts { vars: Vec::new(), ..opts(None, &[]) };
-        let which = Which::Named(vec!["main/a".into(), "main/a".into()]);
+        let named = |space: Option<&str>, names: &[&str]| Which {
+            space: space.map(str::to_string),
+            names: names.iter().map(|name| name.to_string()).collect(),
+        };
+        let which = named(None, &["main/a", "main/a"]);
         let Opened { mut form, start, .. } =
             form_for(&g, &which, &none, None, 1, Typed::default()).unwrap();
         assert_eq!(value(&form, "Requests"), "1 named");
@@ -2945,9 +2953,41 @@ mod tests {
         let line = rerun.command("postui").unwrap();
         assert!(line.contains("suite main/a main/a -p "), "{line}");
 
-        let gone = Which::Named(vec!["main/gone".into()]);
-        let err = form_for(&g, &gone, &none, None, 1, Typed::default()).err().unwrap();
-        assert_eq!(err.message, "no request \"main/gone\"; postui requests lists them");
+        // Triage spec N2, N9: a typed `--space` is where the names are
+        // looked up, and the space kept. Its requests are counted.
+        let which = named(Some("MAIN"), &["main"]);
+        let Opened { form, start, .. } =
+            form_for(&g, &which, &none, None, 1, Typed::default()).unwrap();
+        assert_eq!(value(&form, "Requests"), "2 named");
+        let (space, ..) = form.picks(&start.opts, start.compare.as_ref());
+        assert_eq!(sent(&which, space, &start), (which, Some("main".into())));
+
+        let refused = |which: &Which| {
+            form_for(&g, which, &none, None, 1, Typed::default()).err().unwrap().message
+        };
+        assert_eq!(
+            refused(&named(None, &["main/gone"])),
+            "no request or folder \"main/gone\"; postui requests lists them"
+        );
+        assert_eq!(
+            refused(&named(Some("Admin"), &["main/a"])),
+            "no request or folder \"main/a\"; postui requests lists them"
+        );
+    }
+
+    /// Triage spec N9: a typed `--space` by its display name starts the form
+    /// on that space, and is the run's by its slug.
+    #[test]
+    fn a_space_typed_by_its_display_name_starts_the_form_there() {
+        let dir = tempfile::tempdir().unwrap();
+        shop(dir.path());
+        let g = Global { project: Some(dir.path().to_str().unwrap().into()), json: false };
+        let given = opts(None, &[]);
+        let form = |space: &str| form_of(&g, Some(space), &given, None, 1, Typed::default());
+        let Opened { form: opened, start, .. } = form("Admin").unwrap();
+        assert_eq!(value(&opened, "Space"), "Admin");
+        assert_eq!(opened.picks(&start.opts, None).0.as_deref(), Some("admin"));
+        assert_eq!(form("nope").err().unwrap().message, "no such space \"nope\" in this project");
     }
 
     /// Task #359: the command printed for what the form chose, pasted into a
@@ -2984,7 +3024,7 @@ mod tests {
         for compared in [true, false] {
             let (space, a, jobs, compare) = form.picks(&start.opts, start.compare.as_ref());
             assert_eq!(compare.is_some(), compared);
-            let which = space.map_or(Which::All, Which::Space);
+            let which = Which { space, names: Vec::new() };
             let rerun = super::super::Rerun {
                 g: &g,
                 which: &which,
@@ -3001,7 +3041,7 @@ mod tests {
             else {
                 panic!("{line}")
             };
-            assert_eq!((&g2, &which2, jobs2), (&g, &which, jobs), "{line}");
+            assert_eq!((&g2, &*which2, jobs2), (&g, &which, jobs), "{line}");
             assert_eq!(sorted(&opts), sorted(&a), "{line}");
             let side_b = |c: &CompareOpts| {
                 let details = (c.details, c.details_limit);

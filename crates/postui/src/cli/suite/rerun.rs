@@ -7,6 +7,7 @@
 
 use super::compare::{self, CompareOpts, DETAILS_LIMIT, Details, Speed};
 use super::{Which, set_up};
+use crate::cli::names::Target;
 use crate::cli::run::RunOpts;
 use crate::cli::{DEFAULT_TIMEOUT, Global};
 use postui_core::compare::Strictness;
@@ -35,40 +36,43 @@ impl Rerun<'_> {
     /// is masked unless `--show-secrets`, and a `--var` can give one, so the
     /// mask of that set-up says which texts to hide.
     pub(in crate::cli) fn command(&self, program: &str) -> Option<String> {
-        let s = match self.compare {
+        let (s, chosen) = match self.compare {
             Some(compare) => {
-                let ([a, _], _) = compare::set_up(self.g, self.which, self.opts, compare).ok()?;
-                a
+                let ([a, _], chosen) =
+                    compare::set_up(self.g, self.which, self.opts, compare).ok()?;
+                (a, chosen)
             }
-            None => set_up(self.g, self.which, self.opts).ok()?.0,
+            None => set_up(self.g, self.which, self.opts).ok()?,
         };
+        // Full slugs, which name the same things whatever is added to the
+        // project later (triage spec N8).
+        let names = chosen.targets.iter().map(Target::typed).collect();
+        let which = Which { space: chosen.space, names };
         // By declaration as well: the mask passes over a secret too short to
         // mask. Both sides read the one `variables.toml`.
         let vars = &s.project.variables().vars;
         let secret = |name: &str| vars.get(name).is_some_and(|v| v.secret);
-        Some(self.line(program, &|name, text| {
+        Some(self.line(program, &which, &|name, text| {
             !self.opts.show_secrets
                 && !text.is_empty()
                 && (name.is_some_and(secret) || s.mask.apply(text) != text)
         }))
     }
 
-    /// The command with the texts `hide` picks out left to the shell
-    /// ([`Words::text`]).
-    fn line(&self, program: &str, hide: Hide) -> String {
+    /// The command, naming what `which` does, with the texts `hide` picks
+    /// out left to the shell ([`Words::text`]).
+    fn line(&self, program: &str, which: &Which, hide: Hide) -> String {
         let mut words = Words { words: Vec::new(), variables: Vec::new(), hide };
         let program = words.text(None, program, "program");
         words.words.extend([program, "suite".to_string()]);
-        if let Which::Named(names) = self.which {
-            for name in names {
-                let name = words.text(None, name, "request");
-                words.words.push(name);
-            }
+        for name in &which.names {
+            let name = words.text(None, name, "request");
+            words.words.push(name);
         }
         if let Some(project) = &self.g.project {
             words.value("-p", project, "project");
         }
-        if let Some(space) = self.which.space() {
+        if let Some(space) = &which.space {
             words.value("--space", space, "space");
         }
         if let Some(env) = &self.opts.env {
@@ -269,7 +273,7 @@ mod tests {
             output: output.as_deref(),
             plain: *plain,
         };
-        rerun.line("postui", hide)
+        rerun.line("postui", which, hide)
     }
 
     fn line(args: &[&str]) -> String {
@@ -311,6 +315,7 @@ mod tests {
             &["--timeout", "0", "--plain", "--show-secrets", "-o", "out dir/r.txt"],
             &["--timeout", "5", "--json"],
             &["main/b", "main/users/get", "main/b", "--env", "dev"],
+            &["--space", "Back office", "Get invoice", "users/", "--env", "dev"],
             &["main/b", "--env", "v1", "--against", "v2", "--jobs", "2"],
             &["--env", "v1", "--against", "v2"],
             &["--env", "v1", "--against", "v1"],
@@ -518,7 +523,7 @@ mod tests {
             output: output.as_deref(),
             plain: *plain,
         };
-        let line = rerun.line("/s3/postui", &|_, text| text.contains("s3"));
+        let line = rerun.line("/s3/postui", which, &|_, text| text.contains("s3"));
         assert!(!line.contains("s3"), "{line}");
         let vars = [
             ("postui_program", "/s3/postui"),
@@ -557,7 +562,7 @@ mod tests {
             let Command::Suite { g, opts, compare, .. } = command(&args) else { panic!() };
             let rerun = Rerun {
                 g: &g,
-                which: &Which::All,
+                which: &Which::default(),
                 opts: &opts,
                 compare: compare.as_deref(),
                 jobs: 1,
@@ -576,6 +581,53 @@ mod tests {
         let ends = "--var pin=12 --var auth='Bearer hunter22' --output out/hunter22.txt \
                     --show-secrets";
         assert!(line.ends_with(ends), "{line}");
+    }
+
+    /// Triage spec N8: what was named is on the line by its full slug, a
+    /// folder with its `/` and the space by its slug, in an ordinary run and
+    /// a compare run.
+    #[test]
+    fn the_command_names_full_slugs() {
+        let dir = tempfile::tempdir().unwrap();
+        let put = |rel: &str, text: &str| {
+            let path = dir.path().join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        put(
+            "project.toml",
+            "spaces = [\"main\", \"admin\"]\n\n[space.admin]\nname = \"Back office\"\n",
+        );
+        put("variables.toml", "");
+        for space in ["main", "admin"] {
+            let get = "name = \"Get user\"\nmethod = \"GET\"\nurl = \"http://x\"\n";
+            put(&format!("requests/{space}/users/get.toml"), get);
+        }
+        let root = dir.path().to_str().unwrap();
+        let shown = |args: &[&str]| {
+            let args = [&["-p", root], args].concat();
+            let Command::Suite { g, which, opts, compare, .. } = command(&args) else { panic!() };
+            let (which, compare) = (&which, compare.as_deref());
+            let (jobs, output, plain) = (1, None, false);
+            let rerun = Rerun { g: &g, which, opts: &opts, compare, jobs, output, plain };
+            rerun.command("postui").unwrap().replace(&format!(" -p {root}"), "")
+        };
+        for compare in [&[][..], &["--compare", "exact"]] {
+            let shown = |args: &[&str]| shown(&[args, compare].concat());
+            let ends = compare.iter().map(|word| format!(" {word}")).collect::<String>();
+            assert_eq!(
+                shown(&["--space", "Back office", "Get user", "users"]),
+                format!("postui suite admin/users/get admin/users/ --space admin{ends}")
+            );
+            assert_eq!(
+                shown(&["Back office", "main/users/"]),
+                format!("postui suite admin main/users/{ends}")
+            );
+            assert_eq!(
+                shown(&["--space", "back office"]),
+                format!("postui suite --space admin{ends}")
+            );
+        }
     }
 
     /// A run that can't start gives no line, whichever side or check stops

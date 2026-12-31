@@ -9,6 +9,7 @@ mod check;
 mod checks;
 mod edit;
 pub mod mask;
+mod names;
 pub mod out;
 mod read;
 mod run;
@@ -78,8 +79,9 @@ pub enum Command {
     },
     Suite {
         g: Global,
-        /// `--space`, the requests named, or neither: all of them.
-        which: Which,
+        /// `--space` and the names: with neither, every request. Boxed, as
+        /// `compare` is, for clippy's `large_enum_variant`.
+        which: Box<Which>,
         /// Side A's, in a compare run.
         opts: RunOpts,
         /// `--against`/`--compare`: a compare run, its side B and what its
@@ -211,7 +213,7 @@ written, name, and file (relative to the root).
 
 ",
     project_flag!(),
-    "  --space <space>           only this space's requests
+    "  --space <space>           only this space's requests, by slug or name
 ",
     json_flag!()
 );
@@ -272,7 +274,8 @@ Sends one request and prints the response body, as curl does, but as text
 (-o writes its exact bytes, or with a filter the text, masked); -i adds the
 status and headers, -v the whole
 run. A status of 400 or more, a failed check, errors and warnings go to
-stderr. <request> is a slug as `postui requests` lists it. The request's
+stderr. <request> is a request's path as `postui requests` lists it, or its
+display name; a name that matches more than one is an error. The request's
 [checks] (status, time limits, jq filters) are evaluated; a status check
 replaces the 400 rule. Nothing is written to the project. Each secret's
 exact value is masked in everything printed; a value the server or a jq
@@ -311,7 +314,7 @@ fails.
 
 const SUITE_USAGE: &str = concat!(
     "\
-usage: postui suite [<request>... | --space <space>]
+usage: postui suite [<name>...] [--space <space>]
                     [-p <dir|name>] [--env <env>]
                     [--against <env>] [--compare exact|shape]
                     [--details none|summary|list|diff] [--details-limit <n>]
@@ -322,17 +325,22 @@ usage: postui suite [<request>... | --space <space>]
                     [-j <n>] [-i] [--plain]
                     [-o <file>] [--timeout <secs>] [--show-secrets] [--json]
 
-Sends every request of the project (of one space, or only the ones named) in
+Sends every request of the project (of one space, or only what is named) in
 sidebar order, one at a time unless --jobs asks for more, and prints each
 one's status and time, then the summed times of those that passed, the
-counts, and how long the run took. <request> is a slug as `postui requests`
-lists it; one named twice is sent once, and when one isn't in the project
-nothing is sent. A request that can't be read or prepared is reported
-and the suite goes on. A request fails on a status of 400 or more, or on its
-[checks] (status, time limits, jq filters; a status check replaces the 400
-rule). Nothing is written to the project, except that -i keeps its picks
-for the next -i. Each secret's exact value is masked in everything printed;
-a value the server transforms is not. Exits 1 when any request failed.
+counts, and how long the run took.
+
+<name> is a request, a folder or a space, by its path as `postui requests`
+lists it (a folder's can end in /) or by its display name. A folder sends
+every request in it and in its folders. A request named twice is sent once.
+When a name matches nothing, or more than one thing, nothing is sent.
+
+A request that can't be read or prepared is reported and the suite goes on.
+A request fails on a status of 400 or more, or on its [checks] (status, time
+limits, jq filters; a status check replaces the 400 rule). Nothing is
+written to the project, except that -i keeps its picks for the next -i. Each
+secret's exact value is masked in everything printed; a value the server
+transforms is not. Exits 1 when any request failed.
 
 With --against or --compare it is a compare run: every request is sent on
 two sides, A (--env) and B (--against, else A's environment), and fails
@@ -345,7 +353,8 @@ failed again, name them:
 
 ",
     project_flag!(),
-    "  --space <space>           only this space's requests
+    "  --space <space>           only this space's requests, by slug or name; a
+                            <name> is looked up in it
   --env <env>               the environment, by slug or name (default: the
                             one postui has open, else the first)
   --select <sel>=<opt>      pick an option of a selector for this run only;
@@ -389,8 +398,8 @@ failed again, name them:
                             and options for each side and a row for
                             --details. It starts from what the last -i run
                             used, kept in .postui/suite.toml; an option
-                            given here wins over that, and requests named
-                            here are the ones sent. The run then starts with
+                            given here wins over that, and what is named
+                            here is what is sent. The run then starts with
                             the command that does the same again without -i
   --plain                   plain text even at a terminal
   -o, --output <file>       also write the report to <file>: the plain text,
@@ -532,9 +541,9 @@ struct Spec {
 enum Positional {
     /// `init`'s directory (`~` expands).
     Dir,
-    /// `run`'s request slug.
+    /// `run`'s request, by path or display name.
     Request,
-    /// `suite`'s request slugs, as many as given.
+    /// `suite`'s requests, folders and spaces, as many as given.
     Requests,
     /// `vars`' variable or selector name.
     Name,
@@ -660,10 +669,7 @@ pub fn parse(args: &[OsString]) -> Result<Parsed, String> {
             g,
             env: options.env,
             show_secrets: options.show_secrets,
-            name: match options.positional.first() {
-                Some(name) => Some(name.to_str().ok_or("the name is not UTF-8")?.to_string()),
-                None => None,
-            },
+            name: options.positional.first().map(|name| utf8(name)).transpose()?,
         },
         "check" => Command::Check { g, env: options.env },
         "init" => Command::Init {
@@ -673,16 +679,14 @@ pub fn parse(args: &[OsString]) -> Result<Parsed, String> {
         },
         "suite" => Command::Suite {
             g,
-            which: match (options.space, options.positional.as_slice()) {
-                (Some(_), [_, ..]) => {
-                    return Err("--space and request names both pick what to send; give one".into());
-                }
-                (Some(space), []) => Which::Space(space),
-                (None, []) => Which::All,
-                (None, names) => {
-                    Which::Named(names.iter().map(|name| slug(name)).collect::<Result<_, _>>()?)
-                }
-            },
+            which: Box::new(Which {
+                space: options.space,
+                names: options
+                    .positional
+                    .iter()
+                    .map(|name| utf8(name))
+                    .collect::<Result<_, _>>()?,
+            }),
             opts,
             compare,
             output: options.output.map(PathBuf::from),
@@ -711,7 +715,7 @@ pub fn parse(args: &[OsString]) -> Result<Parsed, String> {
         }
         "skill show" => Command::SkillShow,
         _ => {
-            let request = slug(&positional("request")?)?;
+            let request = utf8(&positional("request")?)?;
             let output = options.output.map(PathBuf::from);
             if options.dry_run && output.is_some() {
                 return Err("-o needs a send; it can't go with --dry-run".into());
@@ -744,9 +748,9 @@ pub fn parse(args: &[OsString]) -> Result<Parsed, String> {
     }))
 }
 
-/// A request's slug as `run` and `suite` take it.
-fn slug(given: &OsStr) -> Result<String, String> {
-    given.to_str().map(str::to_string).ok_or("the request's slug is not UTF-8".to_string())
+/// A name as `run`, `suite` and `vars` take it.
+fn utf8(name: &OsStr) -> Result<String, String> {
+    name.to_str().map(str::to_string).ok_or("the name is not UTF-8".to_string())
 }
 
 /// The options `run` and `suite` share, with `--timeout` read: whole
@@ -968,7 +972,7 @@ fn scan(spec: &Spec, args: &[&OsString]) -> Result<Options, String> {
         if !spec.flags.contains(&flag) {
             return Err(format!("unknown option '{text}'"));
         }
-        // A name only after `=`, so the request slug after a bare `--view`
+        // A name only after `=`, so the request after a bare `--view`
         // is never read as one (as `--keydump[=BITS]`).
         if flag == "--view" {
             if o.view.is_some() {
@@ -1137,7 +1141,7 @@ pub async fn run(cmd: Command) -> ExitCode {
                     Err(e) => return out::fail(&e, g.json),
                 }
             } else {
-                (which, opts, jobs, compare)
+                (*which, opts, jobs, compare)
             };
             let mode = suite::mode(g.json, plain, stdout_tty, term.as_deref(), no_color.as_deref());
             if interactive {
@@ -1655,25 +1659,31 @@ mod tests {
         assert_eq!(run_parts(&["run", "a", "-i"]).2, Shown::Include);
     }
 
-    /// Task #366: `suite` takes any number of request names, anywhere on the
-    /// line, or `--space`, not both.
+    /// Task #366, triage spec N2: `suite` takes any number of names, anywhere
+    /// on the line, with `--space` or without.
     #[test]
-    fn suite_takes_request_names_or_a_space() {
+    fn suite_takes_names_and_a_space() {
         let which = |args: &[&str]| match command(args) {
-            Command::Suite { which, .. } => which,
+            Command::Suite { which, .. } => *which,
             other => panic!("{other:?}"),
         };
-        assert_eq!(which(&["suite"]), Which::All);
-        assert_eq!(which(&["suite", "--space", "admin"]), Which::Space("admin".into()));
+        let picks = |space: Option<&str>, names: &[&str]| Which {
+            space: space.map(str::to_string),
+            names: names.iter().map(|name| name.to_string()).collect(),
+        };
+        assert_eq!(which(&["suite"]), picks(None, &[]));
+        assert_eq!(which(&["suite", "--space", "admin"]), picks(Some("admin"), &[]));
         assert_eq!(
             which(&["suite", "main/b", "--env", "v1", "main/a", "-i", "--against", "v2"]),
-            Which::Named(vec!["main/b".into(), "main/a".into()])
+            picks(None, &["main/b", "main/a"])
+        );
+        assert_eq!(
+            which(&["suite", "users/", "--space", "main", "Get user"]),
+            picks(Some("main"), &["users/", "Get user"])
         );
         // An empty name (an unset shell variable in quotes) is a name, not
         // the whole project.
-        assert_eq!(which(&["suite", ""]), Which::Named(vec![String::new()]));
-        let both = "--space and request names both pick what to send; give one";
-        assert_eq!(parsed(&["suite", "main/a", "--space", "main"]).unwrap_err(), both);
+        assert_eq!(which(&["suite", ""]), picks(None, &[""]));
     }
 
     /// Suite last settings spec L3: `--jobs` and `--compare` come already

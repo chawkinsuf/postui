@@ -7,6 +7,7 @@
 use super::check::{declared, reason};
 use super::checks::{FIRST_FAILING_STATUS, ShownCheck, failure_lines, passed, shown, status_check};
 use super::mask::{self, Mask};
+use super::names::{self, Target, Unnamed};
 use super::out::{count, fields, rel, table};
 use super::read::{open, pick_env, warnings_text};
 use super::{CliError, Global, target};
@@ -165,12 +166,26 @@ fn changed_selections(
         .collect()
 }
 
-/// `slugs`, which name no request of the project, as the error `run` and
-/// `suite` both give.
-pub(super) fn no_such_requests(mask: &Mask, slugs: &[&str]) -> CliError {
-    let quoted: Vec<String> = slugs.iter().map(|slug| format!("\"{slug}\"")).collect();
-    let message = format!("no request {}; postui requests lists them", quoted.join(", "));
-    CliError::new(mask.apply(&message))
+/// The error for `name`, which names no request of the project.
+fn no_such_request(mask: &Mask, name: &str) -> CliError {
+    CliError::new(mask.apply(&format!("no request \"{name}\"; postui requests lists them")))
+}
+
+/// The slug of the request `name` names, found as `suite` finds it (triage
+/// spec N7). A folder or a space is the error: `run` sends one request.
+fn request_named(s: &Session, name: &str) -> Result<String, CliError> {
+    let what = match names::resolve(&s.project, s.project.spaces(), name) {
+        Ok(Target::Request(slug)) => return Ok(slug),
+        Ok(Target::Folder(_)) => "folder",
+        Ok(Target::Space(_)) => "space",
+        Err(Unnamed::Nothing) => return Err(no_such_request(&s.mask, name)),
+        Err(Unnamed::Several(several)) => {
+            return Err(names::names_several(&s.mask, name, &several, ""));
+        }
+    };
+    let message =
+        format!("\"{name}\" is a {what}; run sends one request (postui suite sends a {what})");
+    Err(CliError::new(s.mask.apply(&message)))
 }
 
 impl Session {
@@ -267,7 +282,7 @@ pub(super) fn prepare_one(
 ) -> Result<(HttpRequest, Prepared), CliError> {
     let file = storage::request_path(&s.root, slug);
     let Some(listing) = s.listed(slug) else {
-        return Err(no_such_requests(&s.mask, &[slug]));
+        return Err(no_such_request(&s.mask, slug));
     };
     if let Some(error) = &listing.broken {
         return Err(CliError::at(s.mask.apply(error), file));
@@ -599,26 +614,27 @@ fn filter_text(
     }
 }
 
-/// Runs request `slug` of the project `g` names. With `dry_run` it only
-/// prepares it; else it sends it, and `filter` filters the body and
+/// Runs the request `name` names of the project `g` does. With `dry_run` it
+/// only prepares it; else it sends it, and `filter` filters the body and
 /// `output` takes it to a file.
 pub async fn run(
     g: &Global,
-    slug: &str,
+    name: &str,
     opts: &RunOpts,
     filter: Option<&Filter>,
     output: Option<&Path>,
     dry_run: bool,
 ) -> Result<RunReport, CliError> {
     let mut s = session(g, opts)?;
-    // The request first: a slug that names none is the mistake to report.
-    let (read, prepared) = prepare_one(&mut s, slug)?;
-    s.check_vars(&[slug.to_string()], "the request's [variables] don't have it")?;
-    let file = storage::request_path(&s.root, slug);
-    let jq = filter.map(|f| filter_text(f, &read, slug, &file)).transpose()?;
+    // The request first: a name that names none is the mistake to report.
+    let slug = request_named(&s, name)?;
+    let (read, prepared) = prepare_one(&mut s, &slug)?;
+    s.check_vars(std::slice::from_ref(&slug), "the request's [variables] don't have it")?;
+    let file = storage::request_path(&s.root, &slug);
+    let jq = filter.map(|f| filter_text(f, &read, &slug, &file)).transpose()?;
     let jq = jq.as_deref();
     let mut report = RunReport {
-        request: slug.to_string(),
+        request: slug,
         file,
         environment: s.env.clone(),
         method: None,

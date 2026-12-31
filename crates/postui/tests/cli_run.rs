@@ -1476,23 +1476,182 @@ fn suite_sends_only_the_requests_named() {
     assert_eq!(v["named"], false);
 }
 
-/// Task #366: a name that is no request stops the run before anything is
-/// sent, in an ordinary run and a compare run, naming every such one.
+/// Task #366, triage spec N5: a name that matches nothing stops the run
+/// before anything is sent, in an ordinary run and a compare run, naming
+/// every such one.
 #[test]
 fn suite_sends_nothing_when_a_name_is_unknown() {
     let home = Home::new();
     let server = Server::start();
     let root = suite_project(&home, &server.base());
     for compare in [&[][..], &["--compare", "exact"]] {
-        let args = ["suite", "main/a-ok", "main/nope", "a-ok", "-p", s(&root)];
+        let args = ["suite", "main/a-ok", "main/nope", "nope-2", "-p", s(&root)];
         let out = home.run_json(&[&args[..], compare].concat());
         assert_eq!(out.status.code(), Some(2));
         assert_eq!(
             json(&out)["error"],
-            "no request \"main/nope\", \"a-ok\"; postui requests lists them"
+            "no request or folder \"main/nope\", \"nope-2\"; postui requests lists them"
         );
     }
     assert!(server.seen().is_empty(), "{:?}", server.seen());
+}
+
+/// [`suite_project`], with a folder `main/f` of two requests, one of them
+/// in a folder of its own, and the space admin called "Back office".
+fn folder_project(home: &Home, base: &str) -> PathBuf {
+    let root = suite_project(home, base);
+    let put = |rel: &str, text: &str| {
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    put("requests/main/f/one.toml", &format!("name = \"The first\"\n{}", get("/ok")));
+    put("requests/main/f/deep/two.toml", &format!("name = \"The second\"\n{}", get("/ok")));
+    let meta = std::fs::read_to_string(root.join("project.toml")).unwrap();
+    put("project.toml", &format!("{meta}\n[space.admin]\nname = \"Back office\"\n"));
+    root
+}
+
+/// Triage spec N1 to N3, N6: a folder sends what is in it and in its
+/// folders, by its path or the path inside its space, with `--space` or
+/// without; a request goes by its display name; each is sent once and in
+/// sidebar order, however it was named.
+#[test]
+fn suite_takes_folders_and_names() {
+    let home = Home::new();
+    let server = Server::start();
+    let root = folder_project(&home, &server.base());
+    let suite = |names: &[&str]| {
+        let sent = server.seen().len();
+        let out = home.run_json(&[&["suite"][..], names, &["-p", s(&root)]].concat());
+        assert_ok(&out, "suite of names");
+        let v = json(&out);
+        assert_eq!(v["named"], true, "{names:?}");
+        assert_eq!(server.seen().len() - sent, v["results"].as_array().unwrap().len(), "{names:?}");
+        (result_slugs(&v), v["space"].clone())
+    };
+    let none = serde_json::Value::Null;
+    let folder = ["main/f/one", "main/f/deep/two"].map(String::from).to_vec();
+    assert_eq!(suite(&["main/f"]), (folder.clone(), none.clone()));
+    assert_eq!(suite(&["f"]), (folder.clone(), none.clone()));
+    assert_eq!(suite(&["--space", "main", "f"]), (folder.clone(), "main".into()));
+    assert_eq!(suite(&["The second"]), (vec!["main/f/deep/two".into()], none.clone()));
+    // Out of order, and one of them named three ways.
+    let named = ["admin", "main/f/one", "The first", "main/f/", "a-ok"];
+    let all = ["main/a-ok", "main/f/one", "main/f/deep/two", "admin/x"].map(String::from);
+    assert_eq!(suite(&named), (all.to_vec(), none));
+}
+
+/// Triage spec N2: with `--space`, a name is looked up in that space only.
+#[test]
+fn suite_space_holds_the_names_to_it() {
+    let home = Home::new();
+    let server = Server::start();
+    let root = folder_project(&home, &server.base());
+    let out = home.run_json(&["suite", "--space", "admin", "main/a-ok", "-p", s(&root)]);
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(
+        json(&out)["error"],
+        "no request or folder \"main/a-ok\"; postui requests lists them"
+    );
+    assert!(server.seen().is_empty(), "{:?}", server.seen());
+}
+
+/// Triage spec N4: a name that matches more than one thing sends nothing,
+/// in an ordinary run and a compare run, and says what it matches.
+/// `--space` is one way to tell them apart.
+#[test]
+fn suite_name_that_matches_several_sends_nothing() {
+    let home = Home::new();
+    let server = Server::start();
+    let root = write_suite_project(
+        &home,
+        &server.base(),
+        &[("main/get", &get("/ok")), ("admin/get", &get("/missing"))],
+    );
+    for compare in [&[][..], &["--compare", "exact"]] {
+        let out = home.run_json(&[&["suite", "get", "-p", s(&root)][..], compare].concat());
+        assert_eq!(out.status.code(), Some(2));
+        assert_eq!(
+            json(&out)["error"],
+            "\"get\" names 2 things: main/get, admin/get; give one of those, or --space"
+        );
+    }
+    assert!(server.seen().is_empty(), "{:?}", server.seen());
+
+    let out = home.run_json(&["suite", "get", "--space", "main", "-p", s(&root)]);
+    assert_ok(&out, "suite get --space main");
+    assert_eq!(server.seen(), ["GET /ok"]);
+}
+
+/// Triage spec N7: `run` finds its request by the same rules, and reports
+/// it by its slug; a folder or a space is an error, as is a name that
+/// matches several. `run` has no `--space` to suggest.
+#[test]
+fn run_takes_a_name() {
+    let home = Home::new();
+    let server = Server::start();
+    let root = folder_project(&home, &server.base());
+    let out = send(&home, &root, "The first", &[]);
+    assert_ok(&out, "run by display name");
+    let v = json(&out);
+    assert_eq!(v["request"], "main/f/one");
+    assert_eq!(v["file"], s(&root.join("requests/main/f/one.toml")));
+    assert_eq!(server.seen(), ["GET /ok"]);
+
+    let refused = |name: &str| {
+        let out = send(&home, &root, name, &[]);
+        assert_eq!(out.status.code(), Some(2), "{name}");
+        json(&out)["error"].as_str().unwrap().to_string()
+    };
+    assert_eq!(
+        refused("main/f"),
+        "\"main/f\" is a folder; run sends one request (postui suite sends a folder)"
+    );
+    assert_eq!(
+        refused("Back office"),
+        "\"Back office\" is a space; run sends one request (postui suite sends a space)"
+    );
+    assert_eq!(refused("nope"), "no request \"nope\"; postui requests lists them");
+    std::fs::write(root.join("requests/admin/a-ok.toml"), get("/ok")).unwrap();
+    assert_eq!(
+        refused("a-ok"),
+        "\"a-ok\" names 2 things: main/a-ok, admin/a-ok; give one of those"
+    );
+    assert_eq!(server.seen().len(), 1, "nothing more was sent");
+}
+
+/// Triage spec N9: `--space` takes a space's display name, ignoring case
+/// too; the report gives its slug.
+#[test]
+fn space_takes_its_display_name() {
+    let home = Home::new();
+    let server = Server::start();
+    let root = suite_project(&home, &server.base());
+    let meta = std::fs::read_to_string(root.join("project.toml")).unwrap();
+    std::fs::write(
+        root.join("project.toml"),
+        format!("{meta}\n[space.admin]\nname = \"Admin\"\n\n[space.main]\nname = \"Front desk\"\n"),
+    )
+    .unwrap();
+    let out = home.run_json(&["suite", "--space", "Admin", "-p", s(&root)]);
+    assert_ok(&out, "suite --space Admin");
+    let v = json(&out);
+    assert_eq!((&v["space"], &v["named"]), (&"admin".into(), &false.into()));
+    assert_eq!(result_slugs(&v), ["admin/x"]);
+
+    let listed = |space: &str| {
+        let out = home.run_json(&["requests", "--space", space, "-p", s(&root)]);
+        assert_ok(&out, "requests --space");
+        json(&out)["requests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["space"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(listed("Admin"), ["admin"]);
+    assert_eq!(listed("front DESK"), ["main"; 5]);
 }
 
 /// Task #366: a full run's `--var` for one request's own `[variables]` is

@@ -1,5 +1,5 @@
-//! `postui suite`: every request of a project, of one space, or named on
-//! the command line ([`Which`]), sent in sidebar order, one at a time
+//! `postui suite`: every request of a project, of one space, or of what
+//! the command line names ([`Which`]), sent in sidebar order, one at a time
 //! unless `--jobs` asks for more at once, with its status and timing (spec
 //! 2026-10-28 §4 "Piece 2 — run"; spec 2026-11-13 §6). A request that can't
 //! be read or prepared is that request's result, and the suite goes on. The
@@ -18,9 +18,10 @@ mod side;
 
 use super::checks::{self, ShownCheck, failure_lines};
 use super::mask::Mask;
+use super::names::{self, Target, Unnamed};
 use super::out::{count, table_under};
 use super::read::{displayed, spaces_of, warnings_text};
-use super::run::{FAILED, RunOpts, Session, no_such_requests, session};
+use super::run::{FAILED, RunOpts, Session, session};
 use super::{CliError, Global};
 use crate::http::{ChecksRun, Failure, run_checks};
 use outline::{Listed, SpaceRequests, outline};
@@ -47,29 +48,17 @@ pub(super) use rerun::Rerun;
 /// gives a command it interrupted (spec 2026-11-13 §5.4).
 pub(super) const INTERRUPTED: u8 = 130;
 
-/// Which of the project's requests a run sends (task #366).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Which {
-    All,
-    /// `--space`: one space's, by its slug.
-    Space(String),
-    /// Those named on the command line, by slug, as typed. Each is sent
-    /// once and in sidebar order, whatever order and however often it was
-    /// named.
-    Named(Vec<String>),
-}
-
-impl Which {
-    fn space(&self) -> Option<&str> {
-        match self {
-            Which::Space(space) => Some(space),
-            Which::All | Which::Named(_) => None,
-        }
-    }
-
-    fn named(&self) -> bool {
-        matches!(self, Which::Named(_))
-    }
+/// Which of the project's requests a run sends, as typed on the command line
+/// (task #366; triage spec 2026-12-30 §3). [`chosen`] finds them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Which {
+    /// `--space`: one space's, by its slug or display name; every space's
+    /// without it. The names are looked up in it.
+    pub space: Option<String>,
+    /// The requests, folders and spaces named; with none, all there are.
+    /// Each request is sent once and in sidebar order, whatever order and
+    /// however often it was named.
+    pub names: Vec<String>,
 }
 
 /// Which output a run gets (spec 2026-11-13 §4).
@@ -330,39 +319,70 @@ fn nested(project: &Project, spaces: &[SpaceRequests]) -> Vec<outline::Line> {
 /// What `check_vars` says of a `--var` no request of the run has.
 const NOT_LOCAL: &str = "no request's [variables] has it";
 
-/// The requests `which` picks, by space, and the slugs whose `[variables]`
-/// a `--var` may be for. A name that is no request is the error. With names
-/// those slugs are the whole project's: a full run's command with names
-/// added still runs when a `--var` is for a request left out.
-fn chosen(s: &Session, which: &Which) -> Result<(Vec<SpaceRequests>, Vec<String>), CliError> {
-    let mut spaces = listing(&s.project, which.space())?;
-    let slugs = slugs_of(&spaces);
-    if let Which::Named(names) = which {
-        let missing: Vec<&str> =
-            names.iter().map(String::as_str).filter(|name| s.listed(name).is_none()).collect();
-        if !missing.is_empty() {
-            return Err(no_such_requests(&s.mask, &missing));
-        }
+/// What a [`Which`] picks of a project.
+pub(super) struct Chosen {
+    /// The requests to send, by space.
+    pub spaces: Vec<SpaceRequests>,
+    /// The slugs whose `[variables]` a `--var` may be for: every request's
+    /// of the space, or of the project. With names too: a full run's command
+    /// with names added still runs when a `--var` is for a request left out.
+    pub scope: Vec<String>,
+    /// `--space`, by its slug.
+    pub space: Option<String>,
+    /// What the names name, one each, in the order typed.
+    pub targets: Vec<Target>,
+}
+
+/// What `which` picks. A name that matches nothing, or several things, is
+/// the error (triage spec N4, N5).
+pub(super) fn chosen(s: &Session, which: &Which) -> Result<Chosen, CliError> {
+    let project = &s.project;
+    let space = which.space.as_deref().map(|space| names::space(project, space)).transpose()?;
+    let mut spaces = listing(project, space.as_deref())?;
+    let scope = slugs_of(&spaces);
+    let targets = named(s, space.as_deref(), &which.names)?;
+    if !targets.is_empty() {
         for space in &mut spaces {
-            space.requests.retain(|r| names.contains(&r.slug));
+            space.requests.retain(|r| targets.iter().any(|target| target.holds(&r.slug)));
         }
         spaces.retain(|space| !space.requests.is_empty());
     }
-    Ok((spaces, slugs))
+    Ok(Chosen { spaces, scope, space, targets })
 }
 
-/// What a run needs before its first request: its session, and the requests
-/// `which` picks by space. An error here is one the run can't start for.
-fn set_up(
-    g: &Global,
-    which: &Which,
-    opts: &RunOpts,
-) -> Result<(Session, Vec<SpaceRequests>), CliError> {
+/// What each of `names` names in `space` (in every space when `None`). The
+/// error lists every name that matches nothing, else the first that matches
+/// several.
+fn named(s: &Session, space: Option<&str>, names: &[String]) -> Result<Vec<Target>, CliError> {
+    let within = spaces_of(&s.project, space)?;
+    let (mut targets, mut missing, mut several) = (Vec::new(), Vec::new(), None);
+    for name in names {
+        match names::resolve(&s.project, &within, name) {
+            Ok(target) => targets.push(target),
+            Err(Unnamed::Nothing) => missing.push(format!("\"{name}\"")),
+            Err(Unnamed::Several(slugs)) => several = several.or(Some((name, slugs))),
+        }
+    }
+    if !missing.is_empty() {
+        let missing = missing.join(", ");
+        let message = format!("no request or folder {missing}; postui requests lists them");
+        return Err(CliError::new(s.mask.apply(&message)));
+    }
+    if let Some((name, slugs)) = several {
+        let or = if space.is_none() { ", or --space" } else { "" };
+        return Err(names::names_several(&s.mask, name, &slugs, or));
+    }
+    Ok(targets)
+}
+
+/// What a run needs before its first request: its session, and what `which`
+/// picks. An error here is one the run can't start for.
+fn set_up(g: &Global, which: &Which, opts: &RunOpts) -> Result<(Session, Chosen), CliError> {
     let mut s = session(g, opts)?;
-    let (spaces, slugs) = chosen(&s, which)?;
+    let chosen = chosen(&s, which)?;
     // Before anything is sent: a misspelt `--var` would change no request.
-    s.check_vars(&slugs, NOT_LOCAL)?;
-    Ok((s, spaces))
+    s.check_vars(&chosen.scope, NOT_LOCAL)?;
+    Ok((s, chosen))
 }
 
 /// Runs the requests `which` picks of the project `g` names, in the order
@@ -379,13 +399,14 @@ pub async fn suite(
     watch: &mut dyn Watch,
     cancel: impl Future<Output = ()>,
 ) -> Result<(SuiteReport, Mask), CliError> {
-    let (s, spaces) = set_up(g, which, opts)?;
+    let (s, Chosen { spaces, space, targets, .. }) = set_up(g, which, opts)?;
+    let named = !targets.is_empty();
     let slugs = slugs_of(&spaces);
     let n = slugs.len();
     let plan = Plan {
         env: s.env.as_deref().map(|env| s.project.env_name(env)),
-        space: which.space().map(|space| s.project.space_name(space)),
-        named: which.named(),
+        space: space.as_deref().map(|space| s.project.space_name(space)),
+        named,
         changed: s.changed.clone(),
         jobs,
         lines: nested(&s.project, &spaces),
@@ -441,8 +462,8 @@ pub async fn suite(
     let opened = s.warnings.iter().map(|w| s.mask.apply(w));
     let report = SuiteReport {
         environment: s.env.clone(),
-        space: which.space().map(str::to_string),
-        named: which.named(),
+        space,
+        named,
         jobs,
         results,
         totals,
@@ -695,7 +716,7 @@ mod tests {
         let opts = opts(&[("region", "west"), ("locale", "en")]);
         let (report, _) = suite(
             &global(dir.path()),
-            &Which::Space("main".into()),
+            &Which { space: Some("main".into()), names: vec![] },
             &opts,
             2,
             &mut watch,
@@ -742,7 +763,7 @@ mod tests {
             async move {
                 suite(
                     &g,
-                    &Which::Space("main".into()),
+                    &Which { space: Some("main".into()), names: vec![] },
                     &opts,
                     1,
                     &mut watch,
@@ -807,7 +828,7 @@ mod tests {
         );
         let (report, _) = suite(
             &global(dir.path()),
-            &Which::All,
+            &Which::default(),
             &opts(&[]),
             1,
             &mut Quiet,
@@ -938,7 +959,7 @@ mod tests {
         let mut watch = Stall { slug: "main/fast", stall: Duration::from_millis(1500) };
         let (report, _) = suite(
             &global(dir.path()),
-            &Which::All,
+            &Which::default(),
             &opts(&[]),
             2,
             &mut watch,
@@ -991,10 +1012,16 @@ mod tests {
         project(dir.path(), &base);
         let mut watch = Recorder::default();
         let opts = opts(&[("locale", "fr")]);
-        let (report, _) =
-            suite(&global(dir.path()), &Which::All, &opts, 1, &mut watch, std::future::ready(()))
-                .await
-                .unwrap();
+        let (report, _) = suite(
+            &global(dir.path()),
+            &Which::default(),
+            &opts,
+            1,
+            &mut watch,
+            std::future::ready(()),
+        )
+        .await
+        .unwrap();
         let plan = watch.plan.unwrap();
         assert_eq!((plan.space, plan.total), (None, 3));
         assert_eq!(plan.changed, [("locale".to_string(), "fr".to_string())]);
