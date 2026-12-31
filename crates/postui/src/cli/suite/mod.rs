@@ -481,15 +481,17 @@ pub struct Finished {
     pub mask: Mask,
     /// What the run stood on when it started (triage spec K6).
     pub(super) settings: Settings,
-    /// The results that failed, in sidebar order.
-    pub(super) failed: Vec<Failed>,
+    /// The requests there are to look at, in sidebar order: those that
+    /// failed, or with [`Keep::All`] every one.
+    pub(super) items: Vec<Item>,
 }
 
-/// A request that failed.
-pub(super) struct Failed {
+/// A request to look at once the run is over. Its result says whether it
+/// failed.
+pub(super) struct Item {
     /// Its display name, as the listing has it.
     pub name: String,
-    /// Without its `error_text`: `exchange` has the body, and a failure is
+    /// Without its `error_text`: `exchange` has the body, and an item is
     /// kept for as long as it is looked at.
     pub result: SuiteResult,
     /// `None` when the run didn't keep it ([`Keep`]), or the request
@@ -501,8 +503,8 @@ pub(super) struct Failed {
 /// `postui requests` lists them, up to `jobs` at once,
 /// telling `watch` as each starts and finishes. When `cancel` completes, no
 /// more start, those in flight are dropped, and the report holds only the
-/// results that came in. With [`Keep::Failures`] each failure has its
-/// request and response.
+/// results that came in. With [`Keep::Failures`] or [`Keep::All`] each of its
+/// items has the request and response.
 pub async fn suite(
     g: &Global,
     which: &Which,
@@ -585,15 +587,15 @@ async fn send_chosen(
     }
     let wall = millis(began.elapsed());
     let listed = spaces.into_iter().flat_map(|space| space.requests);
-    let mut failed = Vec::new();
+    let mut items = Vec::new();
     let results: Vec<SuiteResult> = listed
         .zip(results)
         .filter_map(|(request, landed)| {
             let (mut result, exchange) = landed?;
-            if !result.passed() {
+            if keep == Keep::All || !result.passed() {
                 // Never cloned: it can be the whole of a large body.
                 let error_text = result.error_text.take();
-                failed.push(Failed { name: request.name, result: result.clone(), exchange });
+                items.push(Item { name: request.name, result: result.clone(), exchange });
                 result.error_text = error_text;
             }
             Some(result)
@@ -615,7 +617,7 @@ async fn send_chosen(
         cancelled,
         error_lines: None,
     };
-    Finished { plan, report, opened, mask: side.s.mask, settings, failed }
+    Finished { plan, report, opened, mask: side.s.mask, settings, items }
 }
 
 impl SuiteReport {
@@ -1173,7 +1175,7 @@ mod tests {
         project(dir.path(), &base);
         let mut watch = Recorder::default();
         let opts = opts(&[("locale", "fr")]);
-        let Finished { report, failed, .. } = suite(
+        let Finished { report, items, .. } = suite(
             &global(dir.path()),
             &Which::default(),
             &opts,
@@ -1200,13 +1202,14 @@ mod tests {
         let slugs: Vec<&str> = report.results.iter().map(|r| r.request.as_str()).collect();
         assert_eq!(slugs, ["main/list", "main/users/get"]);
         assert_eq!(report.totals.requests, 2);
-        assert_eq!(failed.len(), 2);
+        assert_eq!(items.len(), 2);
     }
 
-    /// Triage spec V1: the failures come back in sidebar order whatever
-    /// order they finished in, each by the name the listing shows, with what
-    /// was sent and what came back. That has the body, so the report's text
-    /// of it isn't held a second time.
+    /// Triage spec V1, I4: the failures, or with `--inspect` every request,
+    /// come back in sidebar order whatever order they finished in, each by
+    /// the name the listing shows, with what was sent and what came back.
+    /// That has the body, so the report's text of it isn't held a second
+    /// time.
     #[tokio::test]
     async fn the_failures_come_back_in_sidebar_order() {
         use wiremock::matchers::path;
@@ -1220,37 +1223,47 @@ mod tests {
         let requests = [("a", ""), ("b", ""), ("c", "name = \"The third\"\n")];
         checked_project(dir.path(), &server.uri(), &requests);
         std::fs::write(dir.path().join("requests/main/d.toml"), "nope = [").unwrap();
-        let done = suite(
-            &global(dir.path()),
-            &Which::default(),
-            &opts(&[]),
-            4,
-            Keep::Failures,
-            &mut Quiet,
-            std::future::pending(),
-        )
-        .await
-        .unwrap();
-        let failed: Vec<(&str, &str, Option<u16>)> = done
-            .failed
-            .iter()
-            .map(|f| {
-                let response = f.exchange.as_ref().and_then(|e| e.response.as_ref());
-                (f.name.as_str(), f.result.request.as_str(), response.map(|r| r.status))
-            })
-            .collect();
-        // The sidebar goes by the names shown, not by the slugs.
-        let want =
-            [("a", "main/a", Some(500)), ("d", "main/d", None), ("The third", "main/c", Some(404))];
-        assert_eq!(failed, want);
-        assert!(done.failed[1].exchange.is_none());
-        assert_eq!(done.report.results.len(), 4);
-        let said = |status| {
-            let result = done.report.results.iter().find(|r| r.status == Some(status));
-            result.unwrap().error_text.is_some()
-        };
-        assert!(said(500) && said(404));
-        assert!(done.failed.iter().all(|f| f.result.error_text.is_none()));
+        for keep in [Keep::Failures, Keep::All] {
+            let done = suite(
+                &global(dir.path()),
+                &Which::default(),
+                &opts(&[]),
+                4,
+                keep,
+                &mut Quiet,
+                std::future::pending(),
+            )
+            .await
+            .unwrap();
+            let items: Vec<(&str, &str, Option<u16>)> = done
+                .items
+                .iter()
+                .map(|item| {
+                    let response = item.exchange.as_ref().and_then(|e| e.response.as_ref());
+                    (item.name.as_str(), item.result.request.as_str(), response.map(|r| r.status))
+                })
+                .collect();
+            // The sidebar goes by the names shown, not by the slugs.
+            let mut want = vec![
+                ("a", "main/a", Some(500)),
+                ("b", "main/b", Some(200)),
+                ("d", "main/d", None),
+                ("The third", "main/c", Some(404)),
+            ];
+            if keep == Keep::Failures {
+                want.remove(1);
+            }
+            assert_eq!(items, want);
+            let broken = done.items.iter().find(|item| item.result.request == "main/d");
+            assert!(broken.unwrap().exchange.is_none());
+            assert_eq!(done.report.results.len(), 4);
+            let said = |status| {
+                let result = done.report.results.iter().find(|r| r.status == Some(status));
+                result.unwrap().error_text.is_some()
+            };
+            assert!(said(500) && said(404));
+            assert!(done.items.iter().all(|item| item.result.error_text.is_none()));
+        }
     }
 
     /// A [`Watch`] that has the app pick another environment and options as

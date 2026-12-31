@@ -32,6 +32,9 @@ pub struct SuitePicks {
     /// default, and for an ordinary run (task #370).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub details: Option<String>,
+    /// Whether an ordinary run had `--inspect` (task #376).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub inspect: bool,
     /// Side A, or an ordinary run's one side.
     pub a: SuiteSide,
     /// Side B, of a compare run.
@@ -89,6 +92,7 @@ mod tests {
             jobs: Some(3),
             speed: Some("both".into()),
             details: Some("list".into()),
+            inspect: false,
             a: side("dev", &[("region", "east"), ("customer", "acme")]),
             b: Some(side("qa", &[("region", "west")])),
         }
@@ -116,7 +120,12 @@ mod tests {
         Project::write_suite_picks(dir.path(), &ordinary).unwrap();
         let text = read(&dir, SUITE_TOML).unwrap();
         assert_eq!(text, "jobs = 1\n\n[a]\nenvironment = \"dev\"\n\n[a.selections]\n");
-        assert_eq!(Project::read_suite_picks(dir.path()).unwrap(), Some(ordinary));
+        assert_eq!(Project::read_suite_picks(dir.path()).unwrap(), Some(ordinary.clone()));
+        let inspected = SuitePicks { inspect: true, ..ordinary };
+        Project::write_suite_picks(dir.path(), &inspected).unwrap();
+        let text = read(&dir, SUITE_TOML).unwrap();
+        assert!(text.starts_with("jobs = 1\ninspect = true\n\n[a]\n"), "{text}");
+        assert_eq!(Project::read_suite_picks(dir.path()).unwrap(), Some(inspected));
     }
 
     /// The largest `jobs` the type holds is written and read back.

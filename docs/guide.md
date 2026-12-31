@@ -269,11 +269,27 @@ If that file couldn't be written the last time, the exit status is 1.
 There are no keys after a compare run, a run you stopped, or one with
 `--plain` or `--json`, or when the input or output isn't a terminal.
 
+`--inspect` lets you look through every result, not only the failures. The
+keys then show after every run, also when everything passed:
+
+```
+enter look · q quit
+```
+
+The results list every request in the sidebar's order, start on the first
+failure, and say how many failed (`1 of 6 failed`). There, `c`, `r` and `o`
+work on a request that passed as on one that failed. One that fails when you
+resend it counts as a failure from then on. On the line of keys, `c` and `r`
+are still for the failures only. postui keeps every response in memory until
+you quit, however large. `--inspect` is an error with `--plain`, `--json` or
+a compare run, or when the input or output isn't a terminal.
+
 `--jobs N` (or `-j N`) runs N requests at
 once; the default is one at a time. Requests that depend on each other
 (create, then delete) may race when more than one runs at once. `-i` opens
 a picker for the environment, space, selector options and jobs before the
-run. It starts from what the last `-i` run on the project used, and an
+run. Its Inspect row is `--inspect`; a compare run doesn't have it. The
+picker starts from what the last `-i` run on the project used, and an
 option given on the command line wins over that. The picks are kept in
 `.postui/suite.toml`; they never change the environment or selections the
 app has open, and a run without `-i` neither reads nor writes them. Esc or

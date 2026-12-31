@@ -14,7 +14,7 @@
 //! side's options as `--against`, `--compare` and the one-side flags would
 //! give them. A Speed row is then `--speed` (task #355), and a Details
 //! row, the last, `--details` (task #370). At `off` the form is the one
-//! above.
+//! above, with an Inspect row last, `--inspect` (task #376).
 //!
 //! With requests named on the command line, the Space row is one that says
 //! how many ([`Form::only`], task #366).
@@ -169,6 +169,8 @@ enum Kind {
     Speed,
     /// The last row, there only while Compare is on.
     Details,
+    /// The last row, there only while Compare is off.
+    Inspect,
 }
 
 /// One side's value on a row: what it steps through and which one shows.
@@ -300,6 +302,12 @@ impl Row {
         let values = Details::offered(strictness).map(|d| d.as_str().to_string()).collect();
         Row::plain("Details", Kind::Details, values, at)
     }
+
+    /// The Inspect row, at `on` or `off` (triage spec I10).
+    fn inspect(on: bool) -> Row {
+        let values = ["off", "on"].map(str::to_string).to_vec();
+        Row::plain("Inspect", Kind::Inspect, values, usize::from(on))
+    }
 }
 
 /// The picker's model: rows, the cursor, the side it is on and each side's
@@ -320,6 +328,9 @@ pub(super) struct Form {
     /// The `--details` the form was given: where the Details row starts,
     /// also when Compare is turned on.
     details: Details,
+    /// Where the Inspect row starts, also when Compare is turned off; none
+    /// when the run can't have it.
+    inspect: Option<bool>,
     /// How many requests the command line named, if it named any.
     named: Option<usize>,
     rows: Vec<Row>,
@@ -413,6 +424,7 @@ impl Form {
             against,
             speed,
             details,
+            inspect: None,
             named: None,
             rows,
             cursor,
@@ -429,6 +441,20 @@ impl Form {
         self.named = Some(n);
         self.rows[SPACE_ROW] = Row::plain("Requests", Kind::Space, vec![format!("{n} named")], 0);
         self.cursor = SPACE_ROW + 1;
+    }
+
+    /// Offers `--inspect`, starting at `on`.
+    fn offer_inspect(&mut self, on: bool) {
+        self.inspect = Some(on);
+        if !self.on() {
+            self.rows.push(Row::inspect(on));
+        }
+    }
+
+    /// Whether the Inspect row is there and on.
+    fn inspecting(&self) -> bool {
+        let row = self.rows.iter().position(|row| row.kind == Kind::Inspect);
+        row.is_some_and(|row| self.at(row) == 1)
     }
 
     /// Side A's value on one-value row `row`.
@@ -523,7 +549,7 @@ impl Form {
         self.rows.splice(first..last, rows);
     }
 
-    /// The At once row: the last, or with Compare on the one above Speed.
+    /// The At once row: the one above Inspect, or with Compare on above Speed.
     fn jobs_row(&self) -> usize {
         let last = self.rows.len() - 1;
         self.rows.iter().position(|row| row.kind == Kind::Jobs).unwrap_or(last)
@@ -621,14 +647,18 @@ impl Form {
     /// side A's environment, or `--against`'s, with side A's picks and the
     /// `--select-b`s over them (spec §13), and the Speed and Details rows
     /// are listed, last, where the form started them (#355, task #353).
-    /// Off, side B and those two rows are dropped. Either way the side goes
-    /// back to both, where the form opens.
+    /// Off, side B and those two rows are dropped, and the Inspect row, which
+    /// a compare run can't have, is back where the form started it. Either
+    /// way the side goes back to both, where the form opens.
     fn turn(&mut self, on: bool) {
         self.focus = Focus::Both;
-        self.rows.retain(|row| !matches!(row.kind, Kind::Speed | Kind::Details));
+        let one_kind = |row: &Row| matches!(row.kind, Kind::Speed | Kind::Details | Kind::Inspect);
+        self.rows.retain(|row| !one_kind(row));
         if let Some(strictness) = self.strictness() {
             self.rows.push(Row::speed(self.speed));
             self.rows.push(Row::details(self.details, strictness));
+        } else if let Some(inspect) = self.inspect {
+            self.rows.push(Row::inspect(inspect));
         }
         if let Some(env) = self.env_row() {
             let against = self.against;
@@ -849,7 +879,13 @@ pub(in crate::cli) enum Picked {
     /// Run with these, as if given on the command line: side A's options,
     /// and side B's with the strictness for a compare run. Boxed, as
     /// `Command::Suite`'s is, for clippy's `large_enum_variant`.
-    Run { which: Which, opts: RunOpts, jobs: usize, compare: Option<Box<CompareOpts>> },
+    Run {
+        which: Which,
+        opts: RunOpts,
+        jobs: usize,
+        compare: Option<Box<CompareOpts>>,
+        inspect: bool,
+    },
     /// Nothing is sent: the exit status (1 for Esc or `q`, 130 for Ctrl+C).
     Cancelled(u8),
 }
@@ -954,7 +990,10 @@ fn form_of(
         check(&starts.b.env, &given.b).map_err(|e| on_side("B", e))?;
     }
     let (space, compare) = (start.space.as_deref(), start.compare.as_ref());
-    let form = Form::new(catalog, space, &start.opts, compare, start.jobs)?;
+    let mut form = Form::new(catalog, space, &start.opts, compare, start.jobs)?;
+    if let Some(inspect) = start.inspect {
+        form.offer_inspect(inspect);
+    }
     Ok(Opened { form, start, root, s })
 }
 
@@ -1015,8 +1054,9 @@ fn keep(
     opts: &RunOpts,
     jobs: usize,
     compare: Option<&CompareOpts>,
+    inspect: bool,
 ) -> Option<String> {
-    let picks = last::remembered(space, opts, jobs, compare);
+    let picks = last::remembered(space, opts, jobs, compare, inspect);
     let written = Project::write_suite_picks(root, &picks);
     written.err().map(|e| format!("the settings were not kept for the next -i: {e}"))
 }
@@ -1081,10 +1121,12 @@ pub(in crate::cli) async fn pick(
         Done::Run => {
             let (space, opts, jobs, compare) = form.picks(&start.opts, start.compare.as_ref());
             let (which, space) = sent(which, space, &start);
-            if let Some(warning) = keep(&root, space.as_deref(), &opts, jobs, compare.as_ref()) {
+            let inspect = form.inspecting();
+            let warning = keep(&root, space.as_deref(), &opts, jobs, compare.as_ref(), inspect);
+            if let Some(warning) = warning {
                 crate::cli_out::print_err(&format!("postui: warning: {warning}\n"));
             }
-            Picked::Run { which, opts, jobs, compare: compare.map(Box::new) }
+            Picked::Run { which, opts, jobs, compare: compare.map(Box::new), inspect }
         }
         Done::Cancel => Picked::Cancelled(1),
         Done::Interrupt => Picked::Cancelled(super::INTERRUPTED),
@@ -2643,6 +2685,7 @@ mod tests {
             jobs: Some(3),
             speed: Some("diff".into()),
             details: None,
+            inspect: false,
             a: side_of("dev", &[("customer", "acme"), ("locale", "fr")]),
             b: Some(side_of("prod", &[("region", "eu"), ("locale", "en")])),
         };
@@ -2831,6 +2874,7 @@ mod tests {
             jobs: Some(1),
             speed: None,
             details: None,
+            inspect: false,
             a: side_of("v1", &[("region", "west")]),
             b: Some(side_of("v2", &[("region", "south")])),
         };
@@ -2892,7 +2936,7 @@ mod tests {
         to(&mut form, "Details");
         form.press(Key::Left);
         let (space, a, jobs, compare) = form.picks(&start.opts, start.compare.as_ref());
-        assert_eq!(keep(&root, space.as_deref(), &a, jobs, compare.as_ref()), None);
+        assert_eq!(keep(&root, space.as_deref(), &a, jobs, compare.as_ref(), false), None);
         assert_eq!(
             std::fs::read_to_string(dir.path().join(".postui/suite.toml")).unwrap(),
             "compare = \"shape\"\nspace = \"admin\"\njobs = 2\ndetails = \"none\"\n\n[a]\n\
@@ -2907,6 +2951,49 @@ mod tests {
         assert_eq!(values(&next, "customer"), pair_of("–", "acme"));
         assert_eq!(value(&next, "At once"), "2");
         assert_eq!(value(&next, "Details"), "none");
+    }
+
+    /// Triage spec I10, I11: the Inspect row is below At once while Compare
+    /// is off, and starts where the last run had it. A compare run can't have
+    /// it: the row goes, and is back where it started when Compare goes off.
+    #[test]
+    fn the_inspect_row_is_there_while_compare_is_off() {
+        let dir = tempfile::tempdir().unwrap();
+        shop(dir.path());
+        let g = Global { project: Some(dir.path().to_str().unwrap().into()), json: false };
+        let given = opts(None, &[]);
+        let typed = |inspect| Typed { inspect, ..Typed::default() };
+        let open = |inspect| form_of(&g, None, &given, None, 1, typed(inspect)).unwrap();
+        let labels = |form: &Form| -> Vec<String> {
+            form.rows.iter().rev().take(2).map(|row| row.label.clone()).collect()
+        };
+
+        let Opened { mut form, start, root, .. } = open(Some(false));
+        assert_eq!(labels(&form), ["Inspect", "At once"]);
+        assert_eq!((value(&form, "Inspect").as_str(), form.inspecting()), ("off", false));
+        to(&mut form, "Inspect");
+        form.press(Key::Right);
+        assert_eq!((value(&form, "Inspect").as_str(), form.inspecting()), ("on", true));
+        let (space, a, jobs, compare) = form.picks(&start.opts, start.compare.as_ref());
+        let kept = keep(&root, space.as_deref(), &a, jobs, compare.as_ref(), form.inspecting());
+        assert_eq!(kept, None);
+
+        let mut form = open(Some(false)).form;
+        assert_eq!(value(&form, "Inspect"), "on");
+        to(&mut form, "Compare");
+        form.press(Key::Right);
+        assert_eq!(labels(&form), ["Details", "Speed"]);
+        assert!(!form.inspecting());
+        form.press(Key::Left);
+        assert_eq!(labels(&form), ["Inspect", "At once"]);
+        assert!(form.inspecting());
+        // With `--plain` or `--json` there is no such row.
+        let mut form = open(None).form;
+        assert_eq!(labels(&form)[0], "At once");
+        to(&mut form, "Compare");
+        presses(&mut form, &[Key::Right, Key::Left]);
+        assert_eq!(labels(&form)[0], "At once");
+        assert!(!form.inspecting());
     }
 
     /// Task #366: with requests named, the form says how many in the Space
@@ -2948,6 +3035,7 @@ mod tests {
             jobs,
             output: None,
             plain: false,
+            inspect: false,
             error_lines: None,
         };
         let line = rerun.command("postui").unwrap();
@@ -3054,6 +3142,7 @@ mod tests {
                 jobs,
                 output: None,
                 plain: false,
+                inspect: false,
                 error_lines: None,
             };
             let line = rerun.command("postui").unwrap();
@@ -3092,7 +3181,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         // The local folder's name is taken by a file.
         std::fs::write(dir.path().join(".postui"), "").unwrap();
-        let warning = keep(dir.path(), None, &opts(None, &[]), 1, None).unwrap();
+        let warning = keep(dir.path(), None, &opts(None, &[]), 1, None, false).unwrap();
         assert!(
             warning.starts_with("the settings were not kept for the next -i: ")
                 && warning.contains(".postui/suite.toml"),

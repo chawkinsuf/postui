@@ -1,7 +1,7 @@
 //! The results view (triage spec 2026-12-30 §5, V1 to V6): the failures in a
-//! list, and beside it all there is to know of the selected one. [`View`]
-//! says what an event asks for and draws itself on a ratatui frame; the
-//! terminal is its caller's.
+//! list, or with `--inspect` every request (I4), and beside it all there is
+//! to know of the selected one. [`View`] says what an event asks for and
+//! draws itself on a ratatui frame; the terminal is its caller's.
 
 use super::failures::Failures;
 use super::key_line;
@@ -12,7 +12,7 @@ use crate::cli::suite::excerpt::{first_row, readable};
 use crate::cli::suite::paint::{
     self, NAME_CAP, SPINNER, STATUS_COL, Seg, Tone, clip, fit, plain, sgr, status_tone, toned,
 };
-use crate::cli::suite::{Failed, printable};
+use crate::cli::suite::{Item, printable};
 use crate::http::header_text;
 use crate::ui::cells;
 use crossterm::event::{
@@ -43,11 +43,11 @@ pub(super) enum Did {
     Back,
     /// Out of postui.
     Quit,
-    /// To copy the selected failure.
+    /// To copy the selected request.
     Copy,
-    /// To send the selected failure again.
+    /// To send the selected request again.
     Resend,
-    /// To open the selected failure in the app.
+    /// To open the selected request in the app.
     Open,
 }
 
@@ -73,11 +73,11 @@ impl Row {
     }
 }
 
-/// The right side's lines for one failure, in V2's order. `mask`, the run's,
+/// The right side's lines for one request, in V2's order. `mask`, the run's,
 /// hides what it does in all of it; headers that were sent are in their own
 /// masked form unless `show_secrets`.
-pub(super) fn detail(failed: &Failed, mask: &Mask, show_secrets: bool) -> Vec<Row> {
-    let result = &failed.result;
+pub(super) fn detail(item: &Item, mask: &Mask, show_secrets: bool) -> Vec<Row> {
+    let result = &item.result;
     let line = |text: &str, tone| Row::new(&mask.apply(text), tone);
     let mut rows = Vec::new();
     if let Some((method, url)) = result.method.zip(result.url.as_ref()) {
@@ -92,7 +92,7 @@ pub(super) fn detail(failed: &Failed, mask: &Mask, show_secrets: bool) -> Vec<Ro
     let why = if result.status.is_none() { Tone::NotSent } else { Tone::Bad };
     rows.extend(result.under().iter().map(|text| line(text, Some(why))));
 
-    let Some(exchange) = &failed.exchange else { return rows };
+    let Some(exchange) = &item.exchange else { return rows };
     let mut section = |name: &str, under: Vec<Row>| {
         if !under.is_empty() {
             rows.extend([Row::new("", None), Row::new(name, Some(Tone::Bold))]);
@@ -192,7 +192,7 @@ fn string_end(text: &str) -> usize {
     text.find(closes).map_or(text.len(), |at| at + 1)
 }
 
-/// A failure's rows, made once, and where each row on the screen starts in
+/// A request's rows, made once, and where each row on the screen starts in
 /// them. A line can be many megabytes long, so it is broken only as far as
 /// has been looked at.
 struct Prepared {
@@ -261,7 +261,7 @@ struct Areas {
     page: usize,
 }
 
-/// The failures as they are looked at: which one, how far down, and which is
+/// The items as they are looked at: which one, how far down, and which is
 /// being sent again.
 pub(super) struct View {
     selected: usize,
@@ -270,7 +270,7 @@ pub(super) struct View {
     show_secrets: bool,
     /// The item on its way, and its spinner's frame.
     sending: Option<(usize, usize)>,
-    /// The rows of each failure that has been selected.
+    /// The rows of each item that has been selected.
     prepared: HashMap<usize, Prepared>,
     areas: Areas,
 }
@@ -408,9 +408,9 @@ impl View {
         let items = failures.items();
         let names: Vec<String> =
             items.iter().map(|item| printable(&mask.apply(&item.name))).collect();
-        let at = split(main, &names);
-        let failing = count(failures.still_failing().len(), "failure");
-        paper.line(at.head, 0, vec![plain(" "), toned(failing, Tone::Bold)]);
+        let head = heading(failures);
+        let at = split(main, &head, &names);
+        paper.line(at.head, 0, vec![plain(" "), toned(head, Tone::Bold)]);
         for y in 0..at.rule.height {
             paper.line(at.rule, y, vec![toned(at.ruled.as_str(), Tone::Dim)]);
         }
@@ -427,9 +427,9 @@ impl View {
         (self.areas.list, self.areas.first) = (at.list, first);
 
         self.areas.page = usize::from(at.detail.height);
-        let Some(failed) = items.get(self.selected) else { return };
+        let Some(item) = items.get(self.selected) else { return };
         let show_secrets = self.show_secrets;
-        let new = || Prepared::new(detail(failed, mask, show_secrets));
+        let new = || Prepared::new(detail(item, mask, show_secrets));
         let prepared = self.prepared.entry(self.selected).or_insert_with(new);
         self.scroll = prepared.lay(self.scroll, at.detail.width.into(), at.detail.height.into());
         for (y, start) in (0..at.detail.height).zip(&prepared.starts[self.scroll..]) {
@@ -465,10 +465,10 @@ impl View {
     /// Item `at`'s row: the marker, `✓` once it passed, the status, or in
     /// its place the spinner or a `!` when nothing came back, and the name.
     /// Each has its own columns, so a change moves nothing.
-    fn list_row(&self, at: usize, failed: &Failed, name: &str) -> Vec<Seg> {
-        let result = &failed.result;
+    fn list_row(&self, at: usize, item: &Item, name: &str) -> Vec<Seg> {
+        let result = &item.result;
         let passed = result.passed();
-        let spinner = self.sending.filter(|(item, _)| *item == at);
+        let spinner = self.sending.filter(|(sending, _)| *sending == at);
         let (status, tone) = match (spinner, result.status) {
             (Some((_, frame)), _) => {
                 (format!("{:^STATUS_COL$}", SPINNER[frame % SPINNER.len()]), Tone::Spin)
@@ -490,9 +490,20 @@ impl View {
     }
 }
 
+/// What stands over the list: how many fail, and with every request in it, of
+/// how many (triage spec I5), as wide whichever of them fail.
+fn heading(failures: &Failures) -> String {
+    let failing = failures.still_failing().len();
+    if !failures.all {
+        return count(failing, "failure");
+    }
+    let all = failures.items().len().to_string();
+    format!("{failing:>width$} of {all} failed", width = all.len())
+}
+
 /// Where the parts of the view go, above the bottom line.
 struct Split {
-    /// How many failures there are.
+    /// The [`heading`].
     head: Rect,
     list: Rect,
     /// The line between the list and the detail, and what a row of it is.
@@ -501,9 +512,9 @@ struct Split {
     detail: Rect,
 }
 
-/// The parts of `main`, the list as wide or as high as `names` need, up to a
-/// third of it.
-fn split(main: Rect, names: &[String]) -> Split {
+/// The parts of `main`, the list as wide as `head` and `names` need, or as
+/// high as `names` do, up to a third of it.
+fn split(main: Rect, head: &str, names: &[String]) -> Split {
     // Kept inside: a part that doesn't fit is empty.
     let part = |x: u16, y: u16, width: u16, height: u16| {
         Rect { x: main.x + x, y: main.y + y, width, height }.intersection(main)
@@ -511,7 +522,8 @@ fn split(main: Rect, names: &[String]) -> Split {
     let (cols, rows) = (main.width, main.height);
     if cols >= BESIDE {
         let name = names.iter().map(|name| cells(name)).max().unwrap_or(0).min(NAME_CAP);
-        let list = ((BEFORE_NAME + name + 1) as u16).max(16).min(cols / 3);
+        let wide = (BEFORE_NAME + name + 1).max(cells(head) + 2);
+        let list = (wide as u16).max(16).min(cols / 3);
         Split {
             head: part(0, 0, list, 1),
             list: part(0, 2, list, rows.saturating_sub(2)),
@@ -592,7 +604,7 @@ mod tests {
     }
 
     /// The request `name`, answered with `status` and `body`.
-    fn answered(name: &str, status: u16, body: &[u8]) -> Failed {
+    fn answered(name: &str, status: u16, body: &[u8]) -> Item {
         let response = RawResponse {
             status,
             url: URL.into(),
@@ -617,11 +629,11 @@ mod tests {
             response: Some(response),
             outcomes: vec![],
         };
-        Failed { name: name.into(), result, exchange: Some(exchange) }
+        Item { name: name.into(), result, exchange: Some(exchange) }
     }
 
     /// The request `name`, sent with a body, and nothing back.
-    fn unanswered(name: &str) -> Failed {
+    fn unanswered(name: &str) -> Item {
         let mut failed = answered(name, 0, b"");
         failed.result.status = None;
         failed.result.fail(Failure::NoResponse, "connection refused".into());
@@ -687,7 +699,7 @@ mod tests {
     }
 
     /// The text of what [`detail`] gives, with nothing to mask.
-    fn details(failed: &Failed) -> Vec<String> {
+    fn details(failed: &Item) -> Vec<String> {
         detail(failed, &Mask::none(), false).into_iter().map(|row| row.text).collect()
     }
 
@@ -742,6 +754,47 @@ mod tests {
         // The one below 80 columns, and the one at it.
         assert!(screen(&mut view(), &three(), 79, 24)[4].starts_with('─'));
         assert!(screen(&mut view(), &three(), 80, 24)[4].contains('│'));
+    }
+
+    /// Triage spec I4, I5: with every request in the list, one that passed is
+    /// marked, has all a failure has beside it, and isn't in the count, which
+    /// is never cut.
+    #[test]
+    fn every_request_is_listed_with_how_many_failed() {
+        let mut failures = Failures::new(vec![
+            answered("A", 200, br#"{"ok":true}"#),
+            answered("B", 500, b"no"),
+            answered("C", 204, b""),
+        ]);
+        failures.all = true;
+        assert_eq!(
+            screen(&mut view(), &failures, 100, 20)[..13],
+            [
+                &format!(" 1 of 3 failed  │ GET {URL}"),
+                "                │ 200 OK · 2 ms · 11 B",
+                "▌✓ 200  A       │",
+                "   500  B       │ Response",
+                " ✓ 204  C       │ {",
+                "                │   \"ok\": true",
+                "                │ }",
+                "                │",
+                "                │ Response headers",
+                "                │ content-type: application/json",
+                "                │",
+                "                │ Request headers",
+                "                │ accept: application/json",
+            ]
+        );
+
+        let many = |failing: usize| {
+            let status = |n: usize| if n < failing { 500 } else { 200 };
+            let items = (0..120).map(|n| answered("A", status(n), b"")).collect();
+            let mut failures = Failures::new(items);
+            failures.all = true;
+            screen(&mut view(), &failures, 100, 20)[0].clone()
+        };
+        assert!(many(2).starts_with("   2 of 120 failed │ GET"), "{}", many(2));
+        assert!(many(120).starts_with(" 120 of 120 failed │ GET"), "{}", many(120));
     }
 
     #[test]
@@ -1113,12 +1166,18 @@ mod tests {
     }
 
     /// The anti-goal: a secret is nowhere, whether as it is, escaped in a
-    /// JSON string, or in a header.
+    /// JSON string, or in a header, of a request that failed or passed.
     #[test]
     fn a_secret_is_not_shown() {
+        for status in [500, 200] {
+            no_secret_of(status);
+        }
+    }
+
+    fn no_secret_of(status: u16) {
         let mask = Mask::new(["hunter2/secret".to_string()]);
         let body = br#"{"a": "hunter2/secret", "b": "hunter2\/secret"}"#;
-        let mut failed = answered("Name hunter2/secret", 500, body);
+        let mut failed = answered("Name hunter2/secret", status, body);
         failed.result.url = Some("http://x/?t=hunter2/secret".into());
         let exchange = failed.exchange.as_mut().unwrap();
         exchange.request_body = Some("t=hunter2/secret".into());

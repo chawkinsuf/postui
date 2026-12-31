@@ -112,7 +112,8 @@ postui suite [<name>...] [--space S] [--env E] [--select SELECTOR=OPTION]... [--
   that can't be prepared is reported and skipped. The output is plain text
   when there's no terminal. If your shell runs under a pseudo-terminal,
   always pass `--plain`: without it a run with a failure waits for a key
-  and never ends. Don't use `-i` (it opens a picker for a person). Use
+  and never ends. Don't use `-i` (it opens a picker for a person) or
+  `--inspect` (it waits for a key even when everything passed). Use
   `--jobs N` (N at once) only when the requests don't depend on each other.
 - When a request's status is what failed, `suite` prints the start of the
   response body under its row, secrets masked: at most 10 lines and 1,000

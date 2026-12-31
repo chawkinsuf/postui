@@ -22,6 +22,8 @@ pub(in crate::cli) enum Keep {
     Nothing,
     /// The [`Exchange`] of each request that failed.
     Failures,
+    /// The [`Exchange`] of every request: `--inspect`'s.
+    All,
     /// Every response, as [`Kept`]: a compare run's.
     Responses,
 }
@@ -50,8 +52,8 @@ pub(super) struct Kept {
 }
 
 /// A request that has its result. `kept` is `Some` when the side keeps
-/// responses and one came back; `exchange` when it keeps failures and this
-/// request was prepared and failed; `compare` is the request's own table.
+/// responses and one came back; `exchange` when the request was prepared and
+/// the side keeps those of its kind; `compare` is the request's own table.
 pub(super) struct Landed {
     pub index: usize,
     pub result: SuiteResult,
@@ -112,7 +114,7 @@ async fn sent(
                 ready_to_show(outcomes, status, Arc::clone(&body), mask, keep).await;
             match keep {
                 Keep::Nothing => {}
-                Keep::Failures => {
+                Keep::Failures | Keep::All => {
                     raw.bytes = Arc::unwrap_or_clone(body);
                     (response, judged) = (Some(raw), outcomes);
                 }
@@ -124,7 +126,8 @@ async fn sent(
     };
     let (sent_headers, request_body) = (request.wire, request.body);
     let exchange = Exchange { sent_headers, request_body, response, outcomes: judged };
-    Sent { came, kept, exchange: (keep == Keep::Failures).then_some(exchange) }
+    let keeps = matches!(keep, Keep::Failures | Keep::All);
+    Sent { came, kept, exchange: keeps.then_some(exchange) }
 }
 
 /// `outcomes`, then as shown, and the [`error_text`] of a response its status
@@ -276,7 +279,7 @@ impl SideRun {
             }
             Err(e) => result.fail(e.kind, self.s.mask.apply(&e.message)),
         }
-        let exchange = exchange.filter(|_| !result.passed());
+        let exchange = exchange.filter(|_| self.keep == Keep::All || !result.passed());
         Some(Ok(Landed { index, result, kept, exchange, compare }))
     }
 
@@ -331,11 +334,12 @@ mod tests {
         }
     }
 
-    /// Triage spec §6: a side that keeps failures has the request and the
+    /// Triage spec §6, I1: a side that keeps failures has the request and the
     /// response of each request that was sent and failed, by its status or
-    /// by a check, and of no other.
+    /// by a check, and of no other; one that keeps all, of one that passed
+    /// too.
     #[tokio::test]
-    async fn a_side_that_keeps_failures_keeps_only_those() {
+    async fn a_side_keeps_the_failures_or_all() {
         use wiremock::matchers::path;
         use wiremock::{Mock, MockServer, ResponseTemplate};
         let server = MockServer::start().await;
@@ -369,7 +373,7 @@ mod tests {
             show_secrets: false,
             timeout: Some(Duration::from_secs(30)),
         };
-        for keep in [Keep::Failures, Keep::Nothing, Keep::Responses] {
+        for keep in [Keep::Failures, Keep::All, Keep::Nothing, Keep::Responses] {
             let slugs = ["ok", "bad", "checked", "refused", "unprepared"];
             let slugs: Arc<[String]> = slugs.iter().map(|name| format!("main/{name}")).collect();
             let mut side = SideRun::new(session(&g, &opts).unwrap(), slugs, false, keep);
@@ -383,13 +387,19 @@ mod tests {
                 assert_eq!(landed.result.passed(), landed.index == 0, "{}", landed.result.request);
                 exchanges.push(landed.exchange);
             }
-            if keep != Keep::Failures {
+            if matches!(keep, Keep::Nothing | Keep::Responses) {
                 assert!(exchanges.iter().all(Option::is_none));
                 continue;
             }
             let [ok, bad, checked, refused, unprepared]: [Option<Exchange>; 5] =
                 exchanges.try_into().ok().unwrap();
-            assert!(ok.is_none() && unprepared.is_none());
+            assert!(unprepared.is_none());
+            assert_eq!(ok.is_some(), keep == Keep::All);
+            if let Some(ok) = ok {
+                let response = ok.response.expect("the 200's response");
+                let got = (response.status, response.bytes.as_slice());
+                assert_eq!(got, (200, &b"{\"n\": 1}\xff"[..]));
+            }
 
             let bad = bad.expect("the 500's exchange");
             let response = bad.response.expect("the 500's response");

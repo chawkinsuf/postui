@@ -88,6 +88,11 @@ change the project file format.
   `o`, in the results, opens the request in postui with the failed response
   already there. `q` quits. A script that runs the suite under a terminal
   needs `--plain`, which never waits; a pipe and `--json` don't either.
+- `postui suite --inspect` lets you look through every result after a run,
+  not only the failures. The keys always show, also when everything passed,
+  and `c`, `r` and `o` in the results work on a request that passed too. It
+  waits for a key each time and keeps every response in memory until you
+  quit. `-i` has it as the Inspect row.
 - The agent skill has a recipe for working through the failures of a
   compare run, from a report you saved with `-o` to a last full run. It has
   the agent ask you before it leaves anything out of the comparison,
