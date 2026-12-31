@@ -45,6 +45,37 @@ pub fn write_output_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     std::fs::write(path, bytes)
 }
 
+/// Writes `bytes` over the regular file at `path`, in place as
+/// [`write_output_file`] does; one that is gone is made again. When it can't
+/// be written whole (the disk is full), what it held is put back: nothing is
+/// cut off before the new bytes are all there, so the room for that is still
+/// the file's.
+pub fn rewrite_output_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::{Read, Seek, Write};
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)?;
+    let mut old = Vec::new();
+    file.read_to_end(&mut old)?;
+    let mut put = |bytes: &[u8]| {
+        file.rewind()?;
+        file.write_all(bytes)?;
+        file.set_len(bytes.len() as u64)
+    };
+    put(bytes).inspect_err(|_| {
+        let _ = put(&old);
+    })
+}
+
+/// Whether there is something at `path` that isn't a file or a folder: a
+/// pipe, a terminal, `/dev/null`. Opening a pipe that nobody reads waits.
+pub fn is_pipe_or_device(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|meta| !meta.is_file() && !meta.is_dir())
+}
+
 /// The bytes of the file at `path`; `None` when there is none.
 pub fn read_user_file(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
     match std::fs::read(path) {
@@ -139,6 +170,58 @@ mod tests {
         write_output_file(&p, b"short").unwrap();
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "short");
         assert!(write_output_file(&dir.path().join("no/such/out.txt"), b"x").is_err());
+    }
+
+    #[test]
+    fn rewrite_output_file_replaces_all_of_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("out.txt");
+        for text in ["made again", "short", "longer than that"] {
+            rewrite_output_file(&p, text.as_bytes()).unwrap();
+            assert_eq!(std::fs::read_to_string(&p).unwrap(), text);
+        }
+        assert!(rewrite_output_file(dir.path(), b"x").is_err());
+    }
+
+    /// Not a test of its own: [`a_full_disk_leaves_the_earlier_report`] runs
+    /// it in a process that can't make a file longer than a few kilobytes.
+    #[test]
+    fn rewrites_too_much() {
+        let Some(path) = std::env::var_os("POSTUI_TEST_REWRITE") else { return };
+        assert!(rewrite_output_file(Path::new(&path), &[b'x'; 100_000]).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_full_disk_leaves_the_earlier_report() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("out.txt");
+        let report = "a line of the report\n".repeat(50);
+        std::fs::write(&p, &report).unwrap();
+        // With the signal ignored, a write past the limit fails as one to a
+        // full disk does.
+        let limited = "trap '' XFSZ; ulimit -f 8; exec \"$0\" --exact \"$1\"";
+        let ran = std::process::Command::new("sh")
+            .args(["-c", limited])
+            .arg(std::env::current_exe().unwrap())
+            .arg("hostfs::tests::rewrites_too_much")
+            .env("POSTUI_TEST_REWRITE", &p)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&ran.stdout);
+        assert!(ran.status.success() && said.contains("1 passed"), "{said}");
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), report);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_device_is_neither_a_file_nor_a_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("out.txt");
+        assert!(!is_pipe_or_device(&p));
+        std::fs::write(&p, "x").unwrap();
+        assert!(!is_pipe_or_device(&p) && !is_pipe_or_device(dir.path()));
+        assert!(is_pipe_or_device(Path::new("/dev/null")));
     }
 
     #[test]

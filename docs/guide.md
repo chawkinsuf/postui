@@ -252,9 +252,12 @@ A resend brings the table up to date, from the line of keys as it goes and
 from the results when you leave them: the new rows, totals and counts take
 the old ones' place. When a request you sent again has scrolled off the
 screen, or the terminal has another size, the whole table prints again below
-instead. Either way there is one complete table to copy. The time on its last
+instead. It does too when something may have moved the table: you typed while
+the requests ran, pressed `Ctrl+Z`, stopped a resend or opened postui with
+`o`. Either way the last table is complete, to copy. The time on its last
 line stays that of the first run. A file from `-o` is written again too, with
-the latest result of every request.
+the latest result of every request; a pipe or a device, such as
+`/dev/stdout`, gets the first report only.
 
 `o` opens the selected request in postui, the failed response already there.
 Nothing is sent. postui switches to the run's environment and selector

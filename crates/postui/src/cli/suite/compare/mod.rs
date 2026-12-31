@@ -1938,6 +1938,7 @@ mod tests {
             failure: None,
             checks: Vec::new(),
             error_text: None,
+            warnings: Vec::new(),
         };
         let result = |a, b| CompareResult {
             request: "main/x".into(),

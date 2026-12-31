@@ -32,6 +32,9 @@ pub(super) struct Board {
     flushed: usize,
     /// The newest request started (they start in order), if any.
     newest: Option<usize>,
+    /// Which lines give way when the band hasn't room for all: in a resend,
+    /// those that neither are being sent nor head one that is.
+    aside: Vec<bool>,
 }
 
 impl Board {
@@ -44,7 +47,8 @@ impl Board {
             }
         }
         let states = row_of.iter().map(|_| RowState::Waiting).collect();
-        Board { lines, states, row_of, flushed: 0, newest: None }
+        let aside = vec![false; lines.len()];
+        Board { lines, states, row_of, flushed: 0, newest: None, aside }
     }
 
     /// A board for sending some requests of `lines` again: those `results`
@@ -56,6 +60,7 @@ impl Board {
         first: Option<usize>,
     ) -> Board {
         let mut board = Board::new(lines);
+        board.aside = aside(&board.lines, |index| !matches!(results.get(index), Some(Some(_))));
         board.flushed = first.map_or(0, |index| board.row_of[index]);
         for (index, result) in results.into_iter().enumerate() {
             if let Some(result) = result {
@@ -126,26 +131,29 @@ impl Board {
         from..self.flushed
     }
 
-    /// The lines to draw, from the flushed mark, and how many waiting
-    /// request lines were left out. Every line through the newest started
-    /// request's is in; after that lines are added while the count stays
-    /// within `budget`, one line kept back for `… N more` whenever a request
-    /// line would be left out.
-    pub(super) fn band(&self, budget: usize) -> (Range<usize>, usize) {
-        let from = self.flushed;
-        let all = self.lines.len();
-        let required = self.newest.map_or(from, |index| self.row_of[index] + 1).max(from);
-        let left_out = |end: usize| self.lines[end..].iter().filter(|l| is_request(l)).count();
-        if all - from <= budget {
-            return (from..all, 0);
+    /// The lines to draw, from the flushed mark, and how many request lines
+    /// were left out. Without room for all, a resend's band has only what is
+    /// being sent, under its headers. Every line of the band through the
+    /// newest started request's is in; after that lines are added while the
+    /// count stays within `budget`, one line kept back for `… N more` whenever
+    /// a request line would be left out.
+    pub(super) fn band(&self, budget: usize) -> (Vec<usize>, usize) {
+        let left = self.flushed..self.lines.len();
+        if left.len() <= budget {
+            return (left.collect(), 0);
         }
-        let end = required.max(from + budget.saturating_sub(1)).min(all);
-        let more = left_out(end);
-        if more == 0 {
-            // Only headers are left over: no `… N more` line to keep room for.
-            return (from..required.max(from + budget).min(all), 0);
-        }
-        (from..end, more)
+        let requests =
+            |lines: &[usize]| lines.iter().filter(|at| is_request(&self.lines[**at])).count();
+        let all = requests(&left.clone().collect::<Vec<_>>());
+        let mut band: Vec<usize> = left.filter(|at| !self.aside[*at]).collect();
+        let newest = self.newest.map(|index| self.row_of[index]);
+        let required = band.iter().take_while(|at| Some(**at) <= newest).count();
+        let end = required.max(budget.saturating_sub(1)).min(band.len());
+        let more = all - requests(&band[..end]);
+        // Only headers are left over: no `… N more` line to keep room for.
+        let end = if more == 0 { required.max(budget) } else { end };
+        band.truncate(end);
+        (band, more)
     }
 
     /// Whether request `index` may start with a band of `budget` lines:
@@ -153,7 +161,8 @@ impl Board {
     /// the band through its line, and the progress line's share, still fits.
     pub(super) fn may_start(&self, index: usize, budget: usize) -> bool {
         let running = self.states.iter().any(|s| matches!(s, RowState::Running { .. }));
-        !running || self.row_of[index] + 1 - self.flushed < budget
+        let through = self.flushed..self.row_of[index] + 1;
+        !running || through.filter(|at| !self.aside[*at]).count() < budget
     }
 
     pub(super) fn counts(&self) -> Counts {
@@ -178,6 +187,26 @@ impl Board {
 
 fn is_request(line: &Line) -> bool {
     matches!(line, Line::Request { .. })
+}
+
+/// Of each of `lines`, whether it is neither a request that is `sent` nor a
+/// header with one under it.
+fn aside(lines: &[Line], sent: impl Fn(usize) -> bool) -> Vec<bool> {
+    let mut aside = vec![true; lines.len()];
+    // From the end up: how deep the last line that isn't aside is. It is
+    // under the nearest header less deep.
+    let mut under = 0;
+    for (line, aside) in lines.iter().zip(&mut aside).rev() {
+        let (depth, stays) = match line {
+            Line::Request { depth, index, .. } => (*depth, sent(*index)),
+            Line::Folder { depth, .. } => (*depth, *depth < under),
+            Line::Space { .. } => (0, under > 0),
+        };
+        if stays {
+            (*aside, under) = (false, depth);
+        }
+    }
+    aside
 }
 
 #[cfg(test)]
@@ -207,7 +236,17 @@ mod tests {
             failure: None,
             checks: Vec::new(),
             error_text: None,
+            warnings: Vec::new(),
         }
+    }
+
+    /// [`Board::band`], when its lines are all in a row.
+    fn band(board: &Board, budget: usize) -> (Range<usize>, usize) {
+        let (lines, more) = board.band(budget);
+        let from = lines.first().copied().unwrap_or(0);
+        let range = from..from + lines.len();
+        assert_eq!(lines, range.clone().collect::<Vec<_>>());
+        (range, more)
     }
 
     fn run(board: &mut Board, index: usize) {
@@ -246,7 +285,7 @@ mod tests {
         board.finish(2, result(Some(200)));
         board.finish(1, result(Some(200)));
         assert!(board.take_final().is_empty());
-        assert_eq!(board.band(10), (0..3, 0));
+        assert_eq!(band(&board, 10), (0..3, 0));
         board.finish(0, result(Some(200)));
         assert_eq!(board.take_final(), 0..3);
     }
@@ -257,13 +296,13 @@ mod tests {
     fn band_leaves_out_waiting_rows_that_dont_fit() {
         let mut board = requests(10);
         run(&mut board, 0);
-        assert_eq!(board.band(4), (0..3, 7));
+        assert_eq!(band(&board, 4), (0..3, 7));
         // Everything fits: nothing is left out, no `… N more` line.
-        assert_eq!(board.band(10), (0..10, 0));
+        assert_eq!(band(&board, 10), (0..10, 0));
         // The band starts at the flushed mark.
         board.finish(0, result(Some(200)));
         assert_eq!(board.take_final(), 0..1);
-        assert_eq!(board.band(4), (1..4, 6));
+        assert_eq!(band(&board, 4), (1..4, 6));
     }
 
     /// Lines through the newest started request are always in, whatever the
@@ -274,7 +313,7 @@ mod tests {
         for index in 0..4 {
             run(&mut board, index);
         }
-        assert_eq!(board.band(2), (0..4, 2));
+        assert_eq!(band(&board, 2), (0..4, 2));
     }
 
     /// Trailing headers with no request after them are not "more".
@@ -286,9 +325,9 @@ mod tests {
             Line::Space { slug: "empty".into(), name: "empty".into() },
         ]);
         run(&mut board, 0);
-        assert_eq!(board.band(3), (0..3, 0));
+        assert_eq!(band(&board, 3), (0..3, 0));
         // Too tight for the second request: it is the one "more".
-        assert_eq!(board.band(2), (0..1, 1));
+        assert_eq!(band(&board, 2), (0..1, 1));
         // Only headers beyond the band: no line is kept back for "more".
         let mut board = Board::new(vec![
             request(0),
@@ -296,7 +335,7 @@ mod tests {
             Line::Space { slug: "b".into(), name: "b".into() },
         ]);
         run(&mut board, 0);
-        assert_eq!(board.band(2), (0..2, 0));
+        assert_eq!(band(&board, 2), (0..2, 0));
     }
 
     /// The band's budget, plus the progress line, holds a new start back.
@@ -368,7 +407,7 @@ mod tests {
         assert_eq!(board.take_final(), 0..1);
         let mut board = Board::again(lines, results(), Some(1));
         assert!(board.take_final().is_empty());
-        assert_eq!(board.band(10), (1..4, 0));
+        assert_eq!(band(&board, 10), (1..4, 0));
         run(&mut board, 1);
         let posted = SuiteResult { method: Some(Method::Post), ..result(Some(201)) };
         board.finish(1, posted);
@@ -380,12 +419,54 @@ mod tests {
         assert!(matches!(board.state(3), RowState::Done(r) if r.status == Some(500)));
     }
 
+    /// Triage spec T5: without room for all of a resend, what isn't sent
+    /// gives way, headers with nothing sent under them included.
+    #[test]
+    fn a_resend_too_tall_shows_what_is_sent() {
+        let space = |slug: &str| Line::Space { slug: slug.into(), name: slug.into() };
+        let folder =
+            |depth: usize, path: &str| Line::Folder { depth, path: path.into(), name: path.into() };
+        let at = |depth: usize, index: usize| Line::Request {
+            depth,
+            index,
+            method: Some(Method::Get),
+            name: format!("r{index}"),
+        };
+        let lines = vec![
+            space("one"),
+            at(1, 0),
+            folder(1, "one/a"),
+            at(2, 1),
+            space("two"),
+            folder(1, "two/a"),
+            at(2, 2),
+            folder(1, "two/b"),
+            folder(2, "two/b/c"),
+            at(3, 3),
+            at(3, 4),
+            folder(2, "two/b/d"),
+            at(3, 5),
+        ];
+        let sent = [0, 4];
+        let results =
+            (0..6).map(|index| (!sent.contains(&index)).then(|| result(Some(200)))).collect();
+        let mut board = Board::again(lines, results, None);
+        assert_eq!(board.take_final(), 0..1);
+        run(&mut board, 0);
+        // All twelve, or r0, then two, two/b, two/b/c and r4.
+        assert_eq!(band(&board, 12), (1..13, 0));
+        assert_eq!(board.band(11), (vec![1, 4, 7, 8, 10], 4));
+        assert_eq!(board.band(4), (vec![1, 4, 7], 5));
+        assert!(!board.may_start(4, 5));
+        assert!(board.may_start(4, 6));
+    }
+
     /// Review focus 5: an empty suite has nothing to hold back.
     #[test]
     fn an_empty_board_is_all_final() {
         let mut board = Board::new(vec![]);
         assert_eq!(board.take_final(), 0..0);
-        assert_eq!(board.band(5), (0..0, 0));
+        assert_eq!(band(&board, 5), (0..0, 0));
         assert!(board.lines().is_empty());
     }
 

@@ -49,8 +49,10 @@ regex = "1"
 # unix, crossterm's own `poll`/`read` consume bytes from fd 0 into its
 # internal parser, which would swallow our OSC/DA1 replies before we could
 # see them. Version pinned to match crossterm's existing transitive `rustix`
-# dependency so `cargo tree` shows a single copy.
-rustix = { version = "1.1", features = ["event"] }
+# dependency so `cargo tree` shows a single copy. `process` has SIGCONT's
+# number, which differs by platform, for the keys after a suite
+# (cli/suite/after/mod.rs).
+rustix = { version = "1.1", features = ["event", "process"] }
 
 [features]
 # Exposes test-only helpers (e.g. `Clipboard::new_for_test`,

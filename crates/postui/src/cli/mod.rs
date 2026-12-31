@@ -1356,7 +1356,7 @@ async fn live_suite(
     host: &Host,
 ) -> ExitCode {
     let mut live = suite::Live::new(std::io::stdout(), color, terminal_size(), error_lines);
-    let cancel = ctrl_c_cancels().await;
+    let (cancel, resumed) = (ctrl_c_cancels().await, suite::Resumed::watch());
     let stdin_tty = std::io::IsTerminal::is_terminal(&std::io::stdin());
     let keep = suite::keeps(stdin_tty);
     let run = suite::suite(g, which, opts, jobs, keep, &mut live, cancel).await;
@@ -1365,7 +1365,7 @@ async fn live_suite(
         Err(e) => return out::fail(&e, g.json),
     };
     done.report.set_error_lines(error_lines);
-    let note = live_output(&mut done.report, &done.mask, output);
+    let note = live_output(&mut done.report, &done.mask, output, run::write_output);
     let table = live.finish(&done.report, note);
     if !suite::follows(stdin_tty, &done.report) {
         return live_status(&done.report);
@@ -1373,7 +1373,7 @@ async fn live_suite(
     let (settings, opts) = (done.settings.clone(), opts.clone());
     let output = output.map(Path::to_path_buf);
     let again = suite::Again { settings, opts, jobs, error_lines, output, color };
-    suite::follow(done, table, again, host).await
+    suite::follow(done, table, again, resumed, host).await
 }
 
 /// `postui suite` comparing two sides at a terminal: the compare live view
@@ -1396,7 +1396,7 @@ async fn live_compare(
         Ok(done) => done,
         Err(e) => return out::fail(&e, g.json),
     };
-    let note = live_output(&mut report, &mask, output);
+    let note = live_output(&mut report, &mask, output, run::write_output);
     live.finish(&report, note);
     live_status(&report)
 }
@@ -1432,12 +1432,13 @@ async fn ctrl_c_cancels() -> impl std::future::Future<Output = ()> {
 }
 
 /// A live run's `-o`: the plain report written to `output` once the run, or
-/// a resend after it, is over, and what the finish says of it. `mask` masks a
-/// failed write's message.
+/// a resend after it, is over, and what the finish says of it. `write` puts
+/// the bytes there, and `mask` masks a failed write's message.
 fn live_output<R: suite::Reported>(
     report: &mut R,
     mask: &Mask,
     output: Option<&std::path::Path>,
+    write: fn(&Path, &[u8]) -> Result<(), CliError>,
 ) -> suite::FileNote {
     match output {
         None => suite::FileNote::None,
@@ -1451,7 +1452,7 @@ fn live_output<R: suite::Reported>(
         Some(file) => {
             let written = run::absolute(file).and_then(|path| {
                 report.set_output_file(path.clone());
-                run::write_output(&path, report.text().as_bytes()).map(|()| path)
+                write(&path, report.text().as_bytes()).map(|()| path)
             });
             match written {
                 Ok(path) => suite::FileNote::Written(path),

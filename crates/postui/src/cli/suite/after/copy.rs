@@ -166,6 +166,7 @@ mod tests {
             failure: None,
             checks: vec![],
             error_text: None,
+            warnings: Vec::new(),
         };
         let exchange =
             Exchange { sent_headers: vec![], request_body: None, response: Some(response) };

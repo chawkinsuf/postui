@@ -85,9 +85,9 @@ change the project file format.
   with a command that runs them again. `r` sends them again, and the exit
   status is 0 once nothing fails. A resend updates the table's rows and
   totals, or prints the whole table again below when the request has
-  scrolled off the screen, and writes a file from `-o` again with the
-  latest results. `o`, in the results, opens the request in
-  postui with the failed response already there. `q` quits. A script that
+  scrolled off the screen or the table may have moved, and writes a file
+  from `-o` again with the latest results. `o`, in the results, opens the
+  request in postui with the failed response already there. `q` quits. A script that
   runs the suite under a terminal needs `--plain`, which never waits; a pipe
   and `--json` don't either.
 - The agent skill has a recipe for working through the failures of a

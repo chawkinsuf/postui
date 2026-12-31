@@ -230,8 +230,9 @@ impl SideRun {
                 read.compare
             }
             Ok((read, Ok((request, prepare_warnings)))) => {
-                self.request_warnings
-                    .extend(prepare_warnings.iter().map(|w| s.mask.apply(&format!("{slug}: {w}"))));
+                let warned = prepare_warnings.iter().map(|w| format!("{slug}: {w}"));
+                result.warnings = warned.map(|w| s.mask.apply(&w)).collect();
+                self.request_warnings.extend(result.warnings.iter().cloned());
                 result.method = Some(request.method);
                 result.url = Some(shown_url(&request, self.show_secrets));
                 let url = result.url.clone();

@@ -11,7 +11,7 @@ use crate::cli::checks::status_failed;
 use crate::cli::mask::Mask;
 use crate::cli::out::rel;
 use crate::cli::read::{open, pick_env};
-use crate::cli::run::{FAILED, Session, Settings, session};
+use crate::cli::run::{FAILED, Session, Settings, rewrite_output, session};
 use crate::cli::suite::excerpt::error_text;
 use crate::cli::suite::{
     Chosen, Failed, FileNote, Finished, Keep, SuiteReport, SuiteResult, Totals, Watch, Which,
@@ -40,7 +40,7 @@ pub(super) struct Triage {
     pub mask: Mask,
     /// The whole run, a result for each request in sidebar order: the latest
     /// one, without its error body, which `failures` has. Its warnings are
-    /// without the one of `file`.
+    /// those of opening the project, as the last send that landed found it.
     report: SuiteReport,
     /// Where `-o`'s file was last written, if it was given, or the warning
     /// that says why it couldn't be: then the status is 1 (triage spec F3).
@@ -81,11 +81,9 @@ impl Ready {
 
 impl Triage {
     pub(super) fn new(done: Finished, again: Again) -> Triage {
-        let Finished { mut report, mask, failed, .. } = done;
+        let Finished { mut report, opened, mask, failed, .. } = done;
         let file = report.written();
-        if file.is_err() {
-            report.warnings.pop();
-        }
+        report.warnings = opened;
         for result in &mut report.results {
             result.error_text = None;
         }
@@ -241,15 +239,12 @@ impl Triage {
     }
 
     /// Takes in what a resend gave: each request that finished has its new
-    /// result, one that passed included, and what it warned of is a warning of
-    /// the run.
+    /// result, one that passed included, with what it warns of now.
     pub(super) fn landed(&mut self, done: Finished) {
-        let Finished { report, failed: mut sent, .. } = done;
-        self.landed |= !report.results.is_empty();
-        for warning in report.warnings {
-            if !self.report.warnings.contains(&warning) {
-                self.report.warnings.push(warning);
-            }
+        let Finished { report, opened, failed: mut sent, .. } = done;
+        if !report.results.is_empty() {
+            self.landed = true;
+            self.report.warnings = opened;
         }
         let passed = report.results.into_iter().filter(|r| r.passed());
         sent.extend(passed.map(|result| self.without_exchange(result)));
@@ -312,6 +307,12 @@ impl Triage {
         result
     }
 
+    /// Whether `-o` names a pipe or a device, which has the run's report and
+    /// no later one (triage spec F5).
+    pub(super) fn writes_once(&self) -> bool {
+        self.again.output.as_deref().is_some_and(crate::hostfs::is_pipe_or_device)
+    }
+
     /// The whole run as it stands, for the table, and what became of `-o`'s
     /// file, which is written again if a resend landed since the last time
     /// (triage spec F1, F2). The caller prints it: no row counts as changed
@@ -321,22 +322,26 @@ impl Triage {
         let landed = std::mem::take(&mut self.landed);
         let results: Vec<SuiteResult> =
             (0..self.report.results.len()).map(|row| self.shown(row)).collect();
+        let opened = self.report.warnings.iter().map(|w| self.mask.apply(w));
+        let warned = results.iter().flat_map(|result| result.warnings.iter().cloned());
         let mut report = SuiteReport {
             totals: Totals::of(&results, self.report.totals.elapsed_ms),
+            warnings: opened.chain(warned).collect(),
             results,
-            warnings: self.report.warnings.iter().map(|w| self.mask.apply(w)).collect(),
             output_file: None,
             write_failed: false,
             ..self.report.clone()
         };
-        if landed && let Some(output) = &self.again.output {
-            let note = live_output(&mut report, &self.mask, Some(output));
+        let once = self.writes_once();
+        if landed && !once && self.again.output.is_some() {
+            let output = self.again.output.as_deref();
+            let note = live_output(&mut report, &self.mask, output, rewrite_output);
             self.file = report.written();
             return (report, note);
         }
         let note = match &self.file {
-            Ok(None) => FileNote::None,
-            Ok(Some(file)) => FileNote::Written(file.clone()),
+            Ok(Some(file)) if !once => FileNote::Written(file.clone()),
+            Ok(_) => FileNote::None,
             Err(why) => {
                 report.note_write_failure(self.mask.apply(why));
                 FileNote::None

@@ -493,8 +493,17 @@ pub(super) fn absolute(file: &Path) -> Result<PathBuf, CliError> {
 
 /// Writes `bytes` to the absolute path `file`.
 pub(super) fn write_output(file: &Path, bytes: &[u8]) -> Result<(), CliError> {
-    hostfs::write_output_file(file, bytes)
-        .map_err(|e| CliError::at(format!("could not write {}: {e}", file.display()), file.into()))
+    hostfs::write_output_file(file, bytes).map_err(|e| not_written(file, &e))
+}
+
+/// Writes `bytes` over what an earlier [`write_output`] wrote to `file`, which
+/// stays when that fails.
+pub(super) fn rewrite_output(file: &Path, bytes: &[u8]) -> Result<(), CliError> {
+    hostfs::rewrite_output_file(file, bytes).map_err(|e| not_written(file, &e))
+}
+
+fn not_written(file: &Path, e: &std::io::Error) -> CliError {
+    CliError::at(format!("could not write {}: {e}", file.display()), file.into())
 }
 
 /// Fills `report` from `raw`: the response, the request's `checks` run over

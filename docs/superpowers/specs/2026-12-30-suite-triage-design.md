@@ -166,15 +166,16 @@ of it stands inside it.
 |---|------|------|
 | T1 | A resend with `r`, and leaving the results view (`esc`, `q`, ctrl+c) after a resend there that landed, brings the row and the lines under it up to date | you |
 | T2 | With it go the total row, the counts and the ` OK ` or ` FAIL ` | mine |
-| T3 | Every row to redraw is still on the screen, whole, and the terminal's size hasn't changed since the table was printed: the table is redrawn in place from the first of them down. What is above isn't touched | mine |
+| T3 | Every row to redraw is still on the screen, whole, the terminal's size hasn't changed since the table was printed, and nothing else may have moved it (T12): the table is redrawn in place from the first of them down. What is above isn't touched | mine |
 | T4 | Otherwise the whole table prints again below, its header included, and what was there stays in the scrollback as it was. Never some in place and some below | printing the whole table: you; the rest: mine |
-| T5 | While `r` runs, either way, the rows being sent show their progress as in any live run, and the others have the results they had. From the view the table is printed once, finished | mine |
+| T5 | While `r` runs, either way, the rows being sent show their progress as in any live run, and the others have the results they had. While the rows left don't fit on the screen, only those being sent show, under their headers, with `… N more` for the rest: what passed between two failures doesn't hold the second one back from `--jobs` (review round 1). From the view the table is printed once, finished | mine |
 | T6 | A request a stopped resend didn't finish has its earlier result in the table, and the badge is ` OK ` or ` FAIL `, not ` CANCELLED ` | mine |
 | T7 | Nothing landed in the view: the screen stays as it was | mine |
 | T8 | A request deleted since the run keeps its row, with `no request "…"`. With only such requests to send nothing is sent, so the table stays and the note says why | mine |
 | T9 | The counts and the total row are of all the rows shown. The time on the totals line stays the first run's, how long the whole run took: a resend of a few requests says nothing of that | mine |
-| T10 | A warning the resend gives joins the table's. All that is printed again goes through the mask of the run and its resends together | mine |
+| T10 | A request's warnings go with its result, so a resend replaces them, and the project's own are those of the last resend that landed: one that was dealt with is gone (review round 1). All that is printed again goes through the mask of the run and its resends together | mine |
 | T11 | Whether a row is on the screen is counted from the cursor back, in lines as they wrapped, the line of keys among them. What can't be counted for sure (text that terminals give different widths) counts as gone | mine |
+| T12 | Where the table is can't be told, so the whole of it prints below (T4): after a key typed while the suite or a resend ran, which the terminal echoes; after Ctrl+Z and `fg`; after a resend was stopped with ctrl+c; after `o`; after `-o` to a pipe or a device. The next resend is in place again (review round 1) | mine |
 
 `-o`'s file: "yes, update the -o file too" (you, asked with the first run's
 results then gone from it named as the cost).
@@ -185,6 +186,21 @@ results then gone from it named as the cost).
 | F2 | It holds the whole run with every request's latest result, by the code that wrote it first, so it agrees with the table | mine |
 | F3 | A write that fails is a warning, as the first one is. The status and the badge go by the last write: a good one clears an earlier failure | mine |
 | F4 | A send made in the app after `o` changes neither the table nor the file (O4) | mine |
+| F5 | A pipe or a device (`/dev/stdout`, a named pipe) has the first report only: nobody may be reading the pipe any more, and postui would wait for a reader. The table after a resend then has no `written to` line. A write that fails leaves the file as it was (review round 1) | mine |
+
+T12 is coarser than it could be, on purpose. The live view stays out of raw
+mode and leaves the echo on (live view spec §5.5): turning the echo off would
+keep an Enter from moving anything, but a run that is killed could leave the
+terminal without it. So an Enter is only noticed, once the keys are read, and
+which key it was isn't looked at. Ctrl+C has the terminal drop what was typed
+before it, so a stopped resend can't rule an Enter out. The app may have been
+resized, or have run an editor. The cost is a second table where the first
+would have done; drawing over the wrong lines would leave the old row beside
+the new one.
+
+What this doesn't cover: an Enter, or a resize, while a resend is drawing
+leaves a line of the rows in progress in that table, as in a first run. The
+table of the next resend is whole.
 
 ### The results view
 
@@ -308,8 +324,9 @@ postui suite customer/invoices/get-invoice-by-id -p /home/me/billing --env dev -
   text, on a stand-in terminal that wraps and scrolls. Left by each key; `r`
   that passes, fails again, is stopped; wrapped rows; error lines that come
   and go; a row on the screen's top line and one line above it; one of two
-  rows scrolled off; a new size. The file after each kind of resend, and
-  after a failed write and then a good one.
+  rows scrolled off; a new size; each case of T12; failures far apart in a
+  tall table. The file after each kind of resend, after a failed write and
+  then a good one, and after a write the disk had no room for; a pipe.
 - By hand in tmux before merge: the run, the view, `o` and back, and
   pasting after quitting.
 

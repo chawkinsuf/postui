@@ -8,7 +8,8 @@
 //! (§5.5). The redraw goes up as many lines as it drew, so anything else
 //! that moves the cursor (an Enter typed during the run, a terminal that
 //! rewraps the band on a resize) makes the next wipe stop short, and part
-//! of the old band stays above the new one.
+//! of the old band stays above the new one. A resend then doesn't draw over
+//! that table ([`Table::lost`]).
 //!
 //! The finish gives a [`Table`], with which [`Live::again`] shows some of
 //! the run's requests being sent again: over what was printed, when that is
@@ -64,8 +65,15 @@ impl Table {
     pub(super) fn resized(&mut self, size: (u16, u16)) {
         if size != self.size {
             self.size = size;
-            self.heights.fill(None);
+            self.lost();
         }
+    }
+
+    /// The cursor may not be on the line after what is printed so far, or
+    /// something else may be in it: a resend is not to draw over it (triage
+    /// spec T12).
+    pub(super) fn lost(&mut self) {
+        self.heights.fill(None);
     }
 
     /// How many lines over the cursor line `at` of the list starts, with the
@@ -322,8 +330,9 @@ impl<W: Write> Live<W> {
             fit(&mut segs, cols);
             paint(&segs, self.color)
         };
-        let (range, more) = self.board.band(rows.saturating_sub(3));
-        let mut lines: Vec<String> = range.map(|at| fitted(self.row(at, now, band_row))).collect();
+        let (band, more) = self.board.band(rows.saturating_sub(3));
+        let row = |at: usize| fitted(self.row(at, now, band_row));
+        let mut lines: Vec<String> = band.into_iter().map(row).collect();
         let mut more = (more > 0)
             .then(|| fitted(vec![Seg::new(format!("… {more} more"), Some(Tone::Dim), 0)]));
         let mut blank = true;
@@ -521,6 +530,7 @@ mod tests {
             failure: None,
             checks: Vec::new(),
             error_text: None,
+            warnings: Vec::new(),
         }
     }
 
@@ -1060,6 +1070,42 @@ mod tests {
         }
         // The top line of the screen was tried for each.
         assert_eq!(edges.len(), 10);
+    }
+
+    /// Triage spec T5: failures far apart in a table too tall for the screen
+    /// go out together, up to `jobs`, and each shows its progress, whatever
+    /// passed between them.
+    #[test]
+    fn failures_far_apart_are_sent_together() {
+        let (n, sent) = (121, [2, 40, 80, 120]);
+        let mut old: Vec<SuiteResult> = (0..n).map(ok).collect();
+        for index in sent {
+            old[index] = failing(index, 1);
+        }
+        let mut out = Vec::new();
+        let table = first_run(&mut out, (80, 24), &old, &[]);
+        let others = (0..n).map(|i| (!sent.contains(&i)).then(|| old[i].clone())).collect();
+        let size = Box::new(|| (80, 24));
+        let mut live = Live::again(out, false, size, None, table, others, sent[0]);
+        live.tick();
+        for index in sent {
+            assert!(live.may_start(index), "{index}");
+            live.started(index, Some("http://x"));
+            live.tick();
+        }
+        assert!(live.drawn < 24, "{}", live.drawn);
+        let text = Screen::after(80, 24, &live.out).text();
+        let band = &text[text.len() - live.drawn..];
+        for index in sent {
+            assert!(band.iter().any(|line| line.contains(&name(index))), "{index}: {band:#?}");
+        }
+        for index in sent {
+            live.finished(index, &ok(index));
+        }
+        let now: Vec<SuiteResult> = (0..n).map(ok).collect();
+        live.finish(&report(now.clone(), false, Vec::new()), FileNote::None);
+        let text = Screen::after(80, 24, &live.out).text();
+        assert!(text.ends_with(&table_text(80, &now, &[])), "{text:#?}");
     }
 
     /// Triage spec T4: at a new size nothing is where it was.
