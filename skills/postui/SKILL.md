@@ -199,16 +199,19 @@ and secrets, and is kept out of git.
 A variable declared `secret = true` keeps its value in
 `.postui/secrets.toml`, which the user fills in through postui. Avoid
 secrets unless the user explicitly asks: don't read that file, don't pass
-`--show-secrets`, and don't put a secret's value in a project file. Output
-masks each secret's exact value as `●●●●●●`, but a value the server sends
-back re-encoded or escaped (base64, JSON-escaped, URL-encoded), or that a
-`--jq` filter transforms, is not caught, so a response body can still show
-one. So can the request, when another variable holds the value or it is
+`--show-secrets`, and don't put a secret's value in a project file. `run`
+and `suite` mask each secret's exact value as `●●●●●●`, but a value the
+server sends back re-encoded or escaped (base64, JSON-escaped, URL-encoded),
+or that a `--jq` filter transforms, is not caught, so a response body can
+still show one. So can the request, when another variable holds the value or it is
 written out, not put in by the secret's own `{{token}}`: any enabled
 `[params]` row has the URL's whole query encoded (a `+`, `/` or `=`, say),
 a `user:password@` in the URL becomes a base64 `Authorization`, and header
 names and the `Host` go out in lowercase. A secret shorter than 4 characters
-isn't looked for (`check` warns). A request that needs a missing secret won't
+isn't looked for (`check` warns). `vars` masks only the variable declared
+secret, not another variable or a selector option that holds the same value.
+The other commands, and an error that quotes a broken file's line, print
+what the project files say as it is. A request that needs a missing secret won't
 prepare (`check` only warns about it). When what you are checking doesn't
 need the secret, such as a header the server ignores, `--var NAME=` sends
 the request with it empty for that run; otherwise ask the user to set it in

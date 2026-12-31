@@ -632,7 +632,8 @@ unless you give `--show-secrets`. They look for the exact value, so a secret
 in another form can still show:
 
 - **In a response**, when the server sends the secret back changed, such as in
-  base64, percent-encoded or JSON-escaped, or when a jq filter changes it.
+  base64, percent-encoded or JSON-escaped, or when a jq filter changes it. A
+  secret that is itself JSON can show in parts.
 - **In the request**, when the secret is inside another variable or written
   out in the request, and sending the request changes it. It is
   percent-encoded in the URL of a request with `[params]`, in base64 in the
@@ -643,3 +644,10 @@ In those places in the request, a secret put in by its own `{{token}}` is
 hidden. A secret shorter than 4 characters isn't looked for, and
 `postui check` warns about it. `postui run -o` without a filter writes the
 body to the file as it came, secrets included.
+
+`postui vars` masks only the variable declared secret, not another variable or
+a selector option that holds the same value. The other commands mask nothing:
+they print names, URLs and jq filters as your project files have them. An error
+about a `project.toml`, `variables.toml` or environment file that doesn't
+parse quotes the line as it is, also from `run` and `suite`. One about
+`.postui/secrets.toml` quotes nothing.
