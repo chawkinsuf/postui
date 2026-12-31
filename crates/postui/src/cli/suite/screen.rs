@@ -106,11 +106,6 @@ impl Screen {
         assert!(self.lines[self.line + 1..].iter().all(|line| shown(line).is_empty()));
         self.lines[..self.line].iter().map(shown).collect()
     }
-
-    /// How many lines are on the screen, the cursor's the last.
-    pub(super) fn on_screen(&self) -> usize {
-        self.line + 1 - self.top
-    }
 }
 
 #[test]
@@ -118,7 +113,7 @@ fn it_wraps_and_scrolls_and_keeps_what_scrolled_off() {
     let mut screen = Screen::new(4, 3);
     screen.write("one\r\nabcd\r\nabcdef\r\n");
     assert_eq!(screen.text(), ["one", "abcd", "abcd", "ef"]);
-    assert_eq!((screen.top, screen.on_screen()), (2, 3));
+    assert_eq!(screen.top, 2);
     // No further up than the screen's top line.
     screen.write("\x1b[9F\x1b[2Kx\x1b[1E\x1b[2K\x1b[1mé名名\x1b[0m\n");
     assert_eq!(screen.text(), ["one", "abcd", "x", "é名", "名"]);

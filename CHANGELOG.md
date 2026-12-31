@@ -83,14 +83,11 @@ change the project file format.
   it waits for a key. `enter` opens the results, with each failed request's
   whole response, headers and what was sent. `c` copies the failures as text,
   with a command that runs them again. `r` sends them again, and the exit
-  status is 0 once nothing fails. A resend updates the table's rows and
-  totals, or prints the whole table again below when the request has
-  scrolled off the screen or the table may have moved, and writes a file
-  from `-o` again with the latest results. `o`, in the results, opens the
-  request in postui with the failed response already there. `q` quits. What
-  you type while the requests run no longer shows between the rows. A script
-  that runs the suite under a terminal needs `--plain`, which never waits; a
-  pipe and `--json` don't either.
+  status is 0 once nothing fails. A resend prints a new table of the whole
+  run with the latest results, and writes them to the file from `-o` too.
+  `o`, in the results, opens the request in postui with the failed response
+  already there. `q` quits. A script that runs the suite under a terminal
+  needs `--plain`, which never waits; a pipe and `--json` don't either.
 - The agent skill has a recipe for working through the failures of a
   compare run, from a report you saved with `-o` to a last full run. It has
   the agent ask you before it leaves anything out of the comparison,

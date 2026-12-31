@@ -248,18 +248,12 @@ mouse wheel scroll its details. `c` and `r` copy and resend the selected
 request; one that passes now gets a ✓ and stays until you leave. `Esc` goes
 back to the line of keys.
 
-A resend brings the table up to date, from the line of keys as it goes and
-from the results when you leave them: the new rows, totals and counts take
-the old ones' place. When a request you sent again has scrolled off the
-screen, or the terminal has another size, the whole table prints again below
-instead. It does too when something else had the terminal since: the shell,
-after `Ctrl+Z`, or postui, opened with `o`. Either way the last table is
-complete, to copy, and a secret you added since is masked in all of it, even
-if you stopped the resend or nothing could be sent. The time on its last line
-stays that of the first run. A file from `-o` is written again too, with the
-latest result of every request.
-A pipe or a device, such as `/dev/stdout`, gets the first report only, and
-then a resend always prints a new table.
+A resend prints a new table below the old one, with the latest result of
+every request in the run, ready to copy. From the line of keys it prints as
+the requests are sent; from the results it prints once, when you leave them.
+The time on its last line stays that of the first run. A file from `-o` is
+written again with the same results. A pipe or a device, such as
+`/dev/stdout`, gets the first report only.
 
 `o` opens the selected request in postui, the failed response already there.
 Nothing is sent. postui switches to the run's environment and selector

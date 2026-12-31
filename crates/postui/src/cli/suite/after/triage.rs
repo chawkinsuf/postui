@@ -11,20 +11,20 @@ use crate::cli::checks::status_failed;
 use crate::cli::mask::Mask;
 use crate::cli::out::rel;
 use crate::cli::read::{open, pick_env};
-use crate::cli::run::{FAILED, Session, Settings, rewrite_output, session};
+use crate::cli::run::{FAILED, Session, Settings, session};
 use crate::cli::suite::excerpt::error_text;
 use crate::cli::suite::{
-    Chosen, Failed, FileNote, Finished, Keep, SuiteReport, SuiteResult, Totals, Watch, Which,
+    Chosen, Failed, FileNote, Finished, Keep, Plan, SuiteReport, SuiteResult, Totals, Watch, Which,
     chosen_to_send, send_chosen, slugs_of,
 };
 use crate::cli::{AppError, CliError, live_output};
 use crate::clipboard::{Clipboard, CopyResult};
 use crate::config::Loaded;
+use crate::hostfs::is_pipe_or_device;
 use crate::http::{Failure, ResponseData};
 use postui_core::project::Project;
 use postui_core::storage;
 use std::future::Future;
-use std::path::PathBuf;
 use std::process::ExitCode;
 
 /// What the notes call opening the app.
@@ -38,19 +38,17 @@ pub(super) struct Triage {
     /// value may have changed in between, and an earlier result can hold the
     /// value it had then.
     pub mask: Mask,
+    /// The run's, for each new table.
+    pub plan: Plan,
     /// The whole run, a result for each request in sidebar order: the latest
     /// one, without its error body, which `failures` has. Its warnings are
-    /// those of opening the project, as the last send that landed found it.
+    /// those of opening the project, as the last send that landed found it,
+    /// and its `write_failed` is of the last time `-o` was written.
     report: SuiteReport,
-    /// Where `-o`'s file was last written, if it was given, or the warning
-    /// that says why it couldn't be: then the status is 1 (triage spec F3).
-    file: Result<Option<PathBuf>, String>,
-    /// The rows of `report` with another result than the table on the screen
-    /// has, or that `mask` may hide more of.
-    changed: Vec<usize>,
-    /// Whether that is reason enough to print the table again: a resend had a
-    /// result, or `mask` hides more. That a request is gone isn't.
-    due: bool,
+    /// Whether the last table and `-o`'s file are out of date: a resend had a
+    /// result since, or `mask` hides more (triage spec T4, T9). That a request
+    /// is gone isn't reason enough (T6).
+    pub due: bool,
 }
 
 /// A resend that can start.
@@ -82,14 +80,12 @@ impl Ready {
 
 impl Triage {
     pub(super) fn new(done: Finished, again: Again) -> Triage {
-        let Finished { mut report, opened, mask, failed, .. } = done;
-        let file = report.written();
+        let Finished { plan, mut report, opened, mask, failed, .. } = done;
         report.warnings = opened;
         for result in &mut report.results {
             result.error_text = None;
         }
-        let failures = Failures::new(failed);
-        Triage { failures, again, mask, report, file, changed: Vec::new(), due: false }
+        Triage { failures: Failures::new(failed), again, mask, plan, report, due: false }
     }
 
     /// The slugs of what still fails.
@@ -100,7 +96,7 @@ impl Triage {
     /// 1 while anything fails, or `-o`'s file couldn't be written, else 0
     /// (triage spec K5).
     pub(super) fn status(&self) -> ExitCode {
-        if self.file.is_err() || !self.failing().is_empty() {
+        if self.report.write_failed || !self.failing().is_empty() {
             ExitCode::from(FAILED)
         } else {
             ExitCode::SUCCESS
@@ -215,12 +211,9 @@ impl Triage {
         let mut s = session(&self.again.global(), &self.again.opts())?;
         // The resend hides both too: its `--var`s are still the run's.
         let mask = Mask::both(&self.mask, &s.mask);
-        if mask != self.mask {
-            // Any row may show what is a secret only now.
-            self.changed.extend(0..self.report.results.len());
-            self.due = true;
-            self.mask = mask;
-        }
+        // What was printed may show what is a secret only now.
+        self.due |= mask != self.mask;
+        self.mask = mask;
         s.mask = self.mask.clone();
         let (names, gone) = still_there(&s, slugs);
         // No name at all would be the whole project.
@@ -263,7 +256,6 @@ impl Triage {
         for new in &sent {
             if let Some(row) = self.row(&new.result.request) {
                 self.report.results[row] = new.result.clone();
-                self.changed.push(row);
             }
         }
         self.failures.update(sent);
@@ -286,14 +278,6 @@ impl Triage {
         ready.slugs().iter().filter_map(|slug| self.row(slug)).collect()
     }
 
-    /// The first row of the table to print again, `sending` being on their
-    /// way. `None` when nothing is, nothing landed since it was printed and no
-    /// new secret was found (triage spec T7, T10).
-    pub(super) fn first_changed(&self, sending: &[usize]) -> Option<usize> {
-        let due = self.due || !sending.is_empty();
-        self.changed.iter().chain(sending).copied().min().filter(|_| due)
-    }
-
     /// What each row shows, but for those of `sending`.
     pub(super) fn others(&self, sending: &[usize]) -> Vec<Option<SuiteResult>> {
         let rows = 0..self.report.results.len();
@@ -314,18 +298,11 @@ impl Triage {
         result
     }
 
-    /// Whether `-o` names a pipe or a device, which has the run's report and
-    /// no later one (triage spec F5).
-    pub(super) fn writes_once(&self) -> bool {
-        self.again.output.as_deref().is_some_and(crate::hostfs::is_pipe_or_device)
-    }
-
-    /// The whole run as it stands, for the table, and what became of `-o`'s
-    /// file, which is written again if the table has another result than the
-    /// last time, or hides more (triage spec F1, F2). The caller prints it: no
-    /// row counts as changed after this.
+    /// The whole run as it stands, for the caller to print as a new table, and
+    /// what became of `-o`'s file, which is written again with it (triage spec
+    /// F1). A pipe or a device has had its one report (F4): a write to it that
+    /// failed still fails the run.
     pub(super) fn whole(&mut self) -> (SuiteReport, FileNote) {
-        let changed = !std::mem::take(&mut self.changed).is_empty();
         self.due = false;
         let results: Vec<SuiteResult> =
             (0..self.report.results.len()).map(|row| self.shown(row)).collect();
@@ -335,25 +312,15 @@ impl Triage {
             totals: Totals::of(&results, self.report.totals.elapsed_ms),
             warnings: opened.chain(warned).collect(),
             results,
-            output_file: None,
-            write_failed: false,
             ..self.report.clone()
         };
-        let once = self.writes_once();
-        if changed && !once && self.again.output.is_some() {
-            let output = self.again.output.as_deref();
-            let note = live_output(&mut report, &self.mask, output, rewrite_output);
-            self.file = report.written();
-            return (report, note);
+        let output = self.again.output.as_deref();
+        if output.is_some_and(is_pipe_or_device) {
+            return (report, FileNote::None);
         }
-        let note = match &self.file {
-            Ok(Some(file)) if !once => FileNote::Written(file.clone()),
-            Ok(_) => FileNote::None,
-            Err(why) => {
-                report.note_write_failure(self.mask.apply(why));
-                FileNote::None
-            }
-        };
+        report.write_failed = false;
+        let note = live_output(&mut report, &self.mask, output);
+        self.report.write_failed = report.write_failed;
         (report, note)
     }
 

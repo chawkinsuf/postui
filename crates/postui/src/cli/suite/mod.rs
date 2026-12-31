@@ -10,7 +10,6 @@ mod after;
 mod board;
 pub(super) mod compare;
 mod excerpt;
-mod hold;
 mod last;
 mod live;
 mod outline;
@@ -45,7 +44,6 @@ use tokio::time::MissedTickBehavior;
 
 pub(super) use after::{Again, follow, follows, keeps};
 pub(super) use compare::{CompareLive, QuietCompare, compare_suite};
-pub(super) use hold::Hold;
 pub(super) use last::Typed;
 pub(super) use live::{FileNote, Live};
 pub(super) use outline::{Line, Listed};
@@ -290,7 +288,6 @@ async fn evaluate(
 /// requests named on the command line), the `--select`s that
 /// differ from the saved selections, how many go at once, the list as the
 /// sidebar nests it, and how many requests there are.
-#[derive(Clone, Default)]
 pub(super) struct Plan {
     pub env: Option<String>,
     pub space: Option<String>,
@@ -471,6 +468,8 @@ fn chosen_to_send(s: &mut Session, which: &Which) -> Result<Chosen, CliError> {
 
 /// What [`suite`] gives back.
 pub struct Finished {
+    /// What the run was about to do, as its [`Watch`] was told.
+    pub(super) plan: Plan,
     pub report: SuiteReport,
     /// Those of the report's warnings that opening the project gave. The
     /// others are of a request.
@@ -614,7 +613,7 @@ async fn send_chosen(
         cancelled,
         error_lines: None,
     };
-    Finished { report, opened, mask: side.s.mask, settings, failed }
+    Finished { plan, report, opened, mask: side.s.mask, settings, failed }
 }
 
 impl SuiteReport {
@@ -650,15 +649,6 @@ impl SuiteReport {
         self.output_file = None;
         self.warnings.push(message);
         self.write_failed = true;
-    }
-
-    /// What became of `-o`: the file it was written to, if it was given, or
-    /// the warning [`Self::note_write_failure`] put last.
-    fn written(&self) -> Result<Option<PathBuf>, String> {
-        if self.write_failed {
-            return Err(self.warnings.last().cloned().unwrap_or_default());
-        }
-        Ok(self.output_file.clone())
     }
 
     /// A heading (naming the jobs when more than one went at once), a row a

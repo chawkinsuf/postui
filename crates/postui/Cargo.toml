@@ -49,14 +49,8 @@ regex = "1"
 # unix, crossterm's own `poll`/`read` consume bytes from fd 0 into its
 # internal parser, which would swallow our OSC/DA1 replies before we could
 # see them. Version pinned to match crossterm's existing transitive `rustix`
-# dependency so `cargo tree` shows a single copy. A suite's hold on the
-# terminal (cli/suite/hold.rs) has its modes from `termios`, and from
-# `process` the signals' numbers, which differ by platform.
-rustix = { version = "1.1", features = ["event", "process", "termios"] }
-# A signal's default action and the thread's signal mask, which rustix doesn't
-# have: a suite stops or ends by a signal once it has given the terminal back
-# (cli/suite/hold.rs). Already in the lock file as tokio's dependency.
-libc = "0.2"
+# dependency so `cargo tree` shows a single copy.
+rustix = { version = "1.1", features = ["event"] }
 
 [features]
 # Exposes test-only helpers (e.g. `Clipboard::new_for_test`,

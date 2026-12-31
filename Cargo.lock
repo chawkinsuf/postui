@@ -2102,7 +2102,6 @@ dependencies = [
  "futures",
  "http",
  "indexmap",
- "libc",
  "postui",
  "postui-core",
  "ratatui",

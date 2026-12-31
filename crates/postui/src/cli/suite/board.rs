@@ -51,23 +51,15 @@ impl Board {
         Board { lines, states, row_of, flushed: 0, newest: None, aside }
     }
 
-    /// A board for sending some requests of `lines` again: those `results`
-    /// has nothing for wait, and the others are done. The lines before
-    /// request `first`'s are printed already; all are to print when `None`.
-    pub(super) fn again(
-        lines: Vec<Line>,
-        results: Vec<Option<SuiteResult>>,
-        first: Option<usize>,
-    ) -> Board {
-        let mut board = Board::new(lines);
-        board.aside = aside(&board.lines, |index| !matches!(results.get(index), Some(Some(_))));
-        board.flushed = first.map_or(0, |index| board.row_of[index]);
+    /// Before anything starts, for a resend: only the requests `results`, by
+    /// request index, has nothing for are sent, and the others are done.
+    pub(super) fn already(&mut self, results: Vec<Option<SuiteResult>>) {
+        self.aside = aside(&self.lines, |index| results[index].is_none());
         for (index, result) in results.into_iter().enumerate() {
             if let Some(result) = result {
-                board.land(index, result);
+                self.land(index, result);
             }
         }
-        board
     }
 
     pub(super) fn lines(&self) -> &[Line] {
@@ -101,7 +93,7 @@ impl Board {
     /// Every request not finished has its result of `results`, by request
     /// index.
     pub(super) fn settle(&mut self, results: &[SuiteResult]) {
-        for (index, result) in results.iter().enumerate().take(self.states.len()) {
+        for (index, result) in results.iter().enumerate() {
             if !matches!(self.states[index], RowState::Done(_)) {
                 self.land(index, result.clone());
             }
@@ -396,17 +388,13 @@ mod tests {
         assert_eq!(board.take_final(), 0..3);
     }
 
-    /// Triage spec T3, T5, T6: a resend has the other rows done from the
-    /// start, prints from its first row down, and what it didn't finish gets
-    /// the result it had.
+    /// Triage spec T3, T5: a resend has the other rows done from the start,
+    /// and what it didn't finish gets the result it had.
     #[test]
     fn a_board_for_a_resend_waits_only_for_what_is_sent() {
-        let results = || vec![Some(result(Some(200))), None, Some(result(Some(200))), None];
-        let lines: Vec<Line> = (0..4).map(request).collect();
-        let mut board = Board::again(lines.clone(), results(), None);
+        let mut board = requests(4);
+        board.already(vec![Some(result(Some(200))), None, Some(result(Some(200))), None]);
         assert_eq!(board.take_final(), 0..1);
-        let mut board = Board::again(lines, results(), Some(1));
-        assert!(board.take_final().is_empty());
         assert_eq!(band(&board, 10), (1..4, 0));
         run(&mut board, 1);
         let posted = SuiteResult { method: Some(Method::Post), ..result(Some(201)) };
@@ -419,7 +407,7 @@ mod tests {
         assert!(matches!(board.state(3), RowState::Done(r) if r.status == Some(500)));
     }
 
-    /// Triage spec T5: without room for all of a resend, what isn't sent
+    /// Triage spec T3: without room for all of a resend, what isn't sent
     /// gives way, headers with nothing sent under them included.
     #[test]
     fn a_resend_too_tall_shows_what_is_sent() {
@@ -450,7 +438,8 @@ mod tests {
         let sent = [0, 4];
         let results =
             (0..6).map(|index| (!sent.contains(&index)).then(|| result(Some(200)))).collect();
-        let mut board = Board::again(lines, results, None);
+        let mut board = Board::new(lines);
+        board.already(results);
         assert_eq!(board.take_final(), 0..1);
         run(&mut board, 0);
         // All twelve, or r0, then two, two/b, two/b/c and r4.

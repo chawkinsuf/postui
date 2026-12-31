@@ -352,9 +352,10 @@ transforms is not. Exits 1 when any request failed.
 
 At a terminal a run with failures ends with keys to look at them, copy them
 or send them again, and waits for one; the status is 0 once nothing fails.
-Sending them again brings the table and -o's file up to date. The results
-can open a request in postui, which then saves the environment and options
-the run used as its own. --plain and --json never wait.
+Sending them again prints a new table of the whole run and writes -o's file
+again. The results can open a request in postui, which then saves the
+environment and options the run used as its own. --plain and --json never
+wait.
 
 With --against or --compare it is a compare run: every request is sent on
 two sides, A (--env) and B (--against, else A's environment), and fails
@@ -1342,8 +1343,7 @@ fn print_report<R: suite::Reported>(
 /// 2026-11-13 §4, §5). An error before the run starts is printed as any
 /// command's; the view has printed nothing by then. After a run with
 /// failures come the keys for them, when stdin is a terminal too, and the
-/// status is theirs, as `-o`'s file is from then on (triage spec 2026-12-30
-/// K1, K5).
+/// status is theirs (triage spec 2026-12-30 K1, K5).
 #[allow(clippy::too_many_arguments)]
 async fn live_suite(
     g: &Global,
@@ -1358,8 +1358,6 @@ async fn live_suite(
     let mut live = suite::Live::new(std::io::stdout(), color, terminal_size(), error_lines);
     let cancel = ctrl_c_cancels().await;
     let stdin_tty = std::io::IsTerminal::is_terminal(&std::io::stdin());
-    // Until the command ends, or the shell would have a terminal without echo.
-    let hold = stdin_tty.then(suite::Hold::take);
     let keep = suite::keeps(stdin_tty);
     let run = suite::suite(g, which, opts, jobs, keep, &mut live, cancel).await;
     let mut done = match run {
@@ -1367,15 +1365,18 @@ async fn live_suite(
         Err(e) => return out::fail(&e, g.json),
     };
     done.report.set_error_lines(error_lines);
-    let note = live_output(&mut done.report, &done.mask, output, run::write_output);
-    let table = live.finish(&done.report, note);
-    let Some(hold) = hold.filter(|_| suite::follows(stdin_tty, &done.report)) else {
+    let note = live_output(&mut done.report, &done.mask, output);
+    live.finish(&done.report, note);
+    // It holds every result, error bodies and all, and the keys can show for
+    // as long as the user likes.
+    drop(live);
+    if !suite::follows(stdin_tty, &done.report) {
         return live_status(&done.report);
-    };
+    }
     let (settings, opts) = (done.settings.clone(), opts.clone());
     let output = output.map(Path::to_path_buf);
     let again = suite::Again { settings, opts, jobs, error_lines, output, color };
-    suite::follow(done, table, again, hold, host).await
+    suite::follow(done, again, host).await
 }
 
 /// `postui suite` comparing two sides at a terminal: the compare live view
@@ -1398,7 +1399,7 @@ async fn live_compare(
         Ok(done) => done,
         Err(e) => return out::fail(&e, g.json),
     };
-    let note = live_output(&mut report, &mask, output, run::write_output);
+    let note = live_output(&mut report, &mask, output);
     live.finish(&report, note);
     live_status(&report)
 }
@@ -1434,13 +1435,12 @@ async fn ctrl_c_cancels() -> impl std::future::Future<Output = ()> {
 }
 
 /// A live run's `-o`: the plain report written to `output` once the run, or
-/// a resend after it, is over, and what the finish says of it. `write` puts
-/// the bytes there, and `mask` masks a failed write's message.
+/// a resend after it, is over, and what the finish says of it. `mask` masks a
+/// failed write's message.
 fn live_output<R: suite::Reported>(
     report: &mut R,
     mask: &Mask,
     output: Option<&std::path::Path>,
-    write: fn(&Path, &[u8]) -> Result<(), CliError>,
 ) -> suite::FileNote {
     match output {
         None => suite::FileNote::None,
@@ -1454,7 +1454,7 @@ fn live_output<R: suite::Reported>(
         Some(file) => {
             let written = run::absolute(file).and_then(|path| {
                 report.set_output_file(path.clone());
-                write(&path, report.text().as_bytes()).map(|()| path)
+                run::write_output(&path, report.text().as_bytes()).map(|()| path)
             });
             match written {
                 Ok(path) => suite::FileNote::Written(path),
