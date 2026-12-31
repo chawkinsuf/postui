@@ -77,7 +77,7 @@ impl Row {
 /// hides what it does in all of it; headers that were sent are in their own
 /// masked form unless `show_secrets`.
 pub(super) fn detail(item: &Item, mask: &Mask, show_secrets: bool) -> Vec<Row> {
-    let result = &item.result;
+    let result = item.shown(mask);
     let line = |text: &str, tone| Row::new(&mask.apply(text), tone);
     let mut rows = Vec::new();
     if let Some((method, url)) = result.method.zip(result.url.as_ref()) {
@@ -580,7 +580,7 @@ fn style(tone: Tone) -> Style {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cli::checks::checked;
+    use crate::cli::checks::{checked, judged};
     use crate::cli::suite::{Exchange, SuiteResult};
     use crate::http::{Failure, RawResponse};
     use crossterm::event::{KeyEvent, MouseEvent};
@@ -839,6 +839,7 @@ mod tests {
     fn a_failed_check_is_under_the_status() {
         let mut failed = answered("Health", 200, br#"{"ok":false}"#);
         failed.result.checks = checked(&[], &[".ok"], 200, r#"{"ok":false}"#);
+        failed.exchange.as_mut().unwrap().outcomes = judged(&[], &[".ok"], 200, r#"{"ok":false}"#);
         let rows = details(&failed);
         assert_eq!(rows[1..4], ["200 OK · 2 ms · 12 B", "check failed: .ok gave false", ""]);
         // A 200 that failed is not marked as one that passed.

@@ -8,15 +8,15 @@ use super::failures::Failures;
 use super::{Again, copy, still_there};
 use crate::app::start_at::{BEING_EDITED, IN_USE, StartAt};
 use crate::cli::check::reason;
-use crate::cli::checks::{shown, status_failed};
+use crate::cli::checks::status_failed;
 use crate::cli::mask::Mask;
 use crate::cli::out::rel;
 use crate::cli::read::{open, pick_env};
 use crate::cli::run::{FAILED, Session, Settings, session};
 use crate::cli::suite::excerpt::error_text;
 use crate::cli::suite::{
-    Chosen, Exchange, FileNote, Finished, Item, Keep, Plan, SuiteReport, SuiteResult, Totals,
-    Watch, Which, chosen_to_send, send_chosen, slugs_of,
+    Chosen, FileNote, Finished, Item, Keep, Plan, SuiteReport, SuiteResult, Totals, Watch, Which,
+    chosen_to_send, send_chosen, slugs_of,
 };
 use crate::cli::{AppError, CliError, live_output};
 use crate::clipboard::{Clipboard, CopyResult};
@@ -294,18 +294,19 @@ impl Triage {
         rows.map(|row| (!sending.contains(&row)).then(|| self.shown(row))).collect()
     }
 
-    /// The result of `row` as it is shown: with the mask on all of it, which
-    /// may hide more than when it came. What is cut to be shown, its checks
-    /// and its error body, is made again from the exchange: the cut may have
-    /// gone through a secret, which the mask only finds whole.
+    /// The result of `row` as it is shown: with the mask on all of it, as
+    /// [`Item::shown`] has it, and its error body, made again from the
+    /// exchange too.
     fn shown(&self, row: usize) -> SuiteResult {
-        let mut result = self.report.results[row].masked(&self.mask);
-        let exchange = self.failures.of(&result.request).and_then(|f| f.exchange.as_ref());
-        if let Some(Exchange { response: Some(response), outcomes, .. }) = exchange {
-            result.checks = shown(outcomes, &self.mask);
-            if status_failed(response.status, &result.checks) {
-                result.error_text = Some(error_text(&response.bytes, &self.mask));
-            }
+        let result = &self.report.results[row];
+        let Some(item) = self.failures.of(&result.request) else {
+            return result.masked(&self.mask);
+        };
+        let mut result = item.shown(&self.mask);
+        if let Some(response) = item.exchange.as_ref().and_then(|e| e.response.as_ref())
+            && status_failed(response.status, &result.checks)
+        {
+            result.error_text = Some(error_text(&response.bytes, &self.mask));
         }
         result
     }

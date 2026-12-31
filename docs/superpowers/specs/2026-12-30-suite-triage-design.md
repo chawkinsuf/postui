@@ -216,7 +216,7 @@ then the new table prints, if there is one (T4).
 | # | Rule | From |
 |---|------|------|
 | V1 | The list holds the failures only, in sidebar order, the first selected | mine (approved) |
-| V2 | The right side shows, in this order: the request line, the status or why nothing came back, failed checks, the response body, response headers, request headers, request body. JSON is indented. Secrets are masked | order: mine |
+| V2 | The right side shows, in this order: the request line, the status or why nothing came back, failed checks, the response body, response headers, request headers, request body. JSON is indented. Secrets are masked, also one that a resend found, and before a failed check's value is cut, as in T9 (2026-12-31, task #378) | order: mine |
 | V3 | `↑` `↓` `j` `k` select; page up and down and the wheel scroll the right side; a click selects a row or presses a key in the bottom line | mine |
 | V4 | `c` copies the selected failure; `r` resends it and its row takes the new result. One that now passes stays, marked passed, until the view closes | mine (approved); staying: mine |
 | V5 | `esc` or `q` goes back to the line of keys, which counts what still fails | mine |
@@ -242,7 +242,7 @@ postui suite customer/invoices/get-invoice-by-id -p /home/me/billing --env dev -
 |---|------|------|
 | C1 | All failures: a block like that for each, then one command that reruns just those | mine (approved) |
 | C2 | The command is the one `suite/rerun.rs` builds, with these differences: the project's absolute path, the environment and the selector picks (K6) are always given, so it does the same thing from anywhere and at any time; `--plain` is always given, so an agent's run never waits for a key; `-o` and `--show-secrets` are left out, so it can't overwrite the user's report or print secrets | mine |
-| C3 | Failed checks are in the block. Bodies are masked, and cut at 20,000 characters for one failure and 4,000 each for all; a cut says so | mine |
+| C3 | Failed checks are in the block, masked as in V2. Bodies are masked, and cut at 20,000 characters for one failure and 4,000 each for all; a cut says so | mine |
 | C4 | Copying goes through the app's `Clipboard` and its settings. The bottom line says `copied`, or why it couldn't | mine |
 | C5 | What was copied must still paste after postui exits. On X11 and Wayland the clipboard belongs to a live process, so the builder must check this and handle it | mine |
 

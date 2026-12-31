@@ -37,7 +37,7 @@ pub(super) fn text(items: &[&Item], mask: &Mask, run: &Again) -> String {
 /// checks that failed, where the request is, and up to `most` characters of
 /// the body. A request whose file is broken has no request line.
 fn block(item: &Item, most: usize, mask: &Mask, run: &Again) -> String {
-    let result = &item.result;
+    let result = item.shown(mask);
     let file = storage::request_path(&run.settings.root, &result.request);
     let sent = result.method.map(Method::as_str).zip(result.url.as_ref());
     let mut lines: Vec<String> =
@@ -78,7 +78,7 @@ fn several_lines(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cli::checks::checked;
+    use crate::cli::checks::{checked, judged};
     use crate::cli::run::{RunOpts, Settings};
     use crate::cli::suite::{Columns, Exchange, Keep, Quiet, SuiteResult, Which, suite};
     use crate::http::{Failure, RawResponse};
@@ -258,6 +258,7 @@ mod tests {
         let dir = project(URL);
         let mut failed = answered(GET, 200, br#"{"ok":false}"#);
         failed.result.checks = checked(&[], &[".ok"], 200, r#"{"ok":false}"#);
+        failed.exchange.as_mut().unwrap().outcomes = judged(&[], &[".ok"], 200, r#"{"ok":false}"#);
         let copied = copied(&[&failed], &again(dir.path()));
         let start = format!("GET {URL}\n200 OK\ncheck failed: .ok gave false\nrequest: {GET}\n");
         assert!(copied.starts_with(&start), "{copied}");
