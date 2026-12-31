@@ -136,12 +136,12 @@ layout without URLs and files; a script should read its `--json`.
   list, which often had nowhere to insert.
 - `postui run` and `postui suite` now mask a secret's value in the URL they
   print, and `run` in the request headers, when it got there without the
-  secret's own `{{token}}`: inside another variable
-  (`--var "auth=Bearer <token>"`) or written out in the request. It used to
-  print. The mask looks for the exact value, so one that sending the request
-  changes can still show: percent-encoded in the URL of a request with
-  `[params]`, in base64 in the `Authorization` made from a `user:password@`
-  in the URL, or in lowercase in a header's name or the `Host` header.
+  secret's own `{{token}}`: inside another variable, such as one given with
+  `--var`, or written out in the request. It used to print. The mask looks
+  for the exact value, so one that sending the request changes can still
+  show: percent-encoded in the URL of a request with `[params]`, in base64
+  in the `Authorization` made from a `user:password@` in the URL, or in
+  lowercase in a header's name or the `Host` header.
 
 ## [0.5.1] - 2026-11-21
 
