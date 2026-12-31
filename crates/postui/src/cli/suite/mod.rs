@@ -10,6 +10,7 @@ mod after;
 mod board;
 pub(super) mod compare;
 mod excerpt;
+mod hold;
 mod last;
 mod live;
 mod outline;
@@ -42,8 +43,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::time::MissedTickBehavior;
 
-pub(super) use after::{Again, Resumed, follow, follows, keeps};
+pub(super) use after::{Again, follow, follows, keeps};
 pub(super) use compare::{CompareLive, QuietCompare, compare_suite};
+pub(super) use hold::Hold;
 pub(super) use last::Typed;
 pub(super) use live::{FileNote, Live};
 pub(super) use outline::{Line, Listed};

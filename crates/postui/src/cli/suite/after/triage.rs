@@ -314,12 +314,12 @@ impl Triage {
     }
 
     /// The whole run as it stands, for the table, and what became of `-o`'s
-    /// file, which is written again if a resend landed since the last time
-    /// (triage spec F1, F2). The caller prints it: no row counts as changed
-    /// after this.
+    /// file, which is written again if the table has another result than the
+    /// last time (triage spec F1, F2). The caller prints it: no row counts as
+    /// changed after this.
     pub(super) fn whole(&mut self) -> (SuiteReport, FileNote) {
-        self.changed.clear();
-        let landed = std::mem::take(&mut self.landed);
+        let changed = !std::mem::take(&mut self.changed).is_empty();
+        self.landed = false;
         let results: Vec<SuiteResult> =
             (0..self.report.results.len()).map(|row| self.shown(row)).collect();
         let opened = self.report.warnings.iter().map(|w| self.mask.apply(w));
@@ -333,7 +333,7 @@ impl Triage {
             ..self.report.clone()
         };
         let once = self.writes_once();
-        if landed && !once && self.again.output.is_some() {
+        if changed && !once && self.again.output.is_some() {
             let output = self.again.output.as_deref();
             let note = live_output(&mut report, &self.mask, output, rewrite_output);
             self.file = report.written();

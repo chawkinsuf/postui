@@ -49,17 +49,23 @@ pub fn write_output_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// [`write_output_file`] does; one that is gone is made again. When it can't
 /// be written whole (the disk is full), what it held is put back: nothing is
 /// cut off before the new bytes are all there, so the room for that is still
-/// the file's.
+/// the file's. One that may be written but not read is written all the same,
+/// and nothing can be put back.
 pub fn rewrite_output_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::{Read, Seek, Write};
-    let mut file = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(path)?;
+    use std::io::{ErrorKind, Read, Seek, Write};
+    let open = |read: bool| {
+        let mut options = std::fs::OpenOptions::new();
+        options.read(read).write(true).create(true).truncate(false).open(path)
+    };
     let mut old = Vec::new();
-    file.read_to_end(&mut old)?;
+    let mut file = match open(true) {
+        Ok(mut file) => {
+            file.read_to_end(&mut old)?;
+            file
+        }
+        Err(e) if e.kind() == ErrorKind::PermissionDenied => open(false)?,
+        Err(e) => return Err(e),
+    };
     let mut put = |bytes: &[u8]| {
         file.rewind()?;
         file.write_all(bytes)?;
@@ -181,6 +187,21 @@ mod tests {
             assert_eq!(std::fs::read_to_string(&p).unwrap(), text);
         }
         assert!(rewrite_output_file(dir.path(), b"x").is_err());
+    }
+
+    /// As [`write_output_file`] does, which wrote it first.
+    #[cfg(unix)]
+    #[test]
+    fn rewrite_output_file_writes_what_it_may_not_read() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("out.txt");
+        std::fs::write(&p, "a long report").unwrap();
+        let mode = |mode| std::fs::set_permissions(&p, PermissionsExt::from_mode(mode)).unwrap();
+        mode(0o200);
+        rewrite_output_file(&p, b"short").unwrap();
+        mode(0o600);
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "short");
     }
 
     /// Not a test of its own: [`a_full_disk_leaves_the_earlier_report`] runs

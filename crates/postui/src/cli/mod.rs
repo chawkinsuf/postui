@@ -1356,8 +1356,10 @@ async fn live_suite(
     host: &Host,
 ) -> ExitCode {
     let mut live = suite::Live::new(std::io::stdout(), color, terminal_size(), error_lines);
-    let (cancel, resumed) = (ctrl_c_cancels().await, suite::Resumed::watch());
+    let cancel = ctrl_c_cancels().await;
     let stdin_tty = std::io::IsTerminal::is_terminal(&std::io::stdin());
+    // Until the command ends, or the shell would have a terminal without echo.
+    let hold = stdin_tty.then(suite::Hold::take);
     let keep = suite::keeps(stdin_tty);
     let run = suite::suite(g, which, opts, jobs, keep, &mut live, cancel).await;
     let mut done = match run {
@@ -1367,13 +1369,13 @@ async fn live_suite(
     done.report.set_error_lines(error_lines);
     let note = live_output(&mut done.report, &done.mask, output, run::write_output);
     let table = live.finish(&done.report, note);
-    if !suite::follows(stdin_tty, &done.report) {
+    let Some(hold) = hold.filter(|_| suite::follows(stdin_tty, &done.report)) else {
         return live_status(&done.report);
-    }
+    };
     let (settings, opts) = (done.settings.clone(), opts.clone());
     let output = output.map(Path::to_path_buf);
     let again = suite::Again { settings, opts, jobs, error_lines, output, color };
-    suite::follow(done, table, again, resumed, host).await
+    suite::follow(done, table, again, hold, host).await
 }
 
 /// `postui suite` comparing two sides at a terminal: the compare live view

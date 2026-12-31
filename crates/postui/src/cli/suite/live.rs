@@ -3,13 +3,12 @@
 //! like any output; the band under them (the first unfinished request down
 //! to the end of the list, then the progress line) is redrawn in place by
 //! moving the cursor up over it and clearing its lines. [`Board`] says which
-//! lines are which, [`paint`](super::paint) makes them text. It never
-//! enters raw mode, so keys typed during the run echo as in any command
-//! (§5.5). The redraw goes up as many lines as it drew, so anything else
-//! that moves the cursor (an Enter typed during the run, a terminal that
-//! rewraps the band on a resize) makes the next wipe stop short, and part
-//! of the old band stays above the new one. A resend then doesn't draw over
-//! that table ([`Table::lost`]).
+//! lines are which, [`paint`](super::paint) makes them text. The redraw
+//! goes up as many lines as it drew, so anything else that moves the cursor
+//! (a terminal that rewraps the band on a resize) makes the next wipe stop
+//! short, and part of the old band stays above the new one. The run's
+//! [`Hold`](super::hold::Hold) on the terminal keeps an Enter from doing
+//! that, and knows of the rest.
 //!
 //! The finish gives a [`Table`], with which [`Live::again`] shows some of
 //! the run's requests being sent again: over what was printed, when that is
@@ -46,45 +45,28 @@ pub(in crate::cli) enum FileNote {
 }
 
 /// A run's table as it was last printed: its list, and how many lines of the
-/// screen it took, so that a resend can draw over it.
+/// screen it took, so that a resend can draw over it. Whether it is still
+/// where it was printed is for [`Hold::place`](super::hold::Hold::place).
 #[derive(Default)]
 pub(in crate::cli) struct Table {
     plan: Plan,
     /// Of each line of the list, what goes under it included. `None` when it
-    /// isn't printed, or how many it takes now can't be told.
+    /// isn't printed, or how many it takes can't be told.
     heights: Vec<Option<usize>>,
     /// Of all that is under the list.
     foot: Option<usize>,
-    /// The terminal's (columns, rows) that the heights are for.
-    size: (u16, u16),
 }
 
 impl Table {
-    /// The terminal has `size` now. What was printed at another one may have
-    /// been wrapped again, or have gone off the screen.
-    pub(super) fn resized(&mut self, size: (u16, u16)) {
-        if size != self.size {
-            self.size = size;
-            self.lost();
-        }
-    }
-
-    /// The cursor may not be on the line after what is printed so far, or
-    /// something else may be in it: a resend is not to draw over it (triage
-    /// spec T12).
-    pub(super) fn lost(&mut self) {
-        self.heights.fill(None);
-    }
-
-    /// How many lines over the cursor line `at` of the list starts, with the
-    /// cursor on the line after the table. `None` unless it is still on the
-    /// screen (triage spec T11): the cursor has the lowest line at most, and
-    /// the line of keys, wiped since, scrolled the screen by one.
-    fn up_to(&self, at: usize) -> Option<usize> {
+    /// How many lines over the cursor request `first` starts, with the cursor
+    /// on the line after the table and `over` lines of the screen over it.
+    /// `None` when it isn't on the screen, or that can't be told (triage spec
+    /// T11).
+    pub(super) fn up_to(&self, first: usize, over: usize) -> Option<usize> {
+        let is_first = |l: &Line| matches!(l, Line::Request { index, .. } if *index == first);
+        let at = self.plan.lines.iter().position(is_first)?;
         let list: Option<usize> = self.heights[at..].iter().copied().sum();
-        list.zip(self.foot)
-            .map(|(list, foot)| list + foot)
-            .filter(|up| up + 2 <= usize::from(self.size.1))
+        list.zip(self.foot).map(|(list, foot)| list + foot).filter(|up| *up <= over)
     }
 }
 
@@ -147,28 +129,26 @@ impl<W: Write> Live<W> {
 
     /// The view of some of `table`'s requests being sent again, `results`
     /// having what the others came to (triage spec T3 to T5). It draws over
-    /// the table from request `first` down, if all of that is on the screen
-    /// still; else it prints the whole table again below. The cursor is on
-    /// the line after the table.
+    /// the table from `over`'s request down, which starts that many lines over
+    /// the cursor ([`Table::up_to`]); with none it prints the whole table again
+    /// below. The cursor is on the line after the table.
     pub(super) fn again(
         out: W,
         color: bool,
         size: Box<dyn Fn() -> (u16, u16)>,
         error_lines: Option<usize>,
-        mut table: Table,
+        table: Table,
         results: Vec<Option<SuiteResult>>,
-        first: usize,
+        over: Option<(usize, usize)>,
     ) -> Live<W> {
         let mut live = Live::new(out, color, size, error_lines);
-        table.resized((live.size)());
-        let is_first = |l: &Line| matches!(l, Line::Request { index, .. } if *index == first);
-        let up = table.plan.lines.iter().position(is_first).and_then(|at| table.up_to(at));
-        live.board = Board::again(table.plan.lines.clone(), results, up.map(|_| first));
+        let first = over.map(|(first, _)| first);
+        live.board = Board::again(table.plan.lines.clone(), results, first);
         live.name_col = name_column(&table.plan.lines);
         live.table = table;
         let mut buf = Vec::new();
-        match up {
-            Some(up) => live.drawn = up,
+        match over {
+            Some((_, up)) => live.drawn = up,
             None => {
                 put(&mut buf, "");
                 live.head(&mut buf);
@@ -243,7 +223,7 @@ impl<W: Write> Live<W> {
         let after = after_totals(file, &report.warnings);
         let end: Vec<String> = end.iter().map(|line| paint(line, false)).collect();
         let foot = end.iter().flat_map(|line| ["", line.as_str()]).chain(after.lines());
-        self.table.foot = lines_of(foot, usize::from(self.table.size.0));
+        self.table.foot = lines_of(foot, usize::from((self.size)().0));
         let mut buf = after.into_bytes();
         if self.hidden {
             let _ = queue!(buf, Show);
@@ -284,8 +264,7 @@ impl<W: Write> Live<W> {
         let mut buf = Vec::new();
         wipe(&mut buf, self.drawn);
         let now = Instant::now();
-        self.table.resized((self.size)());
-        let cols = usize::from(self.table.size.0);
+        let cols = usize::from((self.size)().0);
         // Before the band (R14): the band and `may_start` count from the
         // mark this moves.
         for at in self.board.take_final() {
@@ -431,12 +410,8 @@ impl<W: Write> Watch for Live<W> {
     fn begin(&mut self, plan: &Plan) {
         self.board = Board::new(plan.lines.clone());
         self.name_col = name_column(&plan.lines);
-        self.table = Table {
-            plan: plan.clone(),
-            heights: vec![None; plan.lines.len()],
-            foot: None,
-            size: (self.size)(),
-        };
+        self.table =
+            Table { plan: plan.clone(), heights: vec![None; plan.lines.len()], foot: None };
         self.began = Instant::now();
         let mut buf = Vec::new();
         self.head(&mut buf);
@@ -983,7 +958,6 @@ mod tests {
     /// that is on the terminal, and whether it was drawn in place.
     fn sent_again(
         size: (u16, u16),
-        then: (u16, u16),
         old: &[SuiteResult],
         new: &[SuiteResult],
         sent: &[usize],
@@ -999,23 +973,23 @@ mod tests {
 
         let others = (0..old.len()).map(|i| (!sent.contains(&i)).then(|| old[i].clone())).collect();
         let first = *sent.iter().min().unwrap();
-        let mut live = Live::again(out, false, Box::new(move || then), None, table, others, first);
-        let in_place = live.drawn > 0;
+        let over = Screen::after(size.0, size.1, &out).on_screen() - 1;
+        let over = table.up_to(first, over).map(|up| (first, up));
+        let in_place = over.is_some();
+        let mut live = Live::again(out, false, Box::new(move || size), None, table, others, over);
         live.tick();
         let mut all = old.to_vec();
         for &index in sent {
             live.started(index, new[index].url.as_deref());
             live.tick();
-            assert!(live.drawn < usize::from(then.1), "{} of {then:?}", live.drawn);
+            assert!(live.drawn < usize::from(size.1), "{} of {size:?}", live.drawn);
             if !stopped {
                 live.finished(index, &new[index]);
                 all[index] = new[index].clone();
             }
         }
         live.finish(&report(all, false, warnings.to_vec()), FileNote::None);
-        // `then` is wider or higher, if anything, so nothing had wrapped anew.
-        let text = Screen::after(then.0, then.1, &live.out).text();
-        (text, in_place)
+        (Screen::after(size.0, size.1, &live.out).text(), in_place)
     }
 
     /// Triage spec T3 to T6, T11, whatever the terminal's height: the table is
@@ -1046,7 +1020,7 @@ mod tests {
                 for stopped in [false, true] {
                     let case = format!("{sent:?} on {rows} rows, stopped {stopped}");
                     let size = (cols, rows);
-                    let (text, in_place) = sent_again(size, size, &old, &new, sent, stopped);
+                    let (text, in_place) = sent_again(size, &old, &new, sent, stopped);
                     let mut now = old.clone();
                     for &index in sent.iter().filter(|_| !stopped) {
                         now[index] = new[index].clone();
@@ -1086,7 +1060,7 @@ mod tests {
         let table = first_run(&mut out, (80, 24), &old, &[]);
         let others = (0..n).map(|i| (!sent.contains(&i)).then(|| old[i].clone())).collect();
         let size = Box::new(|| (80, 24));
-        let mut live = Live::again(out, false, size, None, table, others, sent[0]);
+        let mut live = Live::again(out, false, size, None, table, others, None);
         live.tick();
         for index in sent {
             assert!(live.may_start(index), "{index}");
@@ -1108,51 +1082,20 @@ mod tests {
         assert!(text.ends_with(&table_text(80, &now, &[])), "{text:#?}");
     }
 
-    /// Triage spec T4: at a new size nothing is where it was.
+    /// Triage spec T11: a row is on the screen when that has all the lines
+    /// from it on over the cursor, and none is when something may take another
+    /// number of lines than counted.
     #[test]
-    fn a_new_size_prints_the_table_below() {
-        let old = [ok(0), failing(1, 2), ok(2)];
-        let new = [ok(0), ok(1), ok(2)];
-        let warnings = ["a warning".to_string()];
-        for (then, stays) in [((80, 24), true), ((81, 24), false), ((80, 25), false)] {
-            let (text, in_place) = sent_again((80, 24), then, &old, &new, &[1], false);
-            assert_eq!(in_place, stays, "{then:?}");
-            let after = table_text(80, &new, &warnings);
-            assert!(text.ends_with(&after), "{text:#?}");
-            assert!(text.starts_with(&ABOVE.map(String::from)), "{text:#?}");
-            let tables = text.iter().filter(|line| line.starts_with("postui suite")).count();
-            assert_eq!(tables, if stays { 1 } else { 2 });
-        }
-    }
-
-    /// A terminal that had another size while the run printed has the table
-    /// wrapped who knows how.
-    #[test]
-    fn a_new_size_during_the_run_counts() {
-        let size = std::rc::Rc::new(std::cell::Cell::new((80, 24)));
-        let shared = size.clone();
-        let mut live = Live::new(Vec::new(), false, Box::new(move || shared.get()), None);
-        live.begin(&plan(2, 1));
-        live.finished(0, &failing(0, 1));
-        size.set((90, 24));
-        live.tick();
-        size.set((80, 24));
-        live.finished(1, &failing(1, 1));
-        let results = vec![failing(0, 1), failing(1, 1)];
-        let table = live.finish(&report(results, false, Vec::new()), FileNote::None);
-        assert_eq!(table.up_to(1), None);
-        assert!(table.up_to(2).is_some());
-    }
-
-    /// Triage spec T11: what may take another number of lines than counted.
-    #[test]
-    fn a_table_that_cannot_be_counted_is_not_drawn_over() {
-        for (warning, counted) in [("plain", true), ("a\tb", false)] {
-            let old = [failing(0, 1)];
-            let mut out = Vec::new();
-            let table = first_run(&mut out, (80, 24), &old, &[warning.to_string()]);
-            assert_eq!(table.up_to(1).is_some(), counted, "{warning:?}");
-        }
+    fn a_table_that_is_gone_or_cannot_be_counted_is_not_drawn_over() {
+        let table = |warning: &str| {
+            let old = [failing(0, 1), ok(1)];
+            first_run(&mut Vec::new(), (80, 24), &old, &[warning.to_string()])
+        };
+        // Its two lines, the other's, the totals' four, the warning's three.
+        let plain = table("plain");
+        assert_eq!((plain.up_to(0, 10), plain.up_to(0, 9)), (Some(10), None));
+        assert_eq!((plain.up_to(1, 8), plain.up_to(1, 7)), (Some(8), None));
+        assert_eq!(table("a\tb").up_to(1, 500), None);
     }
 
     /// Spec 2026-11-13 §5.5: the cursor comes back however the view ends.
