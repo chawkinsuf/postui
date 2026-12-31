@@ -506,6 +506,20 @@ pub(super) struct Item {
     pub exchange: Option<Exchange>,
 }
 
+impl Item {
+    /// Its result as it is shown: with `mask` on all of it, which may hide
+    /// more than when it came. Its checks are made again from the exchange:
+    /// what one gave may have been cut in a secret, which the mask only finds
+    /// whole.
+    fn shown(&self, mask: &Mask) -> SuiteResult {
+        let mut result = self.result.masked(mask);
+        if let Some(exchange) = &self.exchange {
+            result.checks = checks::shown(&exchange.outcomes, mask);
+        }
+        result
+    }
+}
+
 /// Runs the requests `which` picks of the project `g` names, in the order
 /// `postui requests` lists them, up to `jobs` at once,
 /// telling `watch` as each starts and finishes. When `cancel` completes, no
