@@ -167,12 +167,20 @@ pub(super) fn over(
 /// status `got` and `body` that took no time, unmasked: a test's fixture.
 #[cfg(test)]
 pub(super) fn checked(status: &[u16], jq: &[&str], got: u16, body: &str) -> Vec<ShownCheck> {
+    shown(&judged(status, jq, got, body), &Mask::none())
+}
+
+/// What [`checked`] shows, as an exchange keeps it: a test's fixture.
+#[cfg(test)]
+pub(super) fn judged(status: &[u16], jq: &[&str], got: u16, body: &str) -> Vec<Outcome> {
     let checks = postui_core::model::Checks {
         status: status.iter().map(|c| StatusTerm::Code(*c)).collect(),
         jq: jq.iter().map(|f| f.to_string()).collect(),
         ..Default::default()
     };
-    over(&checks, got, Default::default(), body, &Mask::none())
+    let doc = || postui_core::jq::JqDocument::parse(body);
+    let limit = postui_core::project::DEFAULT_JQ_LIMIT;
+    postui_core::checks::evaluate(&checks, got, Default::default(), limit, doc)
 }
 
 #[cfg(test)]

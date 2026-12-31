@@ -2203,6 +2203,56 @@ mod tests {
         assert!(!term.view.borrow().contains("newsecret"), "{}", term.view.borrow());
     }
 
+    /// The anti-goal, #378: so does the line of a check that failed there,
+    /// and in a copy, though what it gave was cut in the middle of the secret
+    /// when it came, or had an older secret in it hidden.
+    #[tokio::test]
+    async fn the_view_and_a_copy_hide_a_secret_a_check_was_cut_in() {
+        let new = "newsecretvalue";
+        let value = "x".repeat(50);
+        #[rustfmt::skip]
+        let table = [
+            // the new secret, what the server says, what the run shows of it, what there is to see after
+            (new,              format!("{value}{new}"),         "newsecr", format!("{value}{SECRET_MASK}")),
+            ("oldsecret-prod", "is oldsecret-prod now".into(),  "-prod",   format!("is {SECRET_MASK} now")),
+        ];
+        for (secret, says, part, seen) in table {
+            let server = MockServer::start().await;
+            answer(&server, "a", &[status(500), status(200)]).await;
+            let body = format!("{{\"msg\": \"{says}\"}}");
+            answer(&server, "b", &[status(200).set_body_string(body)]).await;
+            let dir = project(&server.uri());
+            let b = "method = \"GET\"\nurl = \"{{base}}/b\"\n\n[checks]\njq = [\".msg\"]\n";
+            put_file(dir.path(), "requests/main/b.toml", b);
+            let triage = ran(dir.path()).await;
+            let ran_shows = String::from_utf8(triage.printed.clone()).unwrap();
+            assert!(ran_shows.contains(part), "{part}: {ran_shows}");
+            let secrets = format!("[dev]\ntoken = \"{secret}\"\n");
+            put_file(dir.path(), ".postui/secrets.toml", &secrets);
+            let looked = vec![
+                press('r'),
+                Step::Until("✓ 200  a"),
+                press('j'),
+                Step::Until("▌  200  b"),
+                press('c'),
+                Step::Until(" copied"),
+            ];
+            let mut term = Fake::new([keys("\n"), steps(looked, "!")]);
+            let (_, copied) = at(triage, &mut term).await;
+            // The detail, a line too long for it in one piece again.
+            let view = term.view.borrow().clone();
+            let detail = view.lines().filter_map(|line| line.split_once("│ "));
+            let detail: String =
+                detail.map(|(_, line)| line.strip_suffix('"').unwrap_or(line).trim_end()).collect();
+            let copied = std::fs::read_to_string(copied.path()).unwrap();
+            for text in [detail, copied] {
+                let line = format!("check failed: .msg gave \"{seen}\"");
+                assert!(text.contains(&line), "{line}: {text}");
+                assert!(!text.contains(part), "{part}: {text}");
+            }
+        }
+    }
+
     /// Triage spec O1, O2, O4, K6: `o` hands the app the selected request,
     /// what came back for it as it came, and the run's settings. The view is
     /// there again after it, on the same row, and a resend still goes where
