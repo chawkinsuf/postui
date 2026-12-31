@@ -290,10 +290,10 @@ stderr. <request> is a request's path as `postui requests` lists it, or its
 display name; a name that matches more than one is an error. The request's
 [checks] (status, time limits, jq filters) are evaluated; a status check
 replaces the 400 rule. Nothing is written to the project. Each secret's
-exact value is masked in everything printed; a value the server or a jq
-filter transforms is not. Exits 1 for a status of 400 or more, a failed
-check, when the request can't be prepared or sent, or when the jq filter
-fails.
+exact value is masked in everything printed; a value that is encoded, or
+that the server or a jq filter transforms, may not be. Exits 1 for a status
+of 400 or more, a failed check, when the request can't be prepared or sent,
+or when the jq filter fails.
 
 ",
     project_flag!(),
@@ -353,8 +353,9 @@ A request fails on a status of 400 or more, or on its [checks] (status, time
 limits, jq filters; a status check replaces the 400 rule). When its status is
 what failed, the start of the response body is under it. Nothing is written
 to the project, except that -i keeps its picks for the next -i. Each
-secret's exact value is masked in everything printed; a value the server
-transforms is not. Exits 1 when any request failed.
+secret's exact value is masked in everything printed; a value that is
+encoded, or that the server transforms, may not be. Exits 1 when any request
+failed.
 
 At a terminal a run with failures ends with keys to look at them, copy them
 or send them again, and waits for one; the status is 0 once nothing fails.

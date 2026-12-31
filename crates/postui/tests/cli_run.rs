@@ -899,6 +899,78 @@ fn run_var_for_a_secret_is_masked() {
     assert!(url.ends_with(&format!("/me?key={MASK}")), "{url}");
 }
 
+/// #374, #381: a secret's value that is in the URL or a request header
+/// without the secret's own `{{token}}`, inside another variable or written
+/// out, is masked in every report that has it; `--show-secrets` shows it as
+/// sent.
+#[test]
+fn a_secret_that_reached_the_request_another_way_is_masked() {
+    let home = Home::new();
+    let server = Server::start();
+    let base = server.base();
+    let headers = format!("\n[headers]\nX-Auth = \"{{{{auth}}}}\"\nX-{SECRET} = \"{SECRET}\"\n");
+    let param = format!("{}{headers}\n[params]\nx = \"{{{{auth}}}}\"\n", get("/ok"));
+    let var = format!("{}{headers}", get("/ok?x={{auth}}"));
+    let written = format!("{}{headers}", get(&format!("/ok?key={SECRET}")));
+    let root = write_suite_project(
+        &home,
+        &base,
+        &[("main/param", &param), ("main/var", &var), ("main/written", &written)],
+    );
+    std::fs::write(root.join("variables.toml"), "[base]\n\n[auth]\n\n[token]\nsecret = true\n")
+        .unwrap();
+    let auth = format!("auth=Bearer {SECRET}");
+    let urls = |secret: &str| {
+        [
+            ("main/param", format!("{base}/ok?x=Bearer+{secret}")),
+            ("main/var", format!("{base}/ok?x=Bearer {secret}")),
+            ("main/written", format!("{base}/ok?key={secret}")),
+        ]
+    };
+    let file = home.path().join("report.txt");
+    for (more, shown) in [(&[][..], MASK), (&["--show-secrets"][..], SECRET)] {
+        let printed = |args: &[&str]| {
+            let out = home.run(&[args, &["-p", s(&root), "--var", &auth], more].concat());
+            assert_ok(&out, &args.join(" "));
+            let text = String::from_utf8(out.stdout).unwrap();
+            assert_eq!(text.contains(SECRET), shown == SECRET, "{args:?}: {text}");
+            text
+        };
+        for (slug, url) in urls(shown) {
+            for args in [&["run", slug, "-v"][..], &["run", slug, "--dry-run"]] {
+                let text = printed(args);
+                assert!(text.starts_with(&format!("GET {url}\n")), "{text}");
+            }
+            let v: serde_json::Value =
+                serde_json::from_str(&printed(&["run", slug, "--json"])).unwrap();
+            assert_eq!(v["url"], url);
+            for (name, value) in [
+                ("x-auth".to_string(), format!("Bearer {shown}")),
+                (format!("x-{shown}"), shown.to_string()),
+            ] {
+                let header = serde_json::json!({"name": name, "value": value});
+                assert!(v["request_headers"].as_array().unwrap().contains(&header), "{v}");
+            }
+        }
+
+        let text = printed(&["suite", "--plain", "--columns", "url", "-o", s(&file)]);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+        for (slug, url) in urls(shown) {
+            assert!(row_of(&text, slug).contains(&url), "{text}");
+        }
+        let v: serde_json::Value = serde_json::from_str(&printed(&["suite", "--json"])).unwrap();
+        let got: Vec<&str> =
+            v["results"].as_array().unwrap().iter().map(|r| r["url"].as_str().unwrap()).collect();
+        assert_eq!(got, urls(shown).map(|(_, url)| url));
+
+        let v: serde_json::Value =
+            serde_json::from_str(&printed(&["suite", "--compare", "exact", "--json"])).unwrap();
+        for (result, (_, url)) in v["results"].as_array().unwrap().iter().zip(urls(shown)) {
+            assert_eq!([&result["sides"][0]["url"], &result["sides"][1]["url"]], [&url, &url]);
+        }
+    }
+}
+
 /// D4: `suite --var` reaches every request, and is checked before any is
 /// sent.
 #[test]

@@ -7,7 +7,7 @@ use super::excerpt::error_text;
 use super::{SuiteResult, evaluate};
 use crate::cli::checks::{ShownCheck, shown, status_failed};
 use crate::cli::mask::Mask;
-use crate::cli::run::{Session, prepare_one, refused, shown_url};
+use crate::cli::run::{Session, prepare_one, shown_url};
 use crate::http::{Failure, RawResponse, SendError, send_raw};
 use postui_core::checks::{Outcome, Timing};
 use postui_core::model::{Checks, Compare};
@@ -56,10 +56,28 @@ pub(super) struct Kept {
 /// the side keeps those of its kind; `compare` is the request's own table.
 pub(super) struct Landed {
     pub index: usize,
+    /// Masked.
     pub result: SuiteResult,
+    /// `result` with its URL, error and warnings from before the mask, and
+    /// without its `error_text`: for what is shown after the run, under a mask
+    /// that may hide more. That one can't find a secret that had another in it
+    /// hidden already. The URL is still [`shown_url`]'s, with what a secret's
+    /// own `{{token}}` put there hidden: the mask would miss a short secret
+    /// there, or a percent-encoded one.
+    pub unmasked: SuiteResult,
     pub kept: Option<Kept>,
     pub exchange: Option<Exchange>,
     pub compare: Compare,
+}
+
+impl Landed {
+    /// A request's result, from the one before `mask`; nothing kept of it.
+    fn new(index: usize, mut unmasked: SuiteResult, mask: &Mask, compare: Compare) -> Landed {
+        // Masked already, and never cloned: it can be the whole of a large body.
+        let error_text = unmasked.error_text.take();
+        let result = SuiteResult { error_text, ..unmasked.masked(mask) };
+        Landed { index, result, unmasked, kept: None, exchange: None, compare }
+    }
 }
 
 /// What starting a request did.
@@ -231,18 +249,17 @@ impl SideRun {
             // The file read; only the variables failed: it keeps its method
             // and URL as written.
             Ok((read, Err(message))) => {
-                let (method, url, error) = refused(&s.mask, &read, &message);
-                (result.method, result.url) = (Some(method), Some(url));
-                result.fail(Failure::NotSent, error);
+                (result.method, result.url) = (Some(read.method), Some(read.url));
+                result.fail(Failure::NotSent, message);
                 read.compare
             }
             Ok((read, Ok((request, prepare_warnings)))) => {
-                let warned = prepare_warnings.iter().map(|w| format!("{slug}: {w}"));
-                result.warnings = warned.map(|w| s.mask.apply(&w)).collect();
-                self.request_warnings.extend(result.warnings.iter().cloned());
+                result.warnings = prepare_warnings.iter().map(|w| format!("{slug}: {w}")).collect();
+                self.request_warnings.extend(result.warnings.iter().map(|w| s.mask.apply(w)));
                 result.method = Some(request.method);
-                result.url = Some(shown_url(&request, self.show_secrets));
-                let url = result.url.clone();
+                let url = shown_url(&request, self.show_secrets);
+                let masked_url = Some(s.mask.apply(&url));
+                result.url = Some(url);
                 // The send owns its client (a cheap handle) and its request,
                 // so the next can be prepared while it runs.
                 let client = s.clients.for_request(&request).clone();
@@ -252,13 +269,13 @@ impl SideRun {
                     let sent = sent(&client, request, checks, limit, mask, keep).await;
                     (index, result, compare, sent)
                 });
-                return Step::Started { index, url };
+                return Step::Started { index, url: masked_url };
             }
         };
-        Step::Landed(Box::new(Landed { index, result, kept: None, exchange: None, compare }))
+        Step::Landed(Box::new(Landed::new(index, result, &s.mask, compare)))
     }
 
-    /// The next send to finish, its result complete and masked. `None`
+    /// The next send to finish, its result complete. `None`
     /// with nothing in flight; `Some(Err(()))` when a send was aborted.
     pub(super) async fn join_next(&mut self) -> Option<Result<Landed, ()>> {
         let (index, mut result, compare, sent) = match self.flight.join_next().await? {
@@ -277,10 +294,11 @@ impl SideRun {
                 result.checks = checks;
                 result.error_text = error_text;
             }
-            Err(e) => result.fail(e.kind, self.s.mask.apply(&e.message)),
+            Err(e) => result.fail(e.kind, e.message),
         }
         let exchange = exchange.filter(|_| self.keep == Keep::All || !result.passed());
-        Some(Ok(Landed { index, result, kept, exchange, compare }))
+        let landed = Landed::new(index, result, &self.s.mask, compare);
+        Some(Ok(Landed { kept, exchange, ..landed }))
     }
 
     /// Nothing in flight, and nothing left to start.

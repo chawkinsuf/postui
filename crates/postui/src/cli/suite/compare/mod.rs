@@ -395,9 +395,8 @@ impl Pairs {
     /// `side`'s result for a request. The second side to land starts the
     /// comparison when both have a response, else finishes the request.
     fn land(&mut self, side: Side, landed: Landed, watch: &mut dyn CompareWatch) {
-        let Landed { index, mut result, kept, compare, .. } = landed;
+        let Landed { index, result, kept, compare, .. } = landed;
         let pending = &mut self.pending[index];
-        result.url = result.url.map(|url| self.mask.apply(&url));
         watch.landed(side, index, &result);
         pending.sides[at(side)] = Some(result);
         pending.kept[at(side)] = kept;

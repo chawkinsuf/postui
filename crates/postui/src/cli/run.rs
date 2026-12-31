@@ -181,9 +181,14 @@ fn pick<'a>(project: &'a Project, env: &str, selector: &str) -> Option<&'a Strin
     }
 }
 
-/// The error for `name`, which names no request of the project.
-fn no_such_request(mask: &Mask, name: &str) -> CliError {
-    CliError::new(mask.apply(&format!("no request \"{name}\"; postui requests lists them")))
+/// The error for `name`, which names no request of the project, unmasked.
+fn no_such_request(name: &str) -> CliError {
+    CliError::new(format!("no request \"{name}\"; postui requests lists them"))
+}
+
+/// `e` with `mask` on its message.
+fn masked(e: CliError, mask: &Mask) -> CliError {
+    CliError { message: mask.apply(&e.message), ..e }
 }
 
 /// The slug of the request `name` names, found as `suite` finds it (triage
@@ -193,7 +198,7 @@ fn request_named(s: &Session, name: &str) -> Result<String, CliError> {
         Ok(Target::Request(slug)) => return Ok(slug),
         Ok(Target::Folder(_)) => "folder",
         Ok(Target::Space(_)) => "space",
-        Err(Unnamed::Nothing) => return Err(no_such_request(&s.mask, name)),
+        Err(Unnamed::Nothing) => return Err(masked(no_such_request(name), &s.mask)),
         Err(Unnamed::Several(several)) => {
             return Err(names::names_several(&s.mask, name, &several, ""));
         }
@@ -307,21 +312,19 @@ pub(super) type Prepared = Result<(PreparedRequest, Vec<PrepareWarning>), String
 /// `Err` is `prepare` refusing it (an unresolved variable), which is a
 /// result of the run, not a mistake on its line. The request as read (with
 /// the `--var`s in its `[variables]`) comes back beside the outcome, so a
-/// refused one still has its method and URL. The outer errors' messages
-/// have been through the mask.
+/// refused one still has its method and URL. Both errors are unmasked.
 pub(super) fn prepare_one(
     s: &mut Session,
     slug: &str,
 ) -> Result<(HttpRequest, Prepared), CliError> {
     let file = storage::request_path(&s.root, slug);
     let Some(listing) = s.listed(slug) else {
-        return Err(no_such_request(&s.mask, slug));
+        return Err(no_such_request(slug));
     };
     if let Some(error) = &listing.broken {
-        return Err(CliError::at(s.mask.apply(error), file));
+        return Err(CliError::at(error.clone(), file));
     }
-    let mut req =
-        s.project.read_request(slug).map_err(|e| CliError::at(s.mask.apply(&reason(e)), file))?;
+    let mut req = s.project.read_request(slug).map_err(|e| CliError::at(reason(e), file))?;
     // In memory only; what comes back is the request as read in all but
     // these rows (its method, URL and jq filters are untouched).
     for (name, value) in &s.vars {
@@ -331,14 +334,10 @@ pub(super) fn prepare_one(
     Ok((req, outcome))
 }
 
-/// A request `prepare` refused, as printed: the method and URL as read, the
-/// URL and the refusal masked.
-pub(super) fn refused(mask: &Mask, read: &HttpRequest, message: &str) -> (Method, String, String) {
-    (read.method, mask.apply(&read.url), mask.apply(message))
-}
-
-/// The URL as printed: what the screens show, or what the wire carries with
-/// `--show-secrets`.
+/// The URL to print, once the session's mask is over it: what the screens
+/// show, or what the wire carries with `--show-secrets`. The screens hide
+/// only what a secret's own `{{token}}` put there, not a secret's value that
+/// another variable holds or that is written out.
 pub(super) fn shown_url(request: &PreparedRequest, show_secrets: bool) -> String {
     if show_secrets { &request.url } else { &request.display_url }.clone()
 }
@@ -661,7 +660,7 @@ pub async fn run(
     let mut s = session(g, opts)?;
     // The request first: a name that names none is the mistake to report.
     let slug = request_named(&s, name)?;
-    let (read, prepared) = prepare_one(&mut s, &slug)?;
+    let (read, prepared) = prepare_one(&mut s, &slug).map_err(|e| masked(e, &s.mask))?;
     s.check_vars(std::slice::from_ref(&slug), "the request's [variables] don't have it")?;
     let file = storage::request_path(&s.root, &slug);
     let jq = filter.map(|f| filter_text(f, &read, &slug, &file)).transpose()?;
@@ -686,23 +685,25 @@ pub async fn run(
     let (request, warnings) = match prepared {
         Ok(prepared) => prepared,
         Err(message) => {
-            let (method, url, error) = refused(&s.mask, &read, &message);
-            (report.method, report.url, report.error) = (Some(method), Some(url), Some(error));
+            report.method = Some(read.method);
+            report.url = Some(s.mask.apply(&read.url));
+            report.error = Some(s.mask.apply(&message));
             return Ok(report);
         }
     };
     let mask = &s.mask;
     // The request side as the screens show it, or as the wire carries it
-    // with --show-secrets.
+    // with --show-secrets. The screens hide only what a secret's own
+    // `{{token}}` put there, so the mask goes over it too.
     let show = opts.show_secrets;
     report.method = Some(request.method);
-    report.url = Some(shown_url(&request, show));
+    report.url = Some(mask.apply(&shown_url(&request, show)));
     report.request_headers = request
         .wire
         .iter()
         .map(|h| ShownHeader {
-            name: if show { &h.name } else { &h.display_name }.clone(),
-            value: if show { &h.value } else { &h.display }.clone(),
+            name: mask.apply(if show { &h.name } else { &h.display_name }),
+            value: mask.apply(if show { &h.value } else { &h.display }),
         })
         .collect();
     // `prepare` has no display form for the body, so it goes through the

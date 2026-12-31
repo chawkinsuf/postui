@@ -164,6 +164,16 @@ change the project file format.
   list, where every choice, creating the variable included, ended in a
   "nowhere to insert" warning with no text field open, or could add the
   variable a second time at the text cursor.
+- `postui run` and `postui suite` now mask a secret's value in the URL they
+  print, and `run` in the request headers, when it got there without the
+  secret's own `{{token}}`: inside another variable
+  (`--var "auth=Bearer <token>"`) or written out in the request. It used to
+  print. `--show-secrets` still shows it. The mask looks for the exact
+  value, so a secret that got there that way can still show where sending
+  the request changes it: percent-encoded in the URL of a request with
+  `[params]` (a `+`, `/` or `=`, say), in base64 in the `Authorization`
+  made from a `user:password@` in the URL, or in lowercase in a header's
+  name.
 
 ## [0.5.1] - 2026-11-21
 
