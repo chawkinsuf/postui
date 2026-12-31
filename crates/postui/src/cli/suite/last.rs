@@ -28,6 +28,15 @@ pub struct Typed {
     /// Whether `--inspect` was typed (task #376); none when the run can't
     /// have it, as with `--plain`.
     pub inspect: Option<bool>,
+    /// `--error-lines`.
+    pub error_lines: bool,
+}
+
+impl Typed {
+    /// Whether an option was typed that a compare run refuses.
+    fn one_side(&self) -> bool {
+        self.columns.is_some() || self.inspect == Some(true) || self.error_lines
+    }
 }
 
 /// The command line the form starts from: what [`start`] makes of the one
@@ -78,9 +87,10 @@ pub(super) fn start(
         selects: selects(&last.a, &opts.selects),
         ..opts.clone()
     };
-    // `--inspect` typed is for an ordinary run (triage spec I11).
+    // An option a compare run refuses is typed for an ordinary run: the last
+    // run's Compare would drop it with no word (#379).
     let last_strictness = last.compare.as_deref().and_then(Strictness::parse);
-    let last_strictness = last_strictness.filter(|_| typed.inspect != Some(true));
+    let last_strictness = last_strictness.filter(|_| !typed.one_side());
     // A strictness that can't have the `--details` typed isn't taken from the
     // last run (#370, D14).
     let can_have =
@@ -347,6 +357,25 @@ mod tests {
         let columns = Columns::default();
         let kept = remembered(Some("admin"), &ordinary_opts(), 4, None, columns, true);
         assert_eq!(kept, inspected);
+    }
+
+    /// L2, #379: an option a compare run refuses, typed after a compare run,
+    /// starts the form with Compare off, so what is typed isn't lost.
+    #[test]
+    fn an_option_compare_refuses_turns_the_last_runs_compare_off() {
+        let a = opts(None, &[]);
+        for typed in [
+            Typed { columns: Some(Columns::ALL), ..none() },
+            Typed { columns: Some(Columns::default()), ..none() },
+            Typed { inspect: Some(true), ..none() },
+            Typed { error_lines: true, ..none() },
+        ] {
+            let got = start(Some(&compared()), typed, &catalog(), None, &a, None, 1);
+            assert_eq!(got.compare, None, "{typed:?}");
+            assert_eq!(got.columns, typed.columns.unwrap_or_default());
+            // The rest is still the last run's.
+            assert_eq!((got.jobs, got.opts.env.as_deref()), (3, Some("v1")));
+        }
     }
 
     /// The options of [`ordinary`].

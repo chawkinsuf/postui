@@ -219,8 +219,9 @@ The plain text and the file from `-o` have the same columns. Without `time`
 there is no total row. `--json` always has everything, and a compare run,
 which has columns of its own, doesn't take `--columns`.
 
-A request that failed on its status has the start of the response body under
-its row:
+At a terminal, why a request couldn't be sent is at the end of its row, or on
+the line under it when it doesn't fit there. A request that failed on its
+status has the start of the response body under its row:
 
 ```
   ✗ GET    Get invoice by ID  500    2 ms    71 B
@@ -303,7 +304,9 @@ once; the default is one at a time. Requests that depend on each other
 a picker for the environment, space, selector options and jobs before the
 run. Its Columns row is `--columns` and its Inspect row `--inspect`; a
 compare run has neither. The picker starts from what the last `-i` run on
-the project used, and an option given on the command line wins over that.
+the project used, and an option given on the command line wins over that:
+one a compare run doesn't take, such as `--columns`, opens it with Compare
+off.
 The picks are kept in `.postui/suite.toml`; they never change the
 environment or selections the app has open, and a run without `-i` neither
 reads nor writes them. Esc or `q` cancels the picker with exit status 1,

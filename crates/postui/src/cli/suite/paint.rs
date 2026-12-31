@@ -88,6 +88,8 @@ const NUM_COL: usize = 6;
 pub(super) const TIME_SPACE: usize = 5;
 /// Width of the status column.
 pub(super) const STATUS_COL: usize = 3;
+/// What a skipped row has after its name.
+const SKIPPED: &str = "skipped";
 
 /// The SGR parameter for `tone`.
 pub(super) fn sgr(tone: Tone) -> &'static str {
@@ -196,12 +198,15 @@ pub(super) struct Layout {
     pub columns: Columns,
     /// The name column's width.
     pub name: usize,
+    /// The terminal's.
+    pub cols: usize,
 }
 
 impl Layout {
     /// The layout of a table of `lines` on a terminal `cols` wide. Without
     /// the URL the names get its room: as much as leaves the row that is
-    /// furthest in on one line (#379).
+    /// furthest in on one line (#379). No room is kept for a message, which
+    /// goes under a row that has none ([`Layout::has_room`]).
     pub(super) fn new(columns: Columns, lines: &[Line], cols: usize) -> Layout {
         let requests = lines.iter().filter_map(|l| match l {
             Line::Request { depth, name, .. } => Some((*depth, cells(&printable(name)))),
@@ -211,21 +216,38 @@ impl Layout {
         for (depth, name) in requests {
             (deepest, widest) = (deepest.max(depth), widest.max(name));
         }
-        let bare = Layout { columns, name: 0 };
+        let bare = Layout { columns, name: 0, cols };
         let most = if columns.url {
             NAME_CAP
         } else {
-            let others = bare.status_end(deepest) + bare.numbers();
+            let after = (STATUS_COL + bare.numbers()).max(SKIPPED.len());
+            let others = bare.name_end(deepest) + 2 + after;
             cols.saturating_sub(others).max(NAME_FLOOR)
         };
         Layout { name: widest.min(most), ..bare }
     }
 
-    /// Where the status ends in a row `depth` levels in: the icon and its
-    /// space, the method and its space, the name, the gap, the status.
-    fn status_end(&self, depth: usize) -> usize {
+    /// Where the name column ends in a row `depth` levels in: the icon and
+    /// its space, the method and its space, the name.
+    fn name_end(&self, depth: usize) -> usize {
         let method = if self.columns.method { METHOD_COL + 1 } else { 0 };
-        depth * 2 + 2 + method + self.name + 2 + STATUS_COL
+        depth * 2 + 2 + method + self.name
+    }
+
+    /// Where the status ends in a row `depth` levels in.
+    fn status_end(&self, depth: usize) -> usize {
+        self.name_end(depth) + 2 + STATUS_COL
+    }
+
+    /// Whether `message`, why `r` failed, fits whole at the end of its row
+    /// `depth` levels in. If not it goes under the row, so a long name
+    /// doesn't hide it and the columns stay where they are (#379).
+    fn has_room(&self, depth: usize, r: &SuiteResult, message: &str) -> bool {
+        let before = match r.status {
+            None => self.name_end(depth),
+            Some(_) => self.status_end(depth) + self.numbers(),
+        };
+        before + 2 + cells(&printable(message)) <= self.cols
     }
 
     /// The width of the time and the size after the status, each with the
@@ -334,7 +356,8 @@ pub(super) fn line_row(
 }
 
 /// One line of the list as the band shows it: as [`line_row`], but a row
-/// that failed a check shows its first failure where the URL goes.
+/// that failed a check shows its first failure where the URL goes, if there
+/// is room for it.
 pub(super) fn band_row(
     line: &Line,
     state: Option<&RowState>,
@@ -394,7 +417,7 @@ fn row_of(
         RowState::Waiting => {}
         RowState::Skipped => {
             row.push(toned("  ", Tone::Dim));
-            row.push(toned("skipped", Tone::Dim));
+            row.push(toned(SKIPPED, Tone::Dim));
         }
         RowState::Running { since, url } => {
             let ms = now.saturating_duration_since(*since).as_millis() as u64;
@@ -413,12 +436,15 @@ fn row_of(
             }
         }
         RowState::Done(r) => {
-            row.push(plain("  "));
+            let message = message(r).filter(|m| layout.has_room(depth, r, m));
             let Some(status) = r.status else {
-                let first = r.error.as_deref().and_then(|e| e.lines().next()).unwrap_or("");
-                row.push(seg(first, Some(Tone::NotSent), 1));
+                if let Some(message) = message {
+                    row.push(plain("  "));
+                    row.push(seg(message, Some(Tone::NotSent), 1));
+                }
                 return row;
             };
+            row.push(plain("  "));
             row.push(toned(format!("{status:>STATUS_COL$}"), status_tone(status, &r.checks)));
             // How far on what comes after the time and the size starts.
             let mut room = layout.numbers() + 2;
@@ -437,11 +463,9 @@ fn row_of(
                 room = 2;
             }
             let gap = " ".repeat(room);
-            match (band, failure_lines(&r.checks).next()) {
-                (true, Some(failure)) => {
-                    row.push(seg(format!("{gap}{failure}"), Some(Tone::Bad), 1));
-                }
-                _ => {
+            match message.filter(|_| band) {
+                Some(failure) => row.push(seg(format!("{gap}{failure}"), Some(Tone::Bad), 1)),
+                None => {
                     if let Some(url) = r.url.as_ref().filter(|_| shows.url) {
                         row.push(seg(format!("{gap}{url}"), Some(Tone::Dim), 1));
                     }
@@ -452,22 +476,52 @@ fn row_of(
     row
 }
 
-/// The lines under a final row, each indented 4 more than the row (`depth`
-/// levels in): a `!` row's message after its first line, or a sent row's
-/// `check failed:` lines and then what the server said, on `error_lines`
-/// rows at most (0: all) of a terminal `cols` wide.
-pub(super) fn under(state: &RowState, depth: usize, error_lines: usize, cols: usize) -> Vec<Seg> {
+/// The first line of why `r` failed: a `!` row's message, or a sent row's
+/// first failed check.
+fn message(r: &SuiteResult) -> Option<String> {
+    match r.status {
+        None => r.error.as_deref()?.lines().next().map(str::to_string),
+        Some(_) => failure_lines(&r.checks).next(),
+    }
+}
+
+/// How far in the lines under a row `depth` levels in are: 4 more than it.
+fn under_indent(depth: usize) -> String {
+    " ".repeat(depth * 2 + 4)
+}
+
+/// `line` of why `r` failed, as it is under its row.
+fn why_line(r: &SuiteResult, depth: usize, line: &str) -> Seg {
+    let tone = if r.status.is_none() { Tone::NotSent } else { Tone::Bad };
+    toned(format!("{}{line}", under_indent(depth)), tone)
+}
+
+/// The lines under a final row `depth` levels in: a `!` row's message, less
+/// the first line if that is on the row, or a sent row's `check failed:`
+/// lines and then what the server said, on `error_lines` rows at most (0:
+/// all).
+pub(super) fn under(
+    state: &RowState,
+    depth: usize,
+    error_lines: usize,
+    layout: Layout,
+) -> Vec<Seg> {
     let RowState::Done(r) = state else { return Vec::new() };
-    let (skip, tone) = match r.status {
-        None => (1, Tone::NotSent),
-        Some(_) => (0, Tone::Bad),
-    };
-    let indent = " ".repeat(depth * 2 + 4);
+    let on_row = r.status.is_none() && message(r).is_some_and(|m| layout.has_room(depth, r, &m));
     let why = r.under();
-    let why = why.iter().skip(skip).map(|l| seg(format!("{indent}{l}"), Some(tone), 0));
+    let why = why.iter().skip(usize::from(on_row)).map(|line| why_line(r, depth, line));
     let said = r.error_text.as_deref().unwrap_or_default();
-    let said = wrapped(said, error_lines, cols.saturating_sub(indent.len()));
+    let indent = under_indent(depth);
+    let said = wrapped(said, error_lines, layout.cols.saturating_sub(indent.len()));
     why.chain(said.iter().map(|l| plain(format!("{indent}{l}")))).collect()
+}
+
+/// The line under a row in the band, `depth` levels in: the first of why it
+/// failed, when the row has no room for that.
+pub(super) fn band_under(state: &RowState, depth: usize, layout: Layout) -> Option<Seg> {
+    let RowState::Done(r) = state else { return None };
+    let message = message(r).filter(|m| !layout.has_room(depth, r, m))?;
+    Some(why_line(r, depth, &message))
 }
 
 /// The total row at the foot of the list (#369), bold: the times of the
@@ -616,9 +670,14 @@ mod tests {
         }
     }
 
+    /// `columns`, the names' `name` wide, on a terminal with room for all.
+    fn wide(columns: &str, name: usize) -> Layout {
+        Layout { columns: Columns::parse(columns).unwrap(), name, cols: 200 }
+    }
+
     /// Every column, the names' `name` wide.
     fn full(name: usize) -> Layout {
-        Layout { columns: Columns::ALL, name }
+        wide("all", name)
     }
 
     /// A 200 whose two jq checks failed.
@@ -739,7 +798,7 @@ mod tests {
             ]),
         ];
         for (columns, want) in table {
-            let layout = Layout { columns: Columns::parse(columns).unwrap(), name: 4 };
+            let layout = wide(columns, 4);
             let shown = |state: RowState| {
                 let row = paint(&band_row(&line, Some(&state), layout, now, 0), false);
                 row.trim_end().to_string()
@@ -752,8 +811,9 @@ mod tests {
     }
 
     /// #379: without the URL a name has all the room that leaves a finished
-    /// row on one line, and takes no more than the widest needs; however
-    /// narrow the terminal it keeps 16. With the URL it has at most 32.
+    /// or skipped row on one line, and takes no more than the widest needs;
+    /// however narrow the terminal it keeps 16. With the URL it has at most
+    /// 32.
     #[test]
     fn names_get_the_room_the_url_leaves() {
         let long = "n".repeat(90);
@@ -768,10 +828,12 @@ mod tests {
         for columns in ["method,time,size", "time", "none"] {
             for cols in [60, 80, 100] {
                 let layout = Layout::new(Columns::parse(columns).unwrap(), &lines, cols);
-                let done = RowState::Done(result(Some(200), None));
-                let row = line_row(&lines[2], Some(&done), layout, Instant::now(), 0);
+                let states = [RowState::Done(result(Some(200), None)), RowState::Skipped];
+                let widths = states.map(|state| {
+                    width(&line_row(&lines[2], Some(&state), layout, Instant::now(), 0))
+                });
                 // The deepest row is a level further in.
-                assert_eq!(width(&row), cols - 2, "{columns}");
+                assert_eq!(widths.into_iter().max(), Some(cols - 2), "{columns}");
             }
         }
         assert_eq!(name("method,time,size", &lines, 80), 80 - 36);
@@ -802,7 +864,7 @@ mod tests {
         assert_eq!(band.iter().find(|s| s.text == "200").unwrap().tone, Some(Tone::Ok));
         let done = row(&line, &state, 4);
         assert!(paint(&done, false).ends_with("  https://dev/users/42"), "{}", paint(&done, false));
-        let segs = under(&state, 1, 3, 80);
+        let segs = under(&state, 1, 3, full(4));
         let lines: Vec<String> =
             segs.iter().map(|s| paint(std::slice::from_ref(s), false)).collect();
         assert_eq!(
@@ -883,7 +945,7 @@ mod tests {
             format!("  \x1b[1mtotal\x1b[0m{}\x1b[1m240 ms\x1b[0m", " ".repeat(15))
         );
         // #379: under rows without a method, and none under rows without times.
-        let layout = |columns| Layout { columns: Columns::parse(columns).unwrap(), name: 14 };
+        let layout = |columns| wide(columns, 14);
         let total = paint(&total_row(240, 2, 2, 1, layout("time")).unwrap(), false);
         assert_eq!(total, "  total                  240 ms");
         assert_eq!(total_row(240, 2, 2, 1, layout("method,size,url")), None);
@@ -1051,8 +1113,8 @@ mod tests {
         let r = row(&request(1, Some(Method::Get), "L"), &state, 1);
         assert!(paint(&r, false).ends_with("  a"));
         assert!(!paint(&r, false).contains('b'));
-        assert_eq!(under(&state, 1, 3, 80), [seg("      b", Some(Tone::NotSent), 0)]);
-        assert!(under(&RowState::Done(result(Some(200), None)), 1, 3, 80).is_empty());
+        assert_eq!(under(&state, 1, 3, full(1)), [seg("      b", Some(Tone::NotSent), 0)]);
+        assert!(under(&RowState::Done(result(Some(200), None)), 1, 3, full(1)).is_empty());
     }
 
     #[test]

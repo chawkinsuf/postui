@@ -743,6 +743,7 @@ pub fn parse(args: &[OsString]) -> Result<Parsed, String> {
                 details: options.details.is_some(),
                 columns,
                 inspect: (!options.plain && !options.json).then_some(options.inspect),
+                error_lines: options.error_lines.is_some(),
             },
         },
         "edit begin" => Command::EditBegin { g, note: options.note },
@@ -2053,7 +2054,10 @@ mod tests {
     #[test]
     fn suite_error_lines_flag() {
         let lines = |more: &[&str]| match command(&[&["suite"], more].concat()) {
-            Command::Suite { error_lines, .. } => error_lines,
+            Command::Suite { error_lines, typed, .. } => {
+                assert_eq!(typed.error_lines, error_lines.is_some());
+                error_lines
+            }
             other => panic!("{other:?}"),
         };
         assert_eq!(lines(&[]), None);

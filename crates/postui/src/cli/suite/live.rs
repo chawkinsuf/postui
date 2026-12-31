@@ -15,8 +15,8 @@ use super::board::Board;
 use super::excerpt::LIVE_LINES;
 use super::outline::Line;
 use super::paint::{
-    Badge, Layout, RowState, Seg, Tone, band_row, fit, header, line_row, paint, progress,
-    total_row, totals, under,
+    Badge, Layout, RowState, Seg, Tone, band_row, band_under, fit, header, line_row, paint,
+    progress, total_row, totals, under,
 };
 use super::{Columns, Plan, SuiteReport, SuiteResult, Watch};
 use crossterm::cursor::{Hide, MoveToNextLine, MoveToPreviousLine, Show};
@@ -50,8 +50,9 @@ pub(in crate::cli) struct Live<W: Write> {
     /// How many rows of an error body go under its row; 0 is all of it.
     error_lines: usize,
     board: Board,
-    /// The same for the whole table: the names' width is of the list and the
-    /// terminal as they were at the start.
+    /// The names' width is the same for the whole table: of the list and the
+    /// terminal as they were at the start. `cols` is the terminal's at the
+    /// last redraw.
     layout: Layout,
     total: usize,
     /// When the run began, for the progress line's wall time.
@@ -83,7 +84,7 @@ impl<W: Write> Live<W> {
             size,
             error_lines: error_lines.unwrap_or(LIVE_LINES),
             board: Board::new(Vec::new()),
-            layout: Layout { columns, name: 0 },
+            layout: Layout { columns, ..Layout::default() },
             total: 0,
             began: Instant::now(),
             frame: 0,
@@ -167,15 +168,22 @@ impl<W: Write> Live<W> {
         self.board.lines().iter().rev().find_map(depth).unwrap_or(1)
     }
 
-    /// Line `at` of the list as segments, by `shape`: [`line_row`] as it is
-    /// printed for good, or [`band_row`] as the band shows it.
-    fn row(&self, at: usize, now: Instant, shape: RowShape) -> Vec<Seg> {
+    /// Line `at` of the list as segments, laid out by `layout`, by `shape`:
+    /// [`line_row`] as it is printed for good, or [`band_row`] as the band
+    /// shows it.
+    fn row(&self, at: usize, layout: Layout, now: Instant, shape: RowShape) -> Vec<Seg> {
         let line = &self.board.lines()[at];
         let state = match line {
             Line::Request { index, .. } => Some(self.board.state(*index)),
             Line::Space { .. } | Line::Folder { .. } => None,
         };
-        shape(line, state, self.layout, now, self.frame)
+        shape(line, state, layout, now, self.frame)
+    }
+
+    /// The line under line `at` of the list in the band ([`band_under`]).
+    fn under_in_band(&self, at: usize) -> Option<Seg> {
+        let Line::Request { index, depth, .. } = &self.board.lines()[at] else { return None };
+        band_under(self.board.state(*index), *depth, self.layout)
     }
 
     /// Wipes the band, prints the lines that just became final, whole and
@@ -186,14 +194,15 @@ impl<W: Write> Live<W> {
         let mut buf = Vec::new();
         wipe(&mut buf, self.drawn);
         let now = Instant::now();
-        let cols = usize::from((self.size)().0);
+        self.layout.cols = usize::from((self.size)().0);
+        let layout = self.layout;
         // Before the band (R14): the band and `may_start` count from the
         // mark this moves.
         for at in self.board.take_final() {
-            let segs = self.row(at, now, line_row);
+            let segs = self.row(at, layout, now, line_row);
             put(&mut buf, &paint(&segs, self.color));
             if let Line::Request { index, depth, .. } = &self.board.lines()[at] {
-                for line in under(self.board.state(*index), *depth, self.error_lines, cols) {
+                for line in under(self.board.state(*index), *depth, self.error_lines, layout) {
                     put(&mut buf, &paint(&[line], self.color));
                 }
             }
@@ -224,9 +233,31 @@ impl<W: Write> Live<W> {
             fit(&mut segs, cols);
             paint(&segs, self.color)
         };
-        let (band, more) = self.board.band(rows.saturating_sub(3));
-        let row = |at: usize| fitted(self.row(at, now, band_row));
-        let mut lines: Vec<String> = band.into_iter().map(row).collect();
+        let budget = rows.saturating_sub(3);
+        let (mut band, mut more) = self.board.band(budget);
+        // Waiting rows give way to the lines under rows with no room for
+        // their message (#379).
+        let unders = band.iter().filter(|at| self.under_in_band(**at).is_some()).count();
+        if unders > 0 {
+            (band, more) = self.board.band(budget.saturating_sub(unders));
+        }
+        let mut spare = budget.saturating_sub(band.len() + usize::from(more > 0));
+        let mut lines: Vec<String> = Vec::new();
+        for at in band {
+            match self.under_in_band(at) {
+                Some(under) if spare > 0 => {
+                    spare -= 1;
+                    lines.push(fitted(self.row(at, self.layout, now, band_row)));
+                    lines.push(fitted(vec![under]));
+                }
+                Some(_) => {
+                    // No line for it: on the row, what fits of it.
+                    let layout = Layout { cols: usize::MAX, ..self.layout };
+                    lines.push(fitted(self.row(at, layout, now, band_row)));
+                }
+                None => lines.push(fitted(self.row(at, self.layout, now, band_row))),
+            }
+        }
         let mut more = (more > 0)
             .then(|| fitted(vec![Seg::new(format!("… {more} more"), Some(Tone::Dim), 0)]));
         let mut blank = true;
@@ -451,6 +482,91 @@ mod tests {
         let with_url =
             "  ✓ GET    List the invoices of one custom…  200  120 ms   512 B  http://x/0";
         assert_eq!(shown(all, 200), with_url);
+    }
+
+    /// What is on a terminal of `cols` and `rows` while request 0 of twelve
+    /// is still out and request 1, of a 60 column name, gave `result`; then
+    /// what is there once the run is over.
+    fn beside_a_long_name(
+        columns: Columns,
+        (cols, rows): (u16, u16),
+        result: SuiteResult,
+    ) -> [Vec<String>; 2] {
+        let mut plan = plan(12, 2);
+        let Line::Request { name, .. } = &mut plan.lines[2] else { unreachable!() };
+        *name = "x".repeat(60);
+        let mut live = Live::new(Vec::new(), false, Box::new(move || (cols, rows)), None, columns);
+        live.begin(&plan);
+        live.started(0, None);
+        live.started(1, None);
+        live.finished(1, &result);
+        assert!(live.drawn < usize::from(rows), "{} of {rows}", live.drawn);
+        let going = Screen::after(cols, rows, &live.out).text();
+        let results: Vec<_> =
+            (0..12).map(|i| if i == 1 { result.clone() } else { ok(i) }).collect();
+        live.finish(&report(results, false, Vec::new()), FileNote::None);
+        [going, Screen::after(cols, 500, &live.out).text()]
+    }
+
+    /// The line after the one of the 60 column name in `text`, with that one.
+    fn long_row(text: &[String]) -> [&str; 2] {
+        let at = text.iter().rposition(|line| line.contains("xxx")).expect("the row");
+        [&text[at], &text[at + 1]]
+    }
+
+    /// #379: a name with all the room doesn't hide why its request failed.
+    /// What has no room at the end of the row is under it, the waiting rows
+    /// giving way; it is on the row where it fits, as with a short name.
+    #[test]
+    fn a_message_with_no_room_beside_the_name_is_under_the_row() {
+        let checked = |expected: u16| crate::cli::checks::checked(&[expected], &[], 200, "");
+        let failed = SuiteResult { checks: checked(201), ..ok(1) };
+        let refused =
+            SuiteResult { status: None, error: Some("unresolved: customer_id".into()), ..ok(1) };
+        let why = "check failed: status 200, expected 201";
+        let cut = format!("  ✗ GET    {}…  200  120 ms   512 B", "x".repeat(47));
+        for rows in [24, 10] {
+            let [going, done] = beside_a_long_name(Columns::default(), (80, rows), failed.clone());
+            assert_eq!(long_row(&going), [&cut, &format!("      {why}")], "{rows}");
+            assert_eq!(long_row(&done), [&cut, &format!("      {why}")]);
+
+            let [going, done] = beside_a_long_name(Columns::default(), (80, rows), refused.clone());
+            let row = format!("  ! GET    {}…", "x".repeat(47));
+            assert_eq!(long_row(&going), [&row, "      unresolved: customer_id"], "{rows}");
+            assert_eq!(long_row(&done), [&row, "      unresolved: customer_id"]);
+        }
+
+        // Room for both on the row.
+        let whole = "x".repeat(60);
+        let [going, done] = beside_a_long_name(Columns::default(), (140, 24), failed.clone());
+        let row = format!("  ✗ GET    {whole}  200  120 ms   512 B");
+        assert_eq!(long_row(&going)[0], format!("{row}  {why}"));
+        assert!(long_row(&going)[1].contains("req-02"));
+        assert_eq!(long_row(&done), [&row, &format!("      {why}")]);
+        let [going, done] = beside_a_long_name(Columns::default(), (140, 24), refused.clone());
+        let row = format!("  ! GET    {whole}  unresolved: customer_id");
+        assert_eq!((long_row(&going)[0], long_row(&done)[0]), (&*row, &*row));
+
+        // The started rows leave no line for it: what of it fits on the row.
+        let [going, _] = beside_a_long_name(Columns::default(), (80, 5), refused);
+        let row = format!("  ! GET    {}…  unresolved: custom…", "x".repeat(47));
+        assert_eq!(long_row(&going)[0], row);
+    }
+
+    /// #379: a skipped row stays on one line, whichever columns show.
+    #[test]
+    fn a_skipped_row_with_a_long_name_is_one_line() {
+        for columns in ["none", "method", "method,time,size"] {
+            let columns = Columns::parse(columns).unwrap();
+            let mut live = Live::new(Vec::new(), false, Box::new(|| (40, 24)), None, columns);
+            let mut plan = plan(1, 1);
+            let Line::Request { name, .. } = &mut plan.lines[1] else { unreachable!() };
+            *name = "x".repeat(60);
+            live.begin(&plan);
+            live.finish(&report(Vec::new(), true, Vec::new()), FileNote::None);
+            let row = &live.finals[1];
+            assert!(row.ends_with("…  skipped") && crate::ui::cells(row) <= 40, "{row}");
+        }
     }
 
     /// Suite checks spec §2.3: a row that failed a check is printed for

@@ -102,6 +102,12 @@ prints nothing for it.
 too, as `inspect = true` when on. `--inspect` typed after a compare run
 starts the form with Compare off (triage spec 2026-12-30, I11).
 
+*2026-12-31, task #379, review round 1 (mine):* that holds for every option
+a compare run refuses: `--inspect`, `--columns` and `--error-lines`. Typed
+after a compare run, each starts the form with Compare off, since the run
+would drop it without a word (L2). Turning Compare on in the form still
+drops it.
+
 A remembered selector pick acts as a `--select` typed first: it applies
 where its option exists in the side's environment (also after the
 environment is stepped in the form), and a typed `--select` for the same

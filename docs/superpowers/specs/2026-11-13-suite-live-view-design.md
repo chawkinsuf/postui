@@ -184,19 +184,28 @@ admin
     order they are typed in. Any other word is a usage error that lists
     these.
   - **Name width:** without the URL the name column is as wide as the
-    widest name, up to what leaves the deepest row on one line of the
-    terminal the run starts on, and never under 16. With the URL it is at
-    most 32, as before.
+    widest name, up to what leaves the deepest row, finished or skipped,
+    on one line of the terminal the run starts on, and never under 16. With
+    the URL it is at most 32, as before.
   - A row in the band whose check failed still shows the failure after its
     last column. A `!` row never had the URL; its message stands where the
     status would.
+  - **A message that doesn't fit whole there is on the line under its row**
+    (review round 1), as a failed check is under a row printed for good, so
+    a long name doesn't hide why a request failed and no column moves. It
+    holds in the band and for a `!` row printed for good, with the URL
+    shown too. In the band the waiting rows give way to those lines; when
+    the started rows leave none, the message is on its row, cut to what
+    fits. Not picked: keeping room for a message on every row, which would
+    cut names at 32 on 80 columns also when nothing fails.
   - With `time` left out there is no total row (#369), and a running row
     shows only its spinner.
   - The URL of a failed request is still in the results view and in what
     `c` copies, and of any request in `--json`.
 - **A row that never went out** (prepare refused, broken file, send error)
-  shows `!` and the message in place of status/time/size; a broken file
-  has no method or URL, as today.
+  shows `!` and the message in place of status/time/size, or under the row
+  when it doesn't fit there (#379, above); a broken file has no method or
+  URL, as today.
 - **Icons** (plain Unicode, no special font; mine): `✓` passed (status
   < 400), `✗` failed status (≥ 400), `!` not sent / send error, `·`
   waiting, braille spinner `⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏` in flight (about 10 frames a
