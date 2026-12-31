@@ -321,6 +321,9 @@ impl Triage {
             return (report, FileNote::None);
         }
         report.write_failed = false;
+        // In place, as the first time: a full disk can leave the file cut off,
+        // with a warning, while both tables are on the terminal. A rename over
+        // it would replace a symlink (triage spec F2).
         let note = live_output(&mut report, &self.mask, output);
         self.report.write_failed = report.write_failed;
         (report, note)

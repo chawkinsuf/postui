@@ -172,7 +172,7 @@ never written over.
 | T6 | A request deleted since the run keeps its row, with `no request "…"`. With only such requests to send, nothing is sent and no table prints; the note says why | mine |
 | T7 | The counts and the total row are the sum of the rows shown. The time on the totals line stays the first run's: a resend of a few requests says nothing of how long the whole run takes | mine |
 | T8 | A resend replaces a request's warnings with its result, and the project's own with those it found on opening the project | mine |
-| T9 | Everything in the new table goes through the mask of the run and its resends together. A resend that finds a new secret has the table printed and the file written even if it was stopped or there was nothing to send (against T4, T6), so the last ones don't show it, nor the start of it where a check's value was cut. One thing can stay: when the new secret is longer than an old one and has it inside, and an error, a warning or a URL already had the old one hidden, the rest of the new one beside that mask | mine |
+| T9 | What the results and the warnings say goes through the mask of the run and its resends together, in the new table and the file. Names from the project (requests, folders, spaces, environments, selectors) print as they are, as in the first table. A resend that finds a new secret has the table printed and the file written even if it was stopped or there was nothing to send (against T4, T6), so the last ones don't show it, nor the start of it where a check's value was cut. One thing can stay: when the new secret is longer than an old one and has it inside, and an error, a warning or a URL already had the old one hidden, the rest of the new one beside that mask | mine |
 
 `-o`'s file: "yes, update the -o file too" (you, asked with the first run's
 results then gone from it named as the cost).
@@ -180,7 +180,7 @@ results then gone from it named as the cost).
 | # | Rule | From |
 |---|------|------|
 | F1 | The file is written again each time a new table prints, and at no other time. It has the same results as that table | that it is updated: you; when: mine |
-| F2 | A write that fails is a warning, as the first one is. The status and the badge go by the last write: a good one clears an earlier failure | mine |
+| F2 | A write that fails is a warning, as the first one is. The status and the badge go by the last write: a good one clears an earlier failure. The file is written in place, so a write that fails partway (a full disk) leaves it cut off and the earlier report gone from it. Both tables are still on the terminal. A temporary file renamed over it would replace a symlink, reset the file's permissions and need a folder that can be written to | mine |
 | F3 | A send made in the app after `o` changes neither the table nor the file (O4) | mine |
 | F4 | A pipe or a device (`/dev/stdout`, a named pipe) gets the first report only: nobody may be reading the pipe any more, and postui would wait for a reader. The new table then has no `written to` line | mine |
 
