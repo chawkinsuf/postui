@@ -49,7 +49,8 @@ So this is triage: look, then ignore, copy, or dig in. It is not editing.
 - Editing requests in the results view. That is the app's job.
 - Suites run inside the app.
 - Compare runs: their report and `--details` stay as they are.
-- Looking through requests that passed.
+- Looking through requests that passed. (Reversed 2026-12-31, task #376:
+  with `--inspect`, see §5. Without it this still holds.)
 - Saving responses to disk, or looking at a run after leaving it.
 - Taking a project over from another window. That is task #372.
 
@@ -255,6 +256,29 @@ postui suite customer/invoices/get-invoice-by-id -p /home/me/billing --env dev -
 | O4 | Quitting the app comes back to the results view, on the same row. Its results stand until resent | mine (approved) |
 | O5 | If the project is open in another window, or an agent is editing it, `o` says so in the bottom line and opens nothing | mine (approved: "fine for now"); the agent case: mine |
 
+### Looking through every result: `--inspect`
+
+*2026-12-31, task #376.* The user, after trying the above: "what about an
+option to allow the tui to be brought up for 200s as well", and to the design
+below "yes, file the ticket and build --inspect". It reverses the non-goal
+"Looking through requests that passed". Without the flag nothing changes, and
+every rule above holds; with it these come on top.
+
+| # | Rule | From |
+|---|------|------|
+| I1 | `postui suite --inspect` keeps the request and response of every request, not only of the failures | the wish: you; the rest: mine (approved) |
+| I2 | The line of keys always shows at the end, also when everything passed. Then it is `enter look · q quit` (against K1, and K4's exit once nothing fails) | mine (approved) |
+| I3 | A run stopped with Ctrl+C, or one that had no request to send, still ends without the keys | mine |
+| I4 | The view lists every request in sidebar order, and starts on the first failure, or on the first request when there is none (against V1). Going back to the line of keys drops none of them | mine (approved); the last sentence: mine |
+| I5 | The list's heading says how many failed of how many: `1 of 6 failed` | mine |
+| I6 | In the view `c`, `r` and `o` work on a request that passed as on one that failed: copied, resent, or opened in the app with its response there and nothing sent | mine (approved) |
+| I7 | On the line of keys `c` and `r` go for the failures only. While nothing fails they aren't on it and do nothing | mine (approved); that they do nothing: mine |
+| I8 | A request that passed and fails on a resend is a failure like any other from then on: in the counts, for `c` and `r`, in the new table, in `-o`'s file and for the exit status, which is 0 when nothing fails, else 1 | mine (approved) |
+| I9 | `--plain`, `--json`, a pipe or a file on either end, a terminal that can't show the live view (`TERM=dumb`) and a compare run refuse it with a usage error before anything is sent, so nothing waits for a key there | mine (approved); `TERM=dumb` and that a compare run is refused with `-i` too: mine |
+| I10 | `suite -i` has an `Inspect` row, `off` or `on`, below At once. As Speed and Details are there only while Compare is on, Inspect is there only while it is off, and comes back at the value the form started with | a checkbox: mine (approved); that it is a row like the others, and with Compare: mine |
+| I11 | `-i` remembers it, as `inspect = true` in `.postui/suite.toml`, when an ordinary run had it. `--inspect` typed beside a last run that compared starts the form with Compare off: what is typed wins | mine |
+| I12 | The run-again line has `--inspect`. The command in a copy doesn't: it is for an agent, and has `--plain` (C2) | mine (approved); the copy: mine |
+
 ## 6. How it is built
 
 - **Names:** one resolver, used by `suite`, `run` and the `-i` picker's
@@ -264,7 +288,10 @@ postui suite customer/invoices/get-invoice-by-id -p /home/me/billing --env dev -
   (`suite/outline.rs`).
 - **Keeping responses:** `SideRun` keeps a response only for a failed
   result, and only when the keys can show; elsewhere only the cut text of
-  E3 is kept. Kept in memory with no cap, as compare runs are.
+  E3 is kept. Kept in memory with no cap, as compare runs are. With
+  `--inspect` (task #376) it keeps every result's. The kept list is then the
+  whole run, so what asks whether a request failed asks its result, never
+  whether it is in the list.
 - **Results view:** a new module under `cli/suite/`, the model apart from
   the terminal as `picker.rs` has it, drawn with ratatui. It doesn't embed
   the app's response pane, which works by `App`'s actions.
@@ -289,6 +316,9 @@ postui suite customer/invoices/get-invoice-by-id -p /home/me/billing --env dev -
   `--plain`; it will say why.
 - An agent reading `postui requests` as text loses the URL and file. The
   skill will point at `--json`.
+- With `--inspect` (task #376, told to the user) every response stays in
+  memory until postui quits, with no cap, and a run where everything passed
+  doesn't return to the shell by itself. That is why it is a flag.
 
 ## 8. Tests
 
@@ -315,6 +345,11 @@ postui suite customer/invoices/get-invoice-by-id -p /home/me/billing --env dev -
   warnings that went; a new secret, with and without a result, and one that a
   check's value was cut in. The file after
   each, after a failed write and then a good one, and a pipe.
+- `--inspect` (#376): the keys after a run that all passed, and its exit
+  status; the view's list and where it starts; `c`, `r` and `o` on a request
+  that passed, one that fails on a resend included; its secrets masked in the
+  view and the copy; each refusal, with nothing sent; the form's row, what it
+  remembers and the run-again line.
 - By hand in tmux before merge: the run, the view, `o` and back, and
   pasting after quitting.
 
