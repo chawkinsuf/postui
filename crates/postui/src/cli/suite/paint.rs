@@ -51,6 +51,10 @@ impl Seg {
     pub(super) fn new(text: impl Into<String>, tone: Option<Tone>, shrink: u8) -> Seg {
         Seg { text: printable(&text.into()), tone, shrink }
     }
+
+    pub(super) fn text(&self) -> &str {
+        &self.text
+    }
 }
 
 /// Where a request is in the run, as its row shows it.

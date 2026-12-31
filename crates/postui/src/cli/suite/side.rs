@@ -32,9 +32,7 @@ pub(in crate::cli) enum Keep {
 /// nothing went out.
 pub(in crate::cli) struct Exchange {
     /// Every header a send puts on the wire.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the results view shows them, task 7"))]
     pub sent_headers: Vec<SentHeader>,
-    #[cfg_attr(not(test), expect(dead_code, reason = "the results view shows it, task 7"))]
     pub request_body: Option<String>,
     /// `None` when nothing came back.
     pub response: Option<RawResponse>,

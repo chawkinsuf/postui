@@ -1,35 +1,42 @@
 //! What can be done with a run's failures once it is over (triage spec
-//! 2026-12-30 §5): copied as text, and sent again. [`Triage`] does it,
-//! whatever shows it; [`follow`] is the line of keys under the totals.
+//! 2026-12-30 §5): looked through, copied as text, and sent again.
+//! [`Triage`] does the last two, whatever shows it; [`follow`] is the line
+//! of keys under the totals, and [`look`] the results view.
 
 mod copy;
 mod failures;
+mod triage;
+mod view;
 
 use super::live::{FileNote, Live, put, wipe};
 use super::paint::{Seg, Tone, fit, paint, plain, toned};
 use super::picker::RawGuard;
-use super::{
-    Chosen, Failed, Finished, Keep, Rerun, SuiteReport, SuiteResult, Watch, Which, chosen_to_send,
-    printable, send_chosen,
-};
+use super::{Finished, Keep, Quiet, Rerun, SuiteReport, Which, printable};
 use crate::cli::mask::Mask;
-use crate::cli::out::rel;
-use crate::cli::run::{FAILED, RunOpts, Session, Settings, session};
+use crate::cli::run::{RunOpts, Session, Settings, session};
 use crate::cli::{CliError, Global, Host, ctrl_c_cancels, terminal_size};
-use crate::clipboard::{Clipboard, CopyResult};
+use crate::clipboard::Clipboard;
 use crate::config::Config;
-use crate::http::Failure;
-use crate::theme::osc::{RawStdin, discard_waiting};
-use crossterm::event::{self, Event, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use failures::Failures;
-use futures::future::{FutureExt, LocalBoxFuture};
+use crate::theme::osc::{QUERY_DEADLINE, RawStdin, discard_waiting, drain_until_da1_fence};
+use crossterm::event::{
+    self, DisableMouseCapture, EnableMouseCapture, Event, EventStream, KeyCode, KeyEvent,
+    KeyEventKind, KeyModifiers,
+};
+use crossterm::execute;
+use crossterm::terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode};
+use futures::future::{FutureExt, LocalBoxFuture, OptionFuture};
 use futures::stream::{Stream, StreamExt};
+use ratatui::backend::{Backend, CrosstermBackend};
 use std::ffi::OsString;
-use std::future::Future;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::Duration;
+use std::sync::Once;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+use tokio::time::MissedTickBehavior;
+use triage::{Ready, Triage};
+use view::{Did, View};
 
 /// What it takes to send some of a run's requests again, as the run sent
 /// them.
@@ -114,147 +121,15 @@ pub(in crate::cli) fn follows(stdin_tty: bool, report: &SuiteReport) -> bool {
     keeps(stdin_tty) == Keep::Failures && !report.cancelled && report.totals.failed > 0
 }
 
-/// A run's failures, and what copying them and sending them again takes.
-struct Triage {
-    failures: Failures,
-    again: Again,
-    /// Hides what the run hid and what each resend since did: a secret's
-    /// value may have changed in between, and an earlier result can hold the
-    /// value it had then.
-    mask: Mask,
-    /// `-o` couldn't be written, so the status is 1 whatever the resends do
-    /// (triage spec K5).
-    write_failed: bool,
-}
-
-/// A resend that can start.
-struct Ready {
-    s: Session,
-    chosen: Chosen,
-}
-
-impl Triage {
-    fn new(done: Finished, again: Again) -> Triage {
-        let Finished { report, mask, failed, .. } = done;
-        Triage { failures: Failures::new(failed), again, mask, write_failed: report.write_failed }
-    }
-
-    /// The slugs of what still fails.
-    fn failing(&self) -> Vec<String> {
-        self.failures.still_failing().iter().map(|f| f.result.request.clone()).collect()
-    }
-
-    /// 1 while anything fails, else 0 (triage spec K5).
-    fn status(&self) -> ExitCode {
-        if self.write_failed || !self.failing().is_empty() {
-            ExitCode::from(FAILED)
-        } else {
-            ExitCode::SUCCESS
-        }
-    }
-
-    /// Copies the failures `slugs` names, and notes how it went.
-    fn copy(&mut self, slugs: &[String], clipboard: &mut Clipboard) {
-        let items = self.failures.items().iter();
-        let failed: Vec<&Failed> = items.filter(|f| slugs.contains(&f.result.request)).collect();
-        let text = copy::text(&failed, &self.mask, &self.again);
-        let why = match clipboard.copy_and_leave(&text) {
-            CopyResult::Copied { .. } => {
-                self.failures.note = Some("copied".to_string());
-                return;
-            }
-            CopyResult::OscTooLarge => {
-                "too large for the terminal; set clipboard_cmd in config.toml".to_string()
-            }
-            CopyResult::Failed(why) => why,
-        };
-        self.could_not("copy", &why);
-    }
-
-    /// Reads the project's files again to send `slugs` again with the run's
-    /// settings (triage spec K4, K6). A request the project no longer has
-    /// gets that as its result, and the others are still sent. `None` when
-    /// nothing can be sent. The note says what went wrong.
-    fn start(&mut self, slugs: &[String]) -> Option<Ready> {
-        match self.opened(slugs) {
-            Ok(ready) => ready,
-            Err(e) => {
-                let at = e.file.map(|file| format!("{}: ", rel(&self.again.settings.root, &file)));
-                self.could_not("resend", &format!("{}{}", at.unwrap_or_default(), e.message));
-                None
-            }
-        }
-    }
-
-    /// [`Self::start`], its error one that leaves every result as it was.
-    fn opened(&mut self, slugs: &[String]) -> Result<Option<Ready>, CliError> {
-        let mut s = session(&self.again.global(), &self.again.opts())?;
-        // The resend hides both too: its `--var`s are still the run's.
-        self.mask = Mask::both(&self.mask, &s.mask);
-        s.mask = self.mask.clone();
-        let (names, gone) = still_there(&s, slugs);
-        // No name at all would be the whole project.
-        let chosen = if names.is_empty() {
-            None
-        } else {
-            Some(chosen_to_send(&mut s, &Which { space: None, names })?)
-        };
-        if !gone.is_empty() {
-            let quoted: Vec<String> = gone.iter().map(|slug| format!("\"{slug}\"")).collect();
-            let results = gone.into_iter().map(|slug| {
-                let error = format!("no request \"{slug}\"");
-                let mut result = SuiteResult::blank(slug);
-                result.fail(Failure::NotSent, error);
-                self.without_exchange(result)
-            });
-            let results = results.collect();
-            self.failures.update(results);
-            self.could_not("resend", &format!("no request {}", quoted.join(", ")));
-        }
-        Ok(chosen.map(|chosen| Ready { s, chosen }))
-    }
-
-    /// Sends what is `ready` as the run did, telling `watch`, until `cancel`
-    /// completes. Each request that finished takes its new result, one that
-    /// passed included.
-    async fn send(
-        &mut self,
-        ready: Ready,
-        watch: &mut dyn Watch,
-        cancel: impl Future<Output = ()>,
-    ) -> SuiteReport {
-        let Ready { s, chosen } = ready;
-        let (show_secrets, jobs) = (self.again.opts.show_secrets, self.again.jobs);
-        let done = send_chosen(s, chosen, show_secrets, jobs, Keep::Failures, watch, cancel).await;
-        let Finished { mut report, failed: mut sent, .. } = done;
-        report.set_error_lines(self.again.error_lines);
-        let passed = report.results.iter().filter(|r| r.passed());
-        sent.extend(passed.map(|result| self.without_exchange(result.clone())));
-        self.failures.update(sent);
-        report
-    }
-
-    /// `result`, without an exchange, under the name its request has here.
-    fn without_exchange(&self, result: SuiteResult) -> Failed {
-        let same = |f: &&Failed| f.result.request == result.request;
-        let name = self.failures.items().iter().find(same).map(|f| f.name.clone());
-        Failed { name: name.unwrap_or_default(), result, exchange: None }
-    }
-
-    /// Notes that something, `what`, failed, and the first line of `why`.
-    fn could_not(&mut self, what: &str, why: &str) {
-        let why = self.mask.apply(why);
-        let why = why.lines().next().unwrap_or_default();
-        self.failures.note = Some(format!("could not {what}: {why}"));
-    }
-}
-
 /// The terminal the keys are on, which a test stands in for.
 trait Terminal {
     type Out: Write;
     /// Raw mode, for as long as it lives.
     type Raw;
     type Events: Stream<Item = io::Result<Event>> + Unpin;
+    /// The other screen, with the mouse reported, for as long as it lives.
+    type Full;
+    type Backend: Backend;
 
     fn out(&mut self) -> &mut Self::Out;
     /// Its (columns, rows), each time it is asked.
@@ -266,6 +141,8 @@ trait Terminal {
     fn events(&mut self) -> Self::Events;
     /// What stops a resend, listening once this returns.
     async fn cancel(&mut self) -> LocalBoxFuture<'static, ()>;
+    /// In raw mode only, which must outlast what this gives.
+    fn full_screen(&mut self) -> Result<(Self::Full, ratatui::Terminal<Self::Backend>), CliError>;
 }
 
 /// The user's own terminal.
@@ -277,6 +154,8 @@ impl Terminal for Tty {
     type Out = io::Stdout;
     type Raw = RawGuard;
     type Events = EventStream;
+    type Full = FullScreen;
+    type Backend = CrosstermBackend<io::Stdout>;
 
     fn out(&mut self) -> &mut io::Stdout {
         &mut self.out
@@ -305,6 +184,67 @@ impl Terminal for Tty {
     async fn cancel(&mut self) -> LocalBoxFuture<'static, ()> {
         ctrl_c_cancels().await.boxed_local()
     }
+
+    fn full_screen(&mut self) -> Result<(FullScreen, ratatui::Terminal<Self::Backend>), CliError> {
+        let open = || {
+            let full = FullScreen::new()?;
+            Ok((full, ratatui::Terminal::new(CrosstermBackend::new(io::stdout()))?))
+        };
+        open()
+            .map_err(|e: io::Error| CliError::new(format!("could not open the results view: {e}")))
+    }
+}
+
+/// Whether the terminal is on its other screen, for the results view.
+static FULL_SCREEN: AtomicBool = AtomicBool::new(false);
+
+/// The terminal's other screen with the mouse reported, for as long as it
+/// lives: leaving puts back what was on the first one. A panic leaves too,
+/// before it is reported, or its report would go with the screen.
+struct FullScreen;
+
+impl FullScreen {
+    fn new() -> io::Result<FullScreen> {
+        static ON_PANIC: Once = Once::new();
+        ON_PANIC.call_once(|| {
+            let report = std::panic::take_hook();
+            let drawing = std::thread::current().id();
+            std::panic::set_hook(Box::new(move |info| {
+                // One in a job on another thread may be caught, and the view
+                // goes on.
+                if std::thread::current().id() == drawing && FullScreen::leave() {
+                    let _ = disable_raw_mode();
+                }
+                report(info);
+            }));
+        });
+        FULL_SCREEN.store(true, Ordering::SeqCst);
+        // What it did before an error is undone as it drops.
+        let full = FullScreen;
+        execute!(io::stdout(), EnterAlternateScreen, EnableMouseCapture)?;
+        Ok(full)
+    }
+
+    /// Goes back to the first screen, unless it is there already.
+    fn leave() -> bool {
+        let on = FULL_SCREEN.swap(false, Ordering::SeqCst);
+        if on {
+            let _ = execute!(io::stdout(), DisableMouseCapture, LeaveAlternateScreen);
+        }
+        on
+    }
+}
+
+impl Drop for FullScreen {
+    /// Raw mode is still on, and the events are no longer read: what the
+    /// mouse did until the terminal stopped reporting it is dropped here, or
+    /// the shell would get it as typed text.
+    fn drop(&mut self) {
+        if FullScreen::leave() {
+            let deadline = Instant::now() + QUERY_DEADLINE;
+            drain_until_da1_fence(&mut io::stdout(), &mut RawStdin, deadline);
+        }
+    }
 }
 
 /// Raw mode on `term`, and what is typed from now on: a key typed while the
@@ -318,6 +258,7 @@ fn listen<T: Terminal>(term: &mut T) -> Result<(T::Raw, T::Events), CliError> {
 /// What a terminal event asks of the line of keys.
 #[derive(Debug, PartialEq, Eq)]
 enum Key {
+    Look,
     Copy,
     Resend,
     Quit,
@@ -345,6 +286,7 @@ fn key_of(key: KeyEvent) -> Key {
         return if key.code == KeyCode::Char('c') { Key::Quit } else { Key::Other };
     }
     match key.code {
+        KeyCode::Enter => Key::Look,
         KeyCode::Char('c') => Key::Copy,
         KeyCode::Char('r') => Key::Resend,
         KeyCode::Char('q') | KeyCode::Esc => Key::Quit,
@@ -353,10 +295,11 @@ fn key_of(key: KeyEvent) -> Key {
 }
 
 /// The keys on the line, and what each does.
-const KEYS: [(&str, &str); 3] = [("c", "copy failures"), ("r", "resend failures"), ("q", "quit")];
+const KEYS: [(&str, &str); 4] =
+    [("enter", "look"), ("c", "copy failures"), ("r", "resend failures"), ("q", "quit")];
 
-/// The line of keys, or `note` in its place, at most `cols` wide.
-fn key_line(note: Option<&str>, cols: usize) -> Vec<Seg> {
+/// A line of `keys`, or `note` in its place, at most `cols` wide.
+fn key_line(note: Option<&str>, keys: &[(&str, &str)], cols: usize) -> Vec<Seg> {
     let mut line = match note {
         Some(note) => vec![Seg::new(printable(note), None, 1)],
         None => {
@@ -364,7 +307,7 @@ fn key_line(note: Option<&str>, cols: usize) -> Vec<Seg> {
                 let gap = plain(if at == 0 { "" } else { " · " });
                 [gap, toned(*key, Tone::Bold), toned(format!(" {what}"), Tone::Dim)]
             };
-            KEYS.iter().enumerate().flat_map(key).collect()
+            keys.iter().enumerate().flat_map(key).collect()
         }
     };
     fit(&mut line, cols);
@@ -374,13 +317,24 @@ fn key_line(note: Option<&str>, cols: usize) -> Vec<Seg> {
 /// Shows the keys until the user quits or nothing fails; the status to exit
 /// with. `_host` opens the app once a key asks for it.
 pub(in crate::cli) async fn follow(done: Finished, again: Again, _host: &Host) -> ExitCode {
-    let (_, config, _) = Config::load(cfg!(target_os = "macos"));
+    let (_, config, warnings) = Config::load(cfg!(target_os = "macos"));
     let clipboard = Clipboard::new(&config.ui);
-    at_keys(Triage::new(done, again), &mut Tty { out: io::stdout() }, clipboard).await
+    let mut triage = Triage::new(done, again);
+    triage.warn(&warnings);
+    at_keys(triage, &mut Tty { out: io::stdout() }, clipboard).await
 }
 
-/// [`follow`] on `term`. Raw mode is on only while the keys show, so a
-/// resend is a run like any other: Ctrl+C is a signal that stops it.
+/// What the line of keys gives way to.
+enum Next {
+    Quit,
+    Look,
+    /// A resend; boxed for clippy's `large_enum_variant`.
+    Send(Box<Ready>),
+}
+
+/// [`follow`] on `term`. Raw mode is on only while the keys or the results
+/// view show, so a resend is a run like any other: Ctrl+C is a signal that
+/// stops it.
 async fn at_keys<T: Terminal>(
     mut triage: Triage,
     term: &mut T,
@@ -397,9 +351,9 @@ async fn at_keys<T: Terminal>(
         };
         // Lines to wipe: none at first, then the one line.
         let mut drawn = 0;
-        let ready = loop {
+        let next = loop {
             let cols = usize::from((term.size())().0);
-            let line = key_line(triage.failures.note.as_deref(), cols);
+            let line = key_line(triage.failures.note.as_deref(), &KEYS, cols);
             let mut buf = Vec::new();
             wipe(&mut buf, drawn);
             put(&mut buf, &paint(&line, color));
@@ -413,18 +367,37 @@ async fn at_keys<T: Terminal>(
                 Key::Copy => triage.copy(&triage.failing(), &mut clipboard),
                 Key::Resend => {
                     if let Some(ready) = triage.start(&triage.failing()) {
-                        break Some(ready);
+                        break Next::Send(Box::new(ready));
                     }
                 }
-                Key::Quit => break None,
+                Key::Look => break Next::Look,
+                Key::Quit => break Next::Quit,
                 Key::Other | Key::Resized => {}
             }
         };
         let mut buf = Vec::new();
         wipe(&mut buf, drawn);
-        let Some(ready) = ready else {
-            write(term.out(), &buf);
-            break;
+        let ready = match next {
+            Next::Send(ready) => ready,
+            Next::Quit => {
+                write(term.out(), &buf);
+                break;
+            }
+            // The line is gone before the view comes, so none is left behind
+            // when the terminal is another size after it.
+            Next::Look => {
+                write(term.out(), &buf);
+                drop(events);
+                drop(raw);
+                let left = look(&mut triage, term, &mut clipboard, 0).await;
+                triage.failures.drop_passed();
+                match left {
+                    Ok(Left::Back) => continue,
+                    Ok(Left::Quit) => {}
+                    Err(e) => crate::cli_out::print_err(&format!("postui: {}\n", e.message)),
+                }
+                break;
+            }
         };
         // A blank line between the runs.
         put(&mut buf, "");
@@ -435,11 +408,102 @@ async fn at_keys<T: Terminal>(
         drop(raw);
         let size = term.size();
         let mut live = Live::new(term.out(), color, size, triage.again.error_lines);
-        let report = triage.send(ready, &mut live, cancel).await;
+        let report = triage.landed(ready.send(&mut live, cancel).await);
         live.finish(&report, FileNote::None);
         triage.failures.drop_passed();
     }
     triage.status()
+}
+
+/// How the results view was left.
+enum Left {
+    Back,
+    Quit,
+}
+
+/// Shows the results view on `term`, item `row` selected, until the user
+/// leaves it. What passes on a resend stays in it, for the caller to drop.
+async fn look<T: Terminal>(
+    triage: &mut Triage,
+    term: &mut T,
+    clipboard: &mut Clipboard,
+    row: usize,
+) -> Result<Left, CliError> {
+    let color = triage.again.color;
+    let (raw, mut events) = listen(term)?;
+    let (full, mut screen) = term.full_screen()?;
+    let mut view = View::new(row, triage.again.opts.show_secrets);
+    // The resend on its way, and the item it is of.
+    let mut sending: Option<(usize, LocalBoxFuture<'static, Finished>)> = None;
+    let mut tick = tokio::time::interval(Duration::from_millis(100));
+    tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let mut did = Did::Redraw;
+    let left = loop {
+        // A mouse that moves is many events, none of which change a thing.
+        if did != Did::Nothing {
+            let (failures, mask) = (&triage.failures, &triage.mask);
+            if screen.draw(|frame| view.draw(frame, failures, mask, color)).is_err() {
+                break Left::Quit;
+            }
+        }
+        let resending = sending.is_some();
+        let landed = OptionFuture::from(sending.as_mut().map(|(_, resend)| resend));
+        did = tokio::select! {
+            event = events.next() => {
+                // As at the line of keys, a terminal that is gone quits.
+                let Some(Ok(event)) = event else { break Left::Quit };
+                let did = view.event(&event, &triage.failures);
+                if did != Did::Nothing && !matches!(event, Event::Resize(..)) {
+                    triage.failures.note = None;
+                }
+                did
+            }
+            Some(done) = landed => {
+                triage.landed(done);
+                if let Some((at, _)) = sending.take() {
+                    view.landed(at);
+                }
+                Did::Redraw
+            }
+            _ = tick.tick(), if resending => {
+                view.tick();
+                Did::Redraw
+            }
+        };
+        let at = view.selected();
+        let slug = || vec![triage.failures.items()[at].result.request.clone()];
+        match did {
+            Did::Nothing | Did::Redraw => {}
+            // They stop a resend first, and what it was of keeps its result
+            // (triage spec K4).
+            Did::Back | Did::Quit if sending.is_some() => {
+                sending = None;
+                view.resending(None);
+            }
+            Did::Back => break Left::Back,
+            Did::Quit => break Left::Quit,
+            Did::Copy => triage.copy(&slug(), clipboard),
+            // One at a time.
+            Did::Resend if sending.is_some() => {}
+            Did::Resend => {
+                let ready = triage.start(&slug());
+                // The mask may hide more now, or the request be gone.
+                view.forget();
+                if let Some(ready) = ready {
+                    let resend = async { ready.send(&mut Quiet, std::future::pending()).await };
+                    sending = Some((at, resend.boxed_local()));
+                    view.resending(Some(at));
+                }
+            }
+        }
+    };
+    // In this order: the events aren't read any more while the last of the
+    // mouse is dropped, which takes raw mode.
+    drop(events);
+    drop(screen);
+    drop(full);
+    drop(raw);
+    Ok(left)
 }
 
 /// Writes `buf` out in one go. As in the live view, there is nowhere to say
@@ -452,14 +516,18 @@ fn write(out: &mut impl Write, buf: &[u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cli::suite::{Quiet, Totals, suite};
-    use std::cell::Cell;
+    use crate::cli::run::FAILED;
+    use crate::cli::suite::{SuiteResult, Totals, suite};
+    use ratatui::backend::{ClearType, TestBackend, WindowSize};
+    use ratatui::layout::{Position, Size};
+    use std::cell::{Cell, RefCell};
     use std::collections::VecDeque;
+    use std::convert::Infallible;
     use std::rc::Rc;
     use wiremock::matchers::path;
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
-    const LINE: &str = "c copy failures · r resend failures · q quit";
+    const LINE: &str = "enter look · c copy failures · r resend failures · q quit";
 
     #[test]
     fn the_program_starts_from_anywhere() {
@@ -542,19 +610,85 @@ mod tests {
         Triage::new(done, Again { settings, opts, jobs: 2, error_lines, color: false })
     }
 
-    /// The keys pressed while the line of keys shows once.
+    /// What the user does next.
+    #[derive(Clone)]
+    enum Step {
+        Press(Event),
+        /// Waits until the results view shows this.
+        Until(&'static str),
+    }
+
+    /// What the user does while the line of keys, or the results view, shows
+    /// once.
     struct Showing {
         /// Typed before it showed.
-        early: Vec<Event>,
-        keys: Vec<Event>,
+        early: Vec<Step>,
+        keys: Vec<Step>,
     }
 
     fn keys(text: &str) -> Showing {
-        Showing { early: vec![], keys: text.chars().map(press).collect() }
+        steps(vec![], text)
     }
 
-    fn press(c: char) -> Event {
-        Event::Key(KeyEvent::from(KeyCode::Char(c)))
+    /// `first`, then the keys of `text`.
+    fn steps(first: Vec<Step>, text: &str) -> Showing {
+        Showing { early: vec![], keys: first.into_iter().chain(text.chars().map(press)).collect() }
+    }
+
+    /// `c` pressed: Enter for a line break, Esc for `^`, Ctrl+C for `!`.
+    fn press(c: char) -> Step {
+        Step::Press(Event::Key(match c {
+            '\n' => KeyEvent::from(KeyCode::Enter),
+            '^' => KeyEvent::from(KeyCode::Esc),
+            '!' => KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
+            c => KeyEvent::from(KeyCode::Char(c)),
+        }))
+    }
+
+    /// ratatui's test screen, what it shows shared with the [`Fake`] it is
+    /// on.
+    struct Screen {
+        inner: TestBackend,
+        shown: Rc<RefCell<String>>,
+    }
+
+    impl Backend for Screen {
+        type Error = Infallible;
+
+        fn draw<'a, I>(&mut self, content: I) -> Result<(), Infallible>
+        where
+            I: Iterator<Item = (u16, u16, &'a ratatui::buffer::Cell)>,
+        {
+            self.inner.draw(content)
+        }
+        fn hide_cursor(&mut self) -> Result<(), Infallible> {
+            self.inner.hide_cursor()
+        }
+        fn show_cursor(&mut self) -> Result<(), Infallible> {
+            self.inner.show_cursor()
+        }
+        fn get_cursor_position(&mut self) -> Result<Position, Infallible> {
+            self.inner.get_cursor_position()
+        }
+        fn set_cursor_position<P: Into<Position>>(&mut self, at: P) -> Result<(), Infallible> {
+            self.inner.set_cursor_position(at)
+        }
+        fn clear(&mut self) -> Result<(), Infallible> {
+            self.inner.clear()
+        }
+        fn clear_region(&mut self, clear_type: ClearType) -> Result<(), Infallible> {
+            self.inner.clear_region(clear_type)
+        }
+        fn size(&self) -> Result<Size, Infallible> {
+            self.inner.size()
+        }
+        fn window_size(&mut self) -> Result<WindowSize, Infallible> {
+            self.inner.window_size()
+        }
+        fn flush(&mut self) -> Result<(), Infallible> {
+            *self.shown.borrow_mut() = self.inner.to_string();
+            self.inner.flush()
+        }
     }
 
     /// A terminal whose user presses what `showings` says. One that shows the
@@ -565,6 +699,9 @@ mod tests {
         /// Whether a Ctrl+C stops each resend; one past the end isn't.
         cancels: VecDeque<bool>,
         raw: Rc<Cell<bool>>,
+        /// Whether the results view is on, and what it shows, or last did.
+        full: Rc<Cell<bool>>,
+        view: Rc<RefCell<String>>,
     }
 
     impl Fake {
@@ -574,6 +711,8 @@ mod tests {
                 showings: showings.into_iter().collect(),
                 cancels: VecDeque::new(),
                 raw: Rc::default(),
+                full: Rc::default(),
+                view: Rc::default(),
             }
         }
 
@@ -591,13 +730,36 @@ mod tests {
         }
     }
 
+    /// The other screen of a [`Fake`], which must go before raw mode does.
+    struct FakeFull {
+        full: Rc<Cell<bool>>,
+        raw: Rc<Cell<bool>>,
+    }
+
+    impl Drop for FakeFull {
+        fn drop(&mut self) {
+            self.full.set(false);
+            assert!(self.raw.get() || std::thread::panicking());
+        }
+    }
+
     impl Terminal for Fake {
         type Out = Vec<u8>;
         type Raw = FakeRaw;
         type Events = futures::stream::LocalBoxStream<'static, io::Result<Event>>;
+        type Full = FakeFull;
+        type Backend = Screen;
 
         fn out(&mut self) -> &mut Vec<u8> {
+            assert!(!self.full.get(), "the line of keys was written over the view");
             &mut self.out
+        }
+
+        fn full_screen(&mut self) -> Result<(FakeFull, ratatui::Terminal<Screen>), CliError> {
+            assert!(self.raw.get() && !self.full.replace(true));
+            let screen = Screen { inner: TestBackend::new(100, 20), shown: self.view.clone() };
+            let full = FakeFull { full: self.full.clone(), raw: self.raw.clone() };
+            Ok((full, ratatui::Terminal::new(screen).unwrap()))
         }
 
         fn size(&self) -> Box<dyn Fn() -> (u16, u16)> {
@@ -617,7 +779,24 @@ mod tests {
 
         fn events(&mut self) -> Self::Events {
             let Showing { early, keys } = self.showings.pop_front().unwrap();
-            let typed = futures::stream::iter(early.into_iter().chain(keys).map(Ok));
+            let view = self.view.clone();
+            let typed = futures::stream::iter(early.into_iter().chain(keys));
+            let typed = typed.filter_map(move |step| {
+                let view = view.clone();
+                async move {
+                    let until = match step {
+                        Step::Press(event) => return Some(Ok(event)),
+                        Step::Until(until) => until,
+                    };
+                    let began = Instant::now();
+                    while !view.borrow().contains(until) {
+                        let shown = view.borrow().clone();
+                        assert!(began.elapsed() < Duration::from_secs(20), "{until}:\n{shown}");
+                        tokio::time::sleep(Duration::from_millis(2)).await;
+                    }
+                    None
+                }
+            });
             typed
                 .chain(futures::stream::once(async { panic!("one more key wanted") }))
                 .boxed_local()
@@ -637,6 +816,7 @@ mod tests {
         let cmd = format!("cat > '{}'", copied.path().display());
         let code = at_keys(triage, term, Clipboard::new_for_test(Some(cmd), 65536)).await;
         assert!(!term.raw.get(), "raw mode is off however it ends");
+        assert!(!term.full.get(), "the view is gone however it ends");
         assert!(term.showings.is_empty(), "the keys didn't show again:\n{}", term.shown());
         (code, copied)
     }
@@ -696,10 +876,10 @@ mod tests {
 
     #[test]
     fn the_line_fits_the_terminal() {
-        let line = |note: Option<&str>, cols: usize| paint(&key_line(note, cols), false);
+        let line = |note: Option<&str>, cols: usize| paint(&key_line(note, &KEYS, cols), false);
         assert_eq!(line(None, 80), LINE);
-        assert_eq!(line(None, 44), LINE);
-        assert_eq!(line(None, 20), "c copy failures · r ");
+        assert_eq!(line(None, 57), LINE);
+        assert_eq!(line(None, 20), "enter look · c copy ");
         assert_eq!(line(Some("copied"), 80), "copied");
         assert_eq!(line(Some("could not copy: no luck"), 16), "could not copy:…");
         assert_eq!(line(Some("a\x1b[2J\tb"), 80), "a?[2J?b");
@@ -709,6 +889,7 @@ mod tests {
     #[test]
     fn keys_are_read_as_the_line_says() {
         let plain = |code: KeyCode| key_of(KeyEvent::from(code));
+        assert_eq!(plain(KeyCode::Enter), Key::Look);
         assert_eq!(plain(KeyCode::Char('c')), Key::Copy);
         assert_eq!(plain(KeyCode::Char('r')), Key::Resend);
         assert_eq!(plain(KeyCode::Char('q')), Key::Quit);
@@ -956,6 +1137,146 @@ mod tests {
             let body = shown.lines().rfind(|l| l.starts_with("      ")).unwrap();
             assert_eq!(body.trim(), last, "{shown:?}");
         }
+    }
+
+    /// Triage spec V4, V5, K5: `enter` opens the view. A request that passes
+    /// on its resend stays there, marked, and is gone from the line of keys;
+    /// with nothing left failing the command is over, and a success.
+    #[tokio::test]
+    async fn the_view_resends_the_selected_one() {
+        let server = MockServer::start().await;
+        answer(&server, "a", &[status(500), status(404), status(200)]).await;
+        answer(&server, "b", &[status(500), status(200)]).await;
+        let dir = project(&server.uri());
+        let again = |until, text| {
+            let resend = vec![press('r'), Step::Until(until)];
+            steps(resend, text)
+        };
+        let mut term = Fake::new([
+            keys("\n"),
+            // b passes; a is left for the line of keys.
+            Showing {
+                keys: [vec![press('j')], again("✓ 200  b", "^").keys].concat(),
+                early: vec![],
+            },
+            keys("\n"),
+            again("  404  a", "q"),
+            keys("\n"),
+            again("✓ 200  a", "^"),
+        ]);
+        let (code, _) = at(ran(dir.path()).await, &mut term).await;
+        assert_eq!(code, ExitCode::SUCCESS);
+        assert_eq!(sent(&server).await, 5);
+        // The scrollback has nothing but the lines of keys, each wiped.
+        assert_eq!(term.shown(), format!("\r\x1b[2K{LINE}\r\n{}", wiped()).repeat(3));
+        // The last view had only what still failed.
+        assert!(!term.view.borrow().contains("  b "), "{}", term.view.borrow());
+    }
+
+    /// `esc`, `q` and Ctrl+C stop a resend, whose request keeps its result,
+    /// and leave the view only then. Until it is over `r` sends nothing more,
+    /// `c` copies what there is, and the selection moves.
+    #[tokio::test]
+    async fn a_resend_in_the_view_can_be_stopped() {
+        for (stop, leave) in [('^', "^"), ('q', "q"), ('!', "!")] {
+            let server = MockServer::start().await;
+            let slow = status(200).set_delay(Duration::from_secs(50));
+            answer(&server, "a", &[status(500).set_body_string("first a"), slow]).await;
+            answer(&server, "b", &[status(500).set_body_string("first b")]).await;
+            let dir = project(&server.uri());
+            // The spinner in a's row, while b is the selected one.
+            let sending = [press('r'), Step::Until("⠙   a"), press('j'), press('r')];
+            let copied = [press('c'), Step::Until(" copied"), press(stop), Step::Until("esc back")];
+            let kept = vec![press('k'), Step::Until("│ first a")];
+            let view = steps([sending.to_vec(), copied.to_vec(), kept].concat(), leave);
+            let quits = leave == "!";
+            let after = (!quits).then(|| keys("q"));
+            let mut term = Fake::new([keys("\n"), view].into_iter().chain(after));
+            let (code, copied) = at(ran(dir.path()).await, &mut term).await;
+            assert_eq!(code, ExitCode::from(FAILED));
+            // Both, then a alone.
+            assert_eq!(sent(&server).await, 3);
+            let copied = std::fs::read_to_string(copied.path()).unwrap();
+            assert!(copied.contains("first b") && !copied.contains("first a"), "{copied}");
+            let line = format!("\r\x1b[2K{LINE}\r\n{}", wiped());
+            assert_eq!(term.shown(), line.repeat(if quits { 1 } else { 2 }));
+        }
+    }
+
+    /// The view has the line of keys' notes, and what can't be sent again
+    /// says why there.
+    #[tokio::test]
+    async fn the_view_says_how_a_key_went() {
+        let server = MockServer::start().await;
+        for name in ["a", "b"] {
+            answer(&server, name, &[status(500)]).await;
+        }
+        let dir = project(&server.uri());
+        let triage = ran(dir.path()).await;
+        std::fs::remove_file(dir.path().join("requests/main/a.toml")).unwrap();
+        let gone = vec![
+            press('c'),
+            Step::Until(" copied"),
+            press('x'),
+            Step::Until("esc back"),
+            press('r'),
+            Step::Until(" could not resend: no request \"main/a\""),
+            Step::Until("!   a"),
+            Step::Until("│ no request \"main/a\""),
+        ];
+        let mut term = Fake::new([keys("\n"), steps(gone, "^"), keys("q")]);
+        assert_eq!(at(triage, &mut term).await.0, ExitCode::from(FAILED));
+        assert_eq!(sent(&server).await, 2);
+        // The note was of the view.
+        assert!(!term.shown().contains("could not"), "{:?}", term.shown());
+    }
+
+    /// A secret that changed since the run: a result already looked at, that
+    /// holds the new value, hides it once a resend knows of it.
+    #[tokio::test]
+    async fn the_view_hides_a_secret_a_resend_brings() {
+        let server = MockServer::start().await;
+        for name in ["a", "b"] {
+            answer(&server, name, &[status(500).set_body_string("is newsecret now")]).await;
+        }
+        let dir = project(&server.uri());
+        let triage = ran(dir.path()).await;
+        put_file(dir.path(), ".postui/secrets.toml", "[dev]\ntoken = \"newsecret\"\n");
+        let looked = vec![
+            Step::Until("│ is newsecret now"),
+            press('j'),
+            press('r'),
+            Step::Until("esc stop"),
+            Step::Until("esc back"),
+            press('k'),
+            Step::Until("▌  500  a"),
+            Step::Until("│ is ●●●●●● now"),
+        ];
+        let mut term = Fake::new([keys("\n"), steps(looked, "!")]);
+        at(triage, &mut term).await;
+        assert!(!term.view.borrow().contains("newsecret"), "{}", term.view.borrow());
+    }
+
+    /// A config that can't be read is the first note, as its `clipboard_cmd`
+    /// isn't used.
+    #[tokio::test]
+    async fn a_broken_config_is_the_first_note() {
+        let server = MockServer::start().await;
+        for name in ["a", "b"] {
+            answer(&server, name, &[status(500)]).await;
+        }
+        let dir = project(&server.uri());
+        put_file(dir.path(), "config/config.toml", "clipboard_cmd = [oldsecret");
+        let (_, _, warnings) = Config::load_from(Config::at(dir.path().join("config")), false);
+        let mut triage = ran(dir.path()).await;
+        triage.warn(&warnings);
+        let mut term = Fake::new([keys("xq")]);
+        at(triage, &mut term).await;
+        let shown = term.shown();
+        let lines: Vec<&str> = shown.split(&wiped()).collect();
+        assert!(lines[0].starts_with("\r\x1b[2Kcould not parse config.toml: "), "{shown:?}");
+        assert_eq!(lines[1], format!("{LINE}\r\n"));
+        assert!(!shown.contains("oldsecret"), "{shown:?}");
     }
 
     /// Triage spec C4: the line says how a copy went.

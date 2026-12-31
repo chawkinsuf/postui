@@ -69,20 +69,23 @@ pub(super) fn wrapped(text: &[String], lines: usize, cols: usize) -> Vec<String>
     shown
 }
 
-/// `line` in rows of at most `cols` columns, each made as it is asked for. A
-/// character wider than `cols` still gets a row, so the rows always end.
+/// `line` in rows of at most `cols` columns, each made as it is asked for.
 fn rows_of(line: &str, cols: usize) -> impl Iterator<Item = &str> {
     let mut rest = Some(line);
     std::iter::from_fn(move || {
         let line = rest.take()?;
-        let mut row = take_cells(line, cols);
-        if row.is_empty() {
-            row = graphemes(line).next().map_or("", |(_, first, _)| first);
-        }
+        let row = first_row(line, cols);
         let left = &line[row.len()..];
         rest = (!left.is_empty()).then_some(left);
         Some(row)
     })
+}
+
+/// The start of `line` that fits a row of `cols` columns. A character wider
+/// than that still gets the row, so a line always comes to its end.
+pub(super) fn first_row(line: &str, cols: usize) -> &str {
+    let row = take_cells(line, cols);
+    if row.is_empty() { graphemes(line).next().map_or("", |(_, first, _)| first) } else { row }
 }
 
 /// `text` for plain text, unwrapped: at most `lines` lines, or all of them
