@@ -138,6 +138,35 @@ pub(super) fn width(segs: &[Seg]) -> usize {
     segs.iter().map(|s| cells(&s.text)).sum()
 }
 
+/// How many lines of a terminal `cols` wide `text` takes, printed whole.
+/// `None` when that can't be told: it has a control character, or characters
+/// that some terminals join into one and others don't, and the count hangs
+/// on which.
+pub(super) fn screen_lines(text: &str, cols: usize) -> Option<usize> {
+    if text.contains(char::is_control) {
+        return None;
+    }
+    if text.is_ascii() {
+        return Some(text.len().div_ceil(cols.max(1)).max(1));
+    }
+    let joined = laid(graphemes(text).map(|(_, _, width)| width), cols);
+    let apart = laid(text.chars().map(|c| cells(c.encode_utf8(&mut [0; 4]))), cols);
+    (joined == apart).then_some(joined)
+}
+
+/// How many lines of `cols` columns characters of these `widths` take, one
+/// that doesn't fit the rest of a line going to the next.
+fn laid(widths: impl Iterator<Item = usize>, cols: usize) -> usize {
+    let (mut lines, mut at) = (1, 0);
+    for width in widths {
+        if at > 0 && at + width > cols {
+            (lines, at) = (lines + 1, 0);
+        }
+        at += width;
+    }
+    lines
+}
+
 /// `text` cut to at most `cols` columns: whole graphemes, the last column an
 /// `…` when something was cut. Empty when nothing but spaces would come
 /// before the `…`.
@@ -845,6 +874,25 @@ mod tests {
             assert!(text.ends_with(shown), "{text:?}");
             assert!(!text.chars().any(char::is_control), "{text:?}");
         }
+    }
+
+    /// Triage spec T11: a line that fills the width exactly takes the one
+    /// line, a wide character that doesn't fit goes to the next, and what
+    /// terminals may lay out differently isn't counted.
+    #[test]
+    fn screen_lines_counts_what_wrapped() {
+        assert_eq!(screen_lines("", 10), Some(1));
+        assert_eq!(screen_lines("abcdefghij", 10), Some(1));
+        assert_eq!(screen_lines("abcdefghijk", 10), Some(2));
+        assert_eq!(screen_lines("✓bcdefghij", 10), Some(1));
+        assert_eq!(screen_lines("✓bcdefghijk", 10), Some(2));
+        // Three to a line of seven columns, not three and a half.
+        assert_eq!(screen_lines("名前名前名前名", 7), Some(3));
+        assert_eq!(screen_lines("a\tb", 10), None);
+        // A family: one of two columns, or three people of two each.
+        let family = "👩\u{200d}👩\u{200d}👧";
+        assert_eq!(screen_lines(family, 10), Some(1));
+        assert_eq!(screen_lines(&format!("abcdef{family}"), 10), None);
     }
 
     #[test]

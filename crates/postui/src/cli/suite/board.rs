@@ -47,6 +47,24 @@ impl Board {
         Board { lines, states, row_of, flushed: 0, newest: None }
     }
 
+    /// A board for sending some requests of `lines` again: those `results`
+    /// has nothing for wait, and the others are done. The lines before
+    /// request `first`'s are printed already; all are to print when `None`.
+    pub(super) fn again(
+        lines: Vec<Line>,
+        results: Vec<Option<SuiteResult>>,
+        first: Option<usize>,
+    ) -> Board {
+        let mut board = Board::new(lines);
+        board.flushed = first.map_or(0, |index| board.row_of[index]);
+        for (index, result) in results.into_iter().enumerate() {
+            if let Some(result) = result {
+                board.land(index, result);
+            }
+        }
+        board
+    }
+
     pub(super) fn lines(&self) -> &[Line] {
         &self.lines
     }
@@ -62,8 +80,27 @@ impl Board {
     }
 
     pub(super) fn finish(&mut self, index: usize, result: SuiteResult) {
-        self.states[index] = RowState::Done(result);
+        self.land(index, result);
         self.newest = self.newest.max(Some(index));
+    }
+
+    /// Request `index` has `result`. Its file may have another method than
+    /// when the list was made, if it was sent again.
+    fn land(&mut self, index: usize, result: SuiteResult) {
+        if let Line::Request { method, .. } = &mut self.lines[self.row_of[index]] {
+            *method = result.method.or(*method);
+        }
+        self.states[index] = RowState::Done(result);
+    }
+
+    /// Every request not finished has its result of `results`, by request
+    /// index.
+    pub(super) fn settle(&mut self, results: &[SuiteResult]) {
+        for (index, result) in results.iter().enumerate().take(self.states.len()) {
+            if !matches!(self.states[index], RowState::Done(_)) {
+                self.land(index, result.clone());
+            }
+        }
     }
 
     /// The run ended early: everything not finished is skipped.
@@ -318,6 +355,29 @@ mod tests {
         assert!(matches!(board.state(1), RowState::Skipped));
         assert!(matches!(board.state(2), RowState::Skipped));
         assert_eq!(board.take_final(), 0..3);
+    }
+
+    /// Triage spec T3, T5, T6: a resend has the other rows done from the
+    /// start, prints from its first row down, and what it didn't finish gets
+    /// the result it had.
+    #[test]
+    fn a_board_for_a_resend_waits_only_for_what_is_sent() {
+        let results = || vec![Some(result(Some(200))), None, Some(result(Some(200))), None];
+        let lines: Vec<Line> = (0..4).map(request).collect();
+        let mut board = Board::again(lines.clone(), results(), None);
+        assert_eq!(board.take_final(), 0..1);
+        let mut board = Board::again(lines, results(), Some(1));
+        assert!(board.take_final().is_empty());
+        assert_eq!(board.band(10), (1..4, 0));
+        run(&mut board, 1);
+        let posted = SuiteResult { method: Some(Method::Post), ..result(Some(201)) };
+        board.finish(1, posted);
+        assert_eq!(board.take_final(), 1..3);
+        assert!(matches!(board.lines()[1], Line::Request { method: Some(Method::Post), .. }));
+        board.settle(&[404, 404, 404, 500].map(|status| result(Some(status))));
+        assert_eq!(board.take_final(), 3..4);
+        assert!(matches!(board.state(1), RowState::Done(r) if r.status == Some(201)));
+        assert!(matches!(board.state(3), RowState::Done(r) if r.status == Some(500)));
     }
 
     /// Review focus 5: an empty suite has nothing to hold back.

@@ -1,26 +1,30 @@
 //! What the line of keys and the results view do with a run's failures:
 //! copy them, send them again, and say what the app starts on to show one
-//! (triage spec 2026-12-30 §5). No terminal in it.
+//! (triage spec 2026-12-30 §5). It has the whole run as it stands after
+//! that, for the table and `-o`'s file. No terminal in it.
 
 use super::failures::Failures;
 use super::{Again, copy, still_there};
 use crate::app::start_at::{BEING_EDITED, IN_USE, StartAt};
 use crate::cli::check::reason;
+use crate::cli::checks::status_failed;
 use crate::cli::mask::Mask;
 use crate::cli::out::rel;
 use crate::cli::read::{open, pick_env};
 use crate::cli::run::{FAILED, Session, Settings, session};
+use crate::cli::suite::excerpt::error_text;
 use crate::cli::suite::{
-    Chosen, Failed, Finished, Keep, SuiteReport, SuiteResult, Watch, Which, chosen_to_send,
-    send_chosen,
+    Chosen, Failed, FileNote, Finished, Keep, SuiteReport, SuiteResult, Totals, Watch, Which,
+    chosen_to_send, send_chosen, slugs_of,
 };
-use crate::cli::{AppError, CliError};
+use crate::cli::{AppError, CliError, live_output};
 use crate::clipboard::{Clipboard, CopyResult};
 use crate::config::Loaded;
 use crate::http::{Failure, ResponseData};
 use postui_core::project::Project;
 use postui_core::storage;
 use std::future::Future;
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 /// What the notes call opening the app.
@@ -34,9 +38,18 @@ pub(super) struct Triage {
     /// value may have changed in between, and an earlier result can hold the
     /// value it had then.
     pub mask: Mask,
-    /// `-o` couldn't be written, so the status is 1 whatever the resends do
-    /// (triage spec K5).
-    pub write_failed: bool,
+    /// The whole run, a result for each request in sidebar order: the latest
+    /// one, without its error body, which `failures` has. Its warnings are
+    /// without the one of `file`.
+    report: SuiteReport,
+    /// Where `-o`'s file was last written, if it was given, or the warning
+    /// that says why it couldn't be: then the status is 1 (triage spec F3).
+    file: Result<Option<PathBuf>, String>,
+    /// The rows of `report` with another result than the table on the screen
+    /// has.
+    changed: Vec<usize>,
+    /// Whether a resend had a result for any of them.
+    landed: bool,
 }
 
 /// A resend that can start.
@@ -48,6 +61,11 @@ pub(super) struct Ready {
 }
 
 impl Ready {
+    /// The requests it sends, in the order it does.
+    pub(super) fn slugs(&self) -> Vec<String> {
+        slugs_of(&self.chosen.spaces)
+    }
+
     /// Sends it as the run did, telling `watch`, until `cancel` completes.
     /// It holds nothing of the [`Triage`], which can be shown meanwhile and
     /// then takes what this gives ([`Triage::landed`]).
@@ -63,8 +81,16 @@ impl Ready {
 
 impl Triage {
     pub(super) fn new(done: Finished, again: Again) -> Triage {
-        let Finished { report, mask, failed, .. } = done;
-        Triage { failures: Failures::new(failed), again, mask, write_failed: report.write_failed }
+        let Finished { mut report, mask, failed, .. } = done;
+        let file = report.written();
+        if file.is_err() {
+            report.warnings.pop();
+        }
+        for result in &mut report.results {
+            result.error_text = None;
+        }
+        let failures = Failures::new(failed);
+        Triage { failures, again, mask, report, file, changed: Vec::new(), landed: false }
     }
 
     /// The slugs of what still fails.
@@ -72,9 +98,10 @@ impl Triage {
         self.failures.still_failing().iter().map(|f| f.result.request.clone()).collect()
     }
 
-    /// 1 while anything fails, else 0 (triage spec K5).
+    /// 1 while anything fails, or `-o`'s file couldn't be written, else 0
+    /// (triage spec K5).
     pub(super) fn status(&self) -> ExitCode {
-        if self.write_failed || !self.failing().is_empty() {
+        if self.file.is_err() || !self.failing().is_empty() {
             ExitCode::from(FAILED)
         } else {
             ExitCode::SUCCESS
@@ -206,7 +233,7 @@ impl Triage {
                 self.without_exchange(result)
             });
             let results = results.collect();
-            self.failures.update(results);
+            self.take_in(results);
             self.could_not("resend", &format!("no request {}", quoted.join(", ")));
         }
         let (show_secrets, jobs) = (self.again.opts.show_secrets, self.again.jobs);
@@ -214,21 +241,108 @@ impl Triage {
     }
 
     /// Takes in what a resend gave: each request that finished has its new
-    /// result, one that passed included.
-    pub(super) fn landed(&mut self, done: Finished) -> SuiteReport {
-        let Finished { mut report, failed: mut sent, .. } = done;
-        report.set_error_lines(self.again.error_lines);
-        let passed = report.results.iter().filter(|r| r.passed());
-        sent.extend(passed.map(|result| self.without_exchange(result.clone())));
+    /// result, one that passed included, and what it warned of is a warning of
+    /// the run.
+    pub(super) fn landed(&mut self, done: Finished) {
+        let Finished { report, failed: mut sent, .. } = done;
+        self.landed |= !report.results.is_empty();
+        for warning in report.warnings {
+            if !self.report.warnings.contains(&warning) {
+                self.report.warnings.push(warning);
+            }
+        }
+        let passed = report.results.into_iter().filter(|r| r.passed());
+        sent.extend(passed.map(|result| self.without_exchange(result)));
+        self.take_in(sent);
+    }
+
+    /// Has the results of `sent` as their requests' latest.
+    fn take_in(&mut self, sent: Vec<Failed>) {
+        for new in &sent {
+            if let Some(row) = self.row(&new.result.request) {
+                self.report.results[row] = new.result.clone();
+                self.changed.push(row);
+            }
+        }
         self.failures.update(sent);
-        report
     }
 
     /// `result`, without an exchange, under the name its request has here.
     fn without_exchange(&self, result: SuiteResult) -> Failed {
-        let same = |f: &&Failed| f.result.request == result.request;
-        let name = self.failures.items().iter().find(same).map(|f| f.name.clone());
+        let name = self.failures.of(&result.request).map(|f| f.name.clone());
         Failed { name: name.unwrap_or_default(), result, exchange: None }
+    }
+
+    /// The row of request `slug` in the run's table.
+    fn row(&self, slug: &str) -> Option<usize> {
+        self.report.results.iter().position(|r| r.request == slug)
+    }
+
+    /// The row of each request `ready` sends. They are failures of the run,
+    /// so each has one.
+    pub(super) fn rows(&self, ready: &Ready) -> Vec<usize> {
+        ready.slugs().iter().filter_map(|slug| self.row(slug)).collect()
+    }
+
+    /// The first row of the table to print again, `sending` being on their
+    /// way. `None` when nothing is, and nothing landed since it was printed
+    /// (triage spec T7).
+    pub(super) fn first_changed(&self, sending: &[usize]) -> Option<usize> {
+        let any = self.landed || !sending.is_empty();
+        self.changed.iter().chain(sending).copied().min().filter(|_| any)
+    }
+
+    /// What each row shows, but for those of `sending`.
+    pub(super) fn others(&self, sending: &[usize]) -> Vec<Option<SuiteResult>> {
+        let rows = 0..self.report.results.len();
+        rows.map(|row| (!sending.contains(&row)).then(|| self.shown(row))).collect()
+    }
+
+    /// The result of `row` as it is shown: with the mask on all of it, which
+    /// may hide more than when it came, and its error body, read again from
+    /// the response.
+    fn shown(&self, row: usize) -> SuiteResult {
+        let mut result = self.report.results[row].masked(&self.mask);
+        let exchange = self.failures.of(&result.request).and_then(|f| f.exchange.as_ref());
+        if let Some(response) = exchange.and_then(|exchange| exchange.response.as_ref())
+            && result.status.is_some_and(|status| status_failed(status, &result.checks))
+        {
+            result.error_text = Some(error_text(&response.bytes, &self.mask));
+        }
+        result
+    }
+
+    /// The whole run as it stands, for the table, and what became of `-o`'s
+    /// file, which is written again if a resend landed since the last time
+    /// (triage spec F1, F2). The caller prints it: no row counts as changed
+    /// after this.
+    pub(super) fn whole(&mut self) -> (SuiteReport, FileNote) {
+        self.changed.clear();
+        let landed = std::mem::take(&mut self.landed);
+        let results: Vec<SuiteResult> =
+            (0..self.report.results.len()).map(|row| self.shown(row)).collect();
+        let mut report = SuiteReport {
+            totals: Totals::of(&results, self.report.totals.elapsed_ms),
+            results,
+            warnings: self.report.warnings.iter().map(|w| self.mask.apply(w)).collect(),
+            output_file: None,
+            write_failed: false,
+            ..self.report.clone()
+        };
+        if landed && let Some(output) = &self.again.output {
+            let note = live_output(&mut report, &self.mask, Some(output));
+            self.file = report.written();
+            return (report, note);
+        }
+        let note = match &self.file {
+            Ok(None) => FileNote::None,
+            Ok(Some(file)) => FileNote::Written(file.clone()),
+            Err(why) => {
+                report.note_write_failure(self.mask.apply(why));
+                FileNote::None
+            }
+        };
+        (report, note)
     }
 
     /// Has what is wrong with the user's `config` as the first note, if a

@@ -16,6 +16,8 @@ mod outline;
 mod paint;
 mod picker;
 mod rerun;
+#[cfg(test)]
+mod screen;
 mod side;
 
 use super::checks::{self, ShownCheck, failure_lines};
@@ -104,7 +106,7 @@ pub(super) fn can_pick(stdin_tty: bool, stdout_tty: bool, term: Option<&str>) ->
 }
 
 /// `postui suite`. Every string in it has been through the session's mask.
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct SuiteReport {
     environment: Option<String>,
     space: Option<String>,
@@ -179,7 +181,7 @@ fn results_json<S: Serializer>(results: &[SuiteResult], s: S) -> Result<S::Ok, S
     }))
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 struct Totals {
     requests: usize,
     passed: usize,
@@ -233,6 +235,18 @@ impl SuiteResult {
         (self.failure, self.error) = (Some(failure), Some(error));
     }
 
+    /// The result with `mask` on all it says, its `error_text` left out.
+    fn masked(&self, mask: &Mask) -> SuiteResult {
+        SuiteResult {
+            request: self.request.clone(),
+            url: self.url.as_ref().map(|url| mask.apply(url)),
+            error: self.error.as_ref().map(|error| mask.apply(error)),
+            checks: self.checks.iter().map(|check| check.masked(mask)).collect(),
+            error_text: None,
+            ..*self
+        }
+    }
+
     /// What goes under the row: why nothing came back, else a
     /// `check failed:` line for each check that failed. An ordinary run has
     /// the start of `error_text` after it.
@@ -268,6 +282,7 @@ async fn evaluate(
 /// requests named on the command line), the `--select`s that
 /// differ from the saved selections, how many go at once, the list as the
 /// sidebar nests it, and how many requests there are.
+#[derive(Clone, Default)]
 pub(super) struct Plan {
     pub env: Option<String>,
     pub space: Option<String>,
@@ -624,6 +639,15 @@ impl SuiteReport {
         self.output_file = None;
         self.warnings.push(message);
         self.write_failed = true;
+    }
+
+    /// What became of `-o`: the file it was written to, if it was given, or
+    /// the warning [`Self::note_write_failure`] put last.
+    fn written(&self) -> Result<Option<PathBuf>, String> {
+        if self.write_failed {
+            return Err(self.warnings.last().cloned().unwrap_or_default());
+        }
+        Ok(self.output_file.clone())
     }
 
     /// A heading (naming the jobs when more than one went at once), a row a

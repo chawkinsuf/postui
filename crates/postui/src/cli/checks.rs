@@ -108,6 +108,16 @@ impl ShownCheck {
         let (Ok(line) | Err(line)) = &self.line;
         line.clone()
     }
+
+    /// The check with `mask` on it as well.
+    pub(super) fn masked(&self, mask: &Mask) -> ShownCheck {
+        let kind = match &self.kind {
+            Kind::Jq { check } => Kind::Jq { check: mask.apply(check) },
+            kind => kind.clone(),
+        };
+        let line = self.line.as_ref().map(|l| mask.apply(l)).map_err(|l| mask.apply(l));
+        ShownCheck { kind, line }
+    }
 }
 
 /// `outcomes` masked by `mask`.

@@ -137,6 +137,7 @@ mod tests {
             },
             jobs: 1,
             error_lines: None,
+            output: None,
             color: false,
         }
     }

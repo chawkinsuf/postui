@@ -2,17 +2,20 @@
 //! 2026-12-30 §5): looked through, copied as text, sent again, and opened in
 //! the app. [`Triage`] does the copying and the sending, whatever shows it;
 //! [`follow`] is the line of keys under the totals, and [`look`] the results
-//! view.
+//! view. After a resend the run's table is brought up to date, over what was
+//! printed or as a new one below ([`Live::again`]), and so is `-o`'s file.
 
 mod copy;
 mod failures;
 mod triage;
 mod view;
 
-use super::live::{FileNote, Live, put, wipe};
+use super::live::{Live, Table, put, wipe};
 use super::paint::{Seg, Tone, fit, paint, plain, toned};
 use super::picker::RawGuard;
-use super::{Finished, Keep, Quiet, Rerun, SuiteReport, Which, printable};
+use super::{
+    Finished, Keep, Plan, Quiet, Rerun, SuiteReport, SuiteResult, Watch, Which, printable,
+};
 use crate::app::start_at::StartAt;
 use crate::cli::mask::Mask;
 use crate::cli::run::{RunOpts, Session, Settings, session};
@@ -50,6 +53,8 @@ pub(in crate::cli) struct Again {
     pub jobs: usize,
     /// `--error-lines`, when given.
     pub error_lines: Option<usize>,
+    /// `-o`'s file, when given.
+    pub output: Option<PathBuf>,
     /// Whether its live view is colored.
     pub color: bool,
 }
@@ -316,14 +321,91 @@ fn key_line(note: Option<&str>, keys: &[(&str, &str)], cols: usize) -> Vec<Seg> 
     line
 }
 
-/// Shows the keys until the user quits or nothing fails; the status to exit
-/// with. `host` opens the app when a key asks for it.
-pub(in crate::cli) async fn follow(done: Finished, again: Again, host: &Host) -> ExitCode {
+/// Shows the keys under the run's `table` until the user quits or nothing
+/// fails; the status to exit with. `host` opens the app when a key asks for
+/// it.
+pub(in crate::cli) async fn follow(
+    done: Finished,
+    table: Table,
+    again: Again,
+    host: &Host,
+) -> ExitCode {
     let (_, config, warnings) = Config::load(cfg!(target_os = "macos"));
     let clipboard = Clipboard::new(&config.ui);
     let mut triage = Triage::new(done, again);
     triage.warn(&config, &warnings);
-    at_keys(triage, &mut Tty { out: io::stdout() }, clipboard, host.open_app).await
+    at_keys(triage, table, &mut Tty { out: io::stdout() }, clipboard, host.open_app).await
+}
+
+/// The live view of a resend: it is told of the requests that are sent, and
+/// its rows are all of the run's.
+struct Resend<W: Write> {
+    live: Live<W>,
+    /// The row of each request that is sent.
+    rows: Vec<usize>,
+}
+
+impl<W: Write> Watch for Resend<W> {
+    /// The table is there already.
+    fn begin(&mut self, _plan: &Plan) {
+        self.live.tick();
+    }
+    fn may_start(&self, index: usize) -> bool {
+        self.live.may_start(self.rows[index])
+    }
+    fn started(&mut self, index: usize, url: Option<&str>) {
+        self.live.started(self.rows[index], url);
+    }
+    fn finished(&mut self, index: usize, result: &SuiteResult) {
+        self.live.finished(self.rows[index], result);
+    }
+    fn ticks(&self) -> bool {
+        self.live.ticks()
+    }
+    fn tick(&mut self) {
+        self.live.tick();
+    }
+}
+
+/// Sends what is `ready` until `cancel` completes, the run's `table` showing
+/// how it goes and then what the run came to (triage spec T1 to T6), and
+/// `-o`'s file written again. Gives the table as it is then.
+async fn resend<T: Terminal>(
+    triage: &mut Triage,
+    table: Table,
+    term: &mut T,
+    ready: Ready,
+    cancel: LocalBoxFuture<'static, ()>,
+) -> Table {
+    let rows = triage.rows(&ready);
+    let Some(first) = triage.first_changed(&rows) else { return table };
+    let live = view_of(triage, table, term, triage.others(&rows), first);
+    let mut watch = Resend { live, rows };
+    let done = ready.send(&mut watch, cancel).await;
+    triage.landed(done);
+    let (report, file) = triage.whole();
+    watch.live.finish(&report, file)
+}
+
+/// Brings the run's `table`, and `-o`'s file, up to date with what landed
+/// since it was printed, if anything did. Gives the table as it is then.
+fn update<T: Terminal>(triage: &mut Triage, table: Table, term: &mut T) -> Table {
+    let Some(first) = triage.first_changed(&[]) else { return table };
+    let (report, file) = triage.whole();
+    view_of(triage, table, term, Vec::new(), first).finish(&report, file)
+}
+
+/// The view that shows a resend in `table`, `results` having the rows that
+/// aren't sent, and that prints it from row `first` down.
+fn view_of<'a, T: Terminal>(
+    triage: &Triage,
+    table: Table,
+    term: &'a mut T,
+    results: Vec<Option<SuiteResult>>,
+    first: usize,
+) -> Live<&'a mut T::Out> {
+    let (size, again) = (term.size(), &triage.again);
+    Live::again(term.out(), again.color, size, again.error_lines, table, results, first)
 }
 
 /// What the line of keys gives way to.
@@ -334,11 +416,12 @@ enum Next {
     Send(Box<Ready>),
 }
 
-/// [`follow`] on `term`. Raw mode is on only while the keys or the results
-/// view show, so a resend is a run like any other: Ctrl+C is a signal that
-/// stops it.
+/// [`follow`] on `term`, the cursor on the line after `table`. Raw mode is on
+/// only while the keys or the results view show, so a resend is a run like
+/// any other: Ctrl+C is a signal that stops it.
 async fn at_keys<T: Terminal>(
     mut triage: Triage,
+    mut table: Table,
     term: &mut T,
     mut clipboard: Clipboard,
     open_app: OpenApp,
@@ -363,7 +446,9 @@ async fn at_keys<T: Terminal>(
             drawn = 1;
             write(term.out(), &buf);
             let key = next_key(&mut events).await;
-            if key != Key::Resized {
+            if key == Key::Resized {
+                table.resized((term.size())());
+            } else {
                 triage.failures.note = None;
             }
             match key {
@@ -378,23 +463,27 @@ async fn at_keys<T: Terminal>(
                 Key::Other | Key::Resized => {}
             }
         };
+        // The line is gone before anything else comes, so none is left behind
+        // in the table, or when the terminal is another size after the view.
         let mut buf = Vec::new();
         wipe(&mut buf, drawn);
-        let ready = match next {
-            Next::Send(ready) => ready,
-            Next::Quit => {
-                write(term.out(), &buf);
-                break;
-            }
-            // The line is gone before the view comes, so none is left behind
-            // when the terminal is another size after it.
-            Next::Look => {
-                write(term.out(), &buf);
+        write(term.out(), &buf);
+        match next {
+            Next::Quit => break,
+            Next::Send(ready) => {
+                // Before raw mode goes, from when a Ctrl+C is a signal.
+                let cancel = term.cancel().await;
                 drop(events);
                 drop(raw);
-                let mut row = 0;
+                table = resend(&mut triage, table, term, *ready, cancel).await;
+                triage.failures.drop_passed();
+            }
+            Next::Look => {
+                drop(events);
+                drop(raw);
+                let (mut row, mut failed) = (0, None);
                 let back = loop {
-                    match look(&mut triage, term, &mut clipboard, row).await {
+                    match look(&mut triage, &mut table, term, &mut clipboard, row).await {
                         // The app has the terminal to itself, and the view
                         // is there again after it (triage spec O4).
                         Ok(Left::Open(at, start)) => {
@@ -406,30 +495,22 @@ async fn at_keys<T: Terminal>(
                         Ok(Left::Back) => break true,
                         Ok(Left::Quit) => break false,
                         Err(e) => {
-                            crate::cli_out::print_err(&format!("postui: {}\n", e.message));
+                            failed = Some(e);
                             break false;
                         }
                     }
                 };
+                table = update(&mut triage, table, term);
                 triage.failures.drop_passed();
-                if back {
-                    continue;
+                // After the table, or it would stand in it.
+                if let Some(e) = failed {
+                    crate::cli_out::print_err(&format!("postui: {}\n", e.message));
                 }
-                break;
+                if !back {
+                    break;
+                }
             }
-        };
-        // A blank line between the runs.
-        put(&mut buf, "");
-        write(term.out(), &buf);
-        // Before raw mode goes, from when a Ctrl+C is a signal.
-        let cancel = term.cancel().await;
-        drop(events);
-        drop(raw);
-        let size = term.size();
-        let mut live = Live::new(term.out(), color, size, triage.again.error_lines);
-        let report = triage.landed(ready.send(&mut live, cancel).await);
-        live.finish(&report, FileNote::None);
-        triage.failures.drop_passed();
+        }
     }
     triage.status()
 }
@@ -444,8 +525,10 @@ enum Left {
 
 /// Shows the results view on `term`, item `row` selected, until the user
 /// leaves it. What passes on a resend stays in it, for the caller to drop.
+/// `table` is on the other screen, and is told of a new size.
 async fn look<T: Terminal>(
     triage: &mut Triage,
+    table: &mut Table,
     term: &mut T,
     clipboard: &mut Clipboard,
     row: usize,
@@ -473,6 +556,9 @@ async fn look<T: Terminal>(
             event = events.next() => {
                 // As at the line of keys, a terminal that is gone quits.
                 let Some(Ok(event)) = event else { break Left::Quit };
+                if let Event::Resize(cols, rows) = event {
+                    table.resized((cols, rows));
+                }
                 let did = view.event(&event, &triage.failures);
                 if did != Did::Nothing && !matches!(event, Event::Resize(..)) {
                     triage.failures.note = None;
@@ -549,9 +635,9 @@ fn write(out: &mut impl Write, buf: &[u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cli::AppError;
     use crate::cli::run::FAILED;
-    use crate::cli::suite::{Failed, SuiteResult, Totals, suite};
+    use crate::cli::suite::{Failed, Totals, screen, suite};
+    use crate::cli::{AppError, live_output};
     use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
     use postui_core::prepare::SECRET_MASK;
     use postui_core::project::{EditFlag, Project, ProjectLock};
@@ -560,6 +646,7 @@ mod tests {
     use std::cell::{Cell, RefCell};
     use std::collections::VecDeque;
     use std::convert::Infallible;
+    use std::ops::{Deref, DerefMut};
     use std::pin::Pin;
     use std::rc::Rc;
     use wiremock::matchers::path;
@@ -630,22 +717,58 @@ mod tests {
     }
 
     /// The project at `root`, run without any option typed.
-    async fn ran(root: &Path) -> Triage {
+    async fn ran(root: &Path) -> Ran {
         ran_with(root, vec![], None).await
     }
 
-    async fn ran_with(
+    async fn ran_with(root: &Path, vars: Vec<(String, String)>, error_lines: Option<usize>) -> Ran {
+        ran_on((80, 24), root, vars, error_lines, None).await
+    }
+
+    /// A run, as `live_suite` does one, on a terminal of `size`.
+    async fn ran_on(
+        size: (u16, u16),
         root: &Path,
         vars: Vec<(String, String)>,
         error_lines: Option<usize>,
-    ) -> Triage {
+        output: Option<PathBuf>,
+    ) -> Ran {
         let g = Global { project: Some(root.to_str().unwrap().into()), json: false };
         let timeout = Some(Duration::from_secs(60));
         let opts = RunOpts { env: None, selects: vec![], vars, show_secrets: false, timeout };
         let (which, cancel) = (Which::default(), std::future::pending());
-        let done = suite(&g, &which, &opts, 2, keeps(true), &mut Quiet, cancel).await.unwrap();
+        let mut printed = b"$ ls\r\none two\r\n".to_vec();
+        let mut live = Live::new(&mut printed, false, Box::new(move || size), error_lines);
+        let mut done = suite(&g, &which, &opts, 2, keeps(true), &mut live, cancel).await.unwrap();
+        done.report.set_error_lines(error_lines);
+        let note = live_output(&mut done.report, &done.mask, output.as_deref());
+        let table = live.finish(&done.report, note);
+        drop(live);
         let settings = done.settings.clone();
-        Triage::new(done, Again { settings, opts, jobs: 2, error_lines, color: false })
+        let again = Again { settings, opts, jobs: 2, error_lines, output, color: false };
+        Ran { triage: Triage::new(done, again), table, printed, size }
+    }
+
+    /// A run that is over: its failures, its table, and all that it printed,
+    /// what was on the terminal before it included.
+    struct Ran {
+        triage: Triage,
+        table: Table,
+        printed: Vec<u8>,
+        size: (u16, u16),
+    }
+
+    impl Deref for Ran {
+        type Target = Triage;
+        fn deref(&self) -> &Triage {
+            &self.triage
+        }
+    }
+
+    impl DerefMut for Ran {
+        fn deref_mut(&mut self) -> &mut Triage {
+            &mut self.triage
+        }
     }
 
     /// What the user does next.
@@ -654,6 +777,8 @@ mod tests {
         Press(Event),
         /// Waits until the results view shows this.
         Until(&'static str),
+        /// Gives the terminal this size.
+        Resize(u16, u16),
     }
 
     /// What the user does while the line of keys, or the results view, shows
@@ -735,7 +860,10 @@ mod tests {
     /// A terminal whose user presses what `showings` says. One that shows the
     /// keys more often, or waits for a key more, fails the test.
     struct Fake {
+        /// What the run printed, and all that was written since.
+        printed: Vec<u8>,
         out: Vec<u8>,
+        size: Rc<Cell<(u16, u16)>>,
         showings: VecDeque<Showing>,
         /// Whether a Ctrl+C stops each resend; one past the end isn't.
         cancels: VecDeque<bool>,
@@ -752,7 +880,9 @@ mod tests {
     impl Fake {
         fn new(showings: impl IntoIterator<Item = Showing>) -> Fake {
             Fake {
+                printed: Vec::new(),
                 out: Vec::new(),
+                size: Rc::new(Cell::new((80, 24))),
                 showings: showings.into_iter().collect(),
                 cancels: VecDeque::new(),
                 app_fails: None,
@@ -766,6 +896,33 @@ mod tests {
         fn shown(&self) -> String {
             String::from_utf8(self.out.clone()).unwrap()
         }
+
+        /// All that is on the terminal, from the run's own table on what was
+        /// `written` since: each line's words, a number of milliseconds as
+        /// `_` and `server`'s address as `http://x`.
+        fn terminal(&self, server: &MockServer, written: &[u8]) -> Vec<String> {
+            let (cols, rows) = self.size.get();
+            let all = [&self.printed[..], written].concat();
+            let words = |line: &String| {
+                let line = line.replace(&server.uri(), "http://x");
+                let mut words: Vec<&str> = line.split_whitespace().collect();
+                for at in 1..words.len() {
+                    if matches!(words[at], "ms" | "s") {
+                        words[at - 1] = "_";
+                    }
+                }
+                words.join(" ")
+            };
+            screen::Screen::after(cols, rows, &all).text().iter().map(words).collect()
+        }
+    }
+
+    /// What the terminal has over a run's table.
+    const ABOVE: [&str; 2] = ["$ ls", "one two"];
+
+    /// `lines` after [`ABOVE`].
+    fn under_above(lines: &[&str]) -> Vec<String> {
+        ABOVE.iter().chain(lines).map(|line| line.to_string()).collect()
     }
 
     /// Raw mode of a [`Fake`].
@@ -810,7 +967,8 @@ mod tests {
         }
 
         fn size(&self) -> Box<dyn Fn() -> (u16, u16)> {
-            Box::new(|| (80, 24))
+            let size = self.size.clone();
+            Box::new(move || size.get())
         }
 
         fn raw(&mut self) -> Result<FakeRaw, CliError> {
@@ -830,13 +988,17 @@ mod tests {
         fn events(&mut self) -> Self::Events {
             self.typed.set(true);
             let Showing { early, keys } = self.showings.pop_front().unwrap();
-            let view = self.view.clone();
+            let (view, size) = (self.view.clone(), self.size.clone());
             let typed = futures::stream::iter(early.into_iter().chain(keys));
             let typed = typed.filter_map(move |step| {
-                let view = view.clone();
+                let (view, size) = (view.clone(), size.clone());
                 async move {
                     let until = match step {
                         Step::Press(event) => return Some(Ok(event)),
+                        Step::Resize(cols, rows) => {
+                            size.set((cols, rows));
+                            return Some(Ok(Event::Resize(cols, rows)));
+                        }
                         Step::Until(until) => until,
                     };
                     let began = Instant::now();
@@ -896,7 +1058,10 @@ mod tests {
     }
 
     /// Runs the keys, with a clipboard that writes to the file it gives back.
-    async fn at(triage: Triage, term: &mut Fake) -> (ExitCode, tempfile::NamedTempFile) {
+    async fn at(ran: Ran, term: &mut Fake) -> (ExitCode, tempfile::NamedTempFile) {
+        let Ran { triage, table, printed, size } = ran;
+        term.printed = printed;
+        term.size.set(size);
         let copied = tempfile::NamedTempFile::new().unwrap();
         let cmd = format!("cat > '{}'", copied.path().display());
         APP.set(FakeApp {
@@ -907,7 +1072,7 @@ mod tests {
             typed: term.typed.clone(),
         });
         let clipboard = Clipboard::new_for_test(Some(cmd), 65536);
-        let code = at_keys(triage, term, clipboard, open_app).await;
+        let code = at_keys(triage, table, term, clipboard, open_app).await;
         assert!(!term.raw.get(), "raw mode is off however it ends");
         assert!(!term.full.get(), "the view is gone however it ends");
         assert!(term.showings.is_empty(), "the keys didn't show again:\n{}", term.shown());
@@ -994,8 +1159,8 @@ mod tests {
     }
 
     /// Triage spec K3, K4, K5: quitting leaves nothing of the line behind; a
-    /// resend is a run of its own of what failed, after which the keys stand
-    /// for what still fails, and the exit status goes by that.
+    /// resend sends only what failed, after which the keys stand for what
+    /// still fails, and the exit status goes by that.
     #[tokio::test]
     async fn resending_goes_on_until_nothing_fails() {
         let server = MockServer::start().await;
@@ -1009,14 +1174,227 @@ mod tests {
         assert_eq!(term.shown(), format!("\r\x1b[2K{LINE}\r\n{}", wiped()));
         assert_eq!(sent(&server).await, 2);
 
-        // a passes now, so this run is of b alone.
+        // a passes now, so this resend is of b alone.
         let mut term = Fake::new([keys("r")]);
         let (code, _) = at(ran(dir.path()).await, &mut term).await;
         assert_eq!(code, ExitCode::SUCCESS);
         assert_eq!(sent(&server).await, 5);
         let shown = term.shown();
-        assert!(shown.contains(&format!("{LINE}\r\n{}\r\npostui suite  env dev", wiped())));
-        assert!(shown.contains("1 requests · 1 passed · 0 failed"), "{shown:?}");
+        assert!(shown.starts_with(&format!("\r\x1b[2K{LINE}\r\n{}", wiped())), "{shown:?}");
+        assert!(shown.contains("2 requests · 2 passed · 0 failed"), "{shown:?}");
+    }
+
+    const HEAD: &str = "postui suite env dev space all · 2 requests · 2 at a time";
+    const PASS_A: &str = "✓ GET a 200 _ ms 0 B http://x/a";
+    const PASS_B: &str = "✓ GET b 200 _ ms 0 B http://x/b";
+    const ALL_PASS: [&str; 10] = [
+        HEAD,
+        "",
+        "main",
+        PASS_A,
+        PASS_B,
+        "",
+        "total _ ms",
+        "",
+        "OK 2 requests · 2 passed · 0 failed · _ ms",
+        "",
+    ];
+
+    /// The table of a run in which a answered 500 with `said`, and b passed.
+    fn a_fails(said: &'static str) -> [&'static str; 10] {
+        let fail = "✗ GET a 500 _ ms 4 B http://x/a";
+        let (total, end) = ("total of 1 _ ms", "FAIL 2 requests · 1 passed · 1 failed · _ ms");
+        [HEAD, "", "main", fail, said, PASS_B, "", total, "", end]
+    }
+
+    /// Triage spec T1, T2, by each way out of the view, and `r` at the line
+    /// of keys: the row that failed, the lines under it, the total row and
+    /// the last line are of the new result, and what was above the table is
+    /// still there.
+    #[tokio::test]
+    async fn a_resend_brings_the_table_up_to_date() {
+        for leave in ["^", "q", "!", "r"] {
+            for passes in [true, false] {
+                let server = MockServer::start().await;
+                let then = if passes { status(200) } else { status(500).set_body_string("two!") };
+                answer(&server, "a", &[status(500).set_body_string("one!"), then]).await;
+                answer(&server, "b", &[status(200)]).await;
+                let dir = project(&server.uri());
+                let landed = if passes { "✓ 200  a" } else { "│ two!" };
+                let view = steps(vec![press('r'), Step::Until(landed)], leave);
+                let showings = if leave == "r" { vec![keys("r")] } else { vec![keys("\n"), view] };
+                // Ctrl+C is out of postui, and so is the last that passed.
+                let quits = passes || leave == "!";
+                let after = (!quits).then(|| keys("q"));
+                let mut term = Fake::new(showings.into_iter().chain(after));
+                at(ran(dir.path()).await, &mut term).await;
+                let before = under_above(&a_fails("one!"));
+                assert_eq!(term.terminal(&server, b""), before);
+                let all_pass: &[&str] = &ALL_PASS[..9];
+                let want =
+                    if passes { under_above(all_pass) } else { under_above(&a_fails("two!")) };
+                assert_eq!(term.terminal(&server, &term.out), want, "{leave:?} {passes}");
+            }
+        }
+    }
+
+    /// Triage spec T4: with the row off the screen, or the terminal another
+    /// size, the whole table is there again below the one that was, whichever
+    /// way the request was sent. The next resend is of that one, in place.
+    #[tokio::test]
+    async fn a_row_that_is_gone_has_the_whole_table_printed_again() {
+        // The row, its line, b, and four under them; then the two of the keys.
+        let grown = Step::Resize(90, 24);
+        for (rows, resize, below) in [(9, None, false), (8, None, true), (24, Some(grown), true)] {
+            for viewed in [true, false] {
+                let server = MockServer::start().await;
+                let failed = |said| status(500).set_body_string(said);
+                answer(&server, "a", &[failed("one!"), failed("two!"), status(200)]).await;
+                answer(&server, "b", &[status(200)]).await;
+                let dir = project(&server.uri());
+                let resize = || resize.clone().into_iter().collect::<Vec<_>>();
+                let sent = [resize(), vec![press('r'), Step::Until("│ two!")]].concat();
+                let first = if viewed {
+                    vec![keys("\n"), steps(sent, "^")]
+                } else {
+                    vec![steps(resize(), "r")]
+                };
+                let mut term = Fake::new(first.into_iter().chain([keys("q")]));
+                at(ran_on((80, rows), dir.path(), vec![], None, None).await, &mut term).await;
+                let mut want = under_above(&a_fails("one!"));
+                if below {
+                    want.push(String::new());
+                    want.extend(a_fails("two!").map(String::from));
+                } else {
+                    want = under_above(&a_fails("two!"));
+                }
+                let case = format!("{rows} rows, viewed {viewed}");
+                assert_eq!(term.terminal(&server, &term.out), want, "{case}");
+            }
+        }
+    }
+
+    /// `-o`'s file: everything it says, its times as `_`.
+    fn file_text(file: &Path) -> String {
+        let text = std::fs::read_to_string(file).unwrap();
+        let words = |line: &str| {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            let timed = |at: usize| words.get(at + 1).is_some_and(|w| w.starts_with("ms"));
+            let word = |at: usize| if timed(at) { "_" } else { words[at] };
+            (0..words.len()).map(word).collect::<Vec<_>>().join(" ")
+        };
+        text.lines().map(words).collect::<Vec<_>>().join("\n")
+    }
+
+    /// Triage spec F1, F2, T6: after a resend the file has the whole run as
+    /// it stands; when nothing landed it isn't touched.
+    #[tokio::test]
+    async fn a_resend_writes_the_file_again() {
+        let slow = || status(200).set_delay(Duration::from_secs(50));
+        let failed = |said| status(500).set_body_string(said);
+        let view = || vec![press('r'), Step::Until("✓ 200  a")];
+        #[rustfmt::skip]
+        let table = [
+            // what a and b answer second, the keys, stopped, what the file has then
+            (status(200),    status(200),    vec![keys("r")],                       false, Some(["200", "200", "2 requests, 2 passed, 0 failed"])),
+            (status(200),    failed("two!"), vec![keys("r"), keys("q")],            false, Some(["200", "two!", "2 requests, 1 passed, 1 failed"])),
+            (slow(),         slow(),         vec![keys("r"), keys("q")],            true,  None),
+            (status(200),    slow(),         vec![keys("\n"), steps(view(), "q"), keys("q")], false, Some(["200", "one!", "2 requests, 1 passed, 1 failed"])),
+        ];
+        for (a, b, showings, stopped, want) in table {
+            let server = MockServer::start().await;
+            answer(&server, "a", &[failed("one!"), a]).await;
+            answer(&server, "b", &[failed("one!"), b]).await;
+            let dir = project(&server.uri());
+            let file = dir.path().join("report.txt");
+            let ran = ran_on((80, 24), dir.path(), vec![], None, Some(file.clone())).await;
+            let first = file_text(&file);
+            assert!(first.contains("2 requests, 0 passed, 2 failed"), "{first}");
+            std::fs::write(&file, format!("{first}\nuntouched")).unwrap();
+            let mut term = Fake::new(showings);
+            term.cancels.push_back(stopped);
+            at(ran, &mut term).await;
+            let now = file_text(&file);
+            let Some([of_a, of_b, totals]) = want else {
+                assert!(now.ends_with("untouched"), "{now}");
+                continue;
+            };
+            assert!(!now.contains("untouched") && now.contains(totals), "{now}");
+            let rows: Vec<&str> = now.lines().skip(1).collect();
+            assert!(rows[0].starts_with(&format!("{of_a} _ ms GET main/a ")), "{now}");
+            assert!(now.contains(of_b), "{now}");
+            // The table says so, once, after its totals.
+            let shown = term.terminal(&server, &term.out);
+            let last = shown.last().unwrap();
+            assert_eq!(*last, format!("written to {}", file.display()).replace("  ", " "));
+            assert_eq!(shown.iter().filter(|l| l.starts_with("written to")).count(), 1);
+        }
+    }
+
+    /// Triage spec F3, K5: the last write is the one that counts.
+    #[tokio::test]
+    async fn the_status_goes_by_the_last_write() {
+        let server = MockServer::start().await;
+        answer(&server, "a", &[status(500), status(500), status(500), status(200)]).await;
+        answer(&server, "b", &[status(200)]).await;
+        let dir = project(&server.uri());
+        let folder = dir.path().join("reports");
+        let file = folder.join("report.txt");
+
+        // There is no such folder; then there is.
+        let ran = ran_on((80, 24), dir.path(), vec![], None, Some(file.clone())).await;
+        let mut term = Fake::new([keys("r"), keys("q")]);
+        at(ran, &mut term).await;
+        let shown = term.terminal(&server, &term.out);
+        let why = shown.iter().filter(|l| l.starts_with("could not write")).count();
+        assert_eq!((why, shown.iter().filter(|l| *l == "warnings").count()), (1, 1), "{shown:#?}");
+
+        let mut ran = ran_on((80, 24), dir.path(), vec![], None, Some(file.clone())).await;
+        std::fs::create_dir(&folder).unwrap();
+        async fn send_a(triage: &mut Triage) {
+            let ready = triage.start(&["main/a".into()]).unwrap();
+            let done = ready.send(&mut Quiet, std::future::pending()).await;
+            assert!(done.report.results[0].passed());
+            triage.landed(done);
+        }
+        send_a(&mut ran.triage).await;
+        assert_eq!(ran.triage.status(), ExitCode::from(FAILED));
+        let (report, _) = ran.triage.whole();
+        assert!(report.warnings.is_empty());
+        assert_eq!(ran.triage.status(), ExitCode::SUCCESS);
+        assert!(file_text(&file).contains("2 requests, 2 passed, 0 failed"));
+
+        // A good one, then a failed one.
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        send_a(&mut ran.triage).await;
+        let (report, _) = ran.triage.whole();
+        assert_eq!(report.warnings.len(), 1);
+        assert_eq!(report.status(), ExitCode::from(FAILED));
+        assert_eq!(ran.triage.status(), ExitCode::from(FAILED));
+    }
+
+    /// Triage spec T3: a warning and where the file is come after the table
+    /// again, each once.
+    #[tokio::test]
+    async fn what_came_after_the_table_is_kept() {
+        let server = MockServer::start().await;
+        answer(&server, "a", &[status(500), status(200)]).await;
+        answer(&server, "b", &[status(200)]).await;
+        let dir = project(&server.uri());
+        let request = "method = \"GET\"\nurl = \"{{base}}/a?q=1\"\n\n[params]\nq = \"2\"\n";
+        put_file(dir.path(), "requests/main/a.toml", request);
+        let ran = ran(dir.path()).await;
+        let mut term = Fake::new([keys("r")]);
+        at(ran, &mut term).await;
+        let of = |shown: &[String]| {
+            let at = shown.iter().position(|l| l == "warnings").expect("the fixture has one");
+            shown[at..].to_vec()
+        };
+        let (first, now) = (term.terminal(&server, b""), term.terminal(&server, &term.out));
+        assert!(of(&first)[1].starts_with("main/a: "), "{first:#?}");
+        assert_eq!(of(&first), of(&now), "{now:#?}");
+        assert_eq!(now.iter().filter(|l| *l == "warnings").count(), 1, "{now:#?}");
     }
 
     #[tokio::test]
@@ -1047,23 +1425,29 @@ mod tests {
         term.cancels.push_back(true);
         let (code, copied) = at(ran(dir.path()).await, &mut term).await;
         assert_eq!(code, ExitCode::from(FAILED));
-        assert!(term.shown().contains(" CANCELLED "), "{:?}", term.shown());
+        // The table is as it was.
+        assert!(!term.shown().contains(" CANCELLED "), "{:?}", term.shown());
+        assert_eq!(term.terminal(&server, &term.out), term.terminal(&server, b""));
         let copied = std::fs::read_to_string(copied.path()).unwrap();
         assert!(copied.contains("\n\nfirst a\n") && copied.contains("\n\nfirst b\n"), "{copied}");
     }
 
-    /// Triage spec K5: `-o` holds the first run, so a resend doesn't mend it.
+    /// Triage spec K5: a file that still can't be written fails the run,
+    /// whatever the resends do.
     #[tokio::test]
     async fn an_unwritten_file_fails_the_run_whatever_the_resends_do() {
         let server = MockServer::start().await;
         answer(&server, "a", &[status(500), status(500), status(200)]).await;
         answer(&server, "b", &[status(200)]).await;
         let dir = project(&server.uri());
-        let mut triage = ran(dir.path()).await;
-        triage.write_failed = true;
+        let file = Some(dir.path().join("no/such/report.txt"));
+        let ran = ran_on((80, 24), dir.path(), vec![], None, file).await;
         let mut term = Fake::new([keys("r"), keys("r")]);
-        assert_eq!(at(triage, &mut term).await.0, ExitCode::from(FAILED));
+        assert_eq!(at(ran, &mut term).await.0, ExitCode::from(FAILED));
         assert_eq!(sent(&server).await, 4);
+        let shown = term.terminal(&server, &term.out);
+        let end = "FAIL 2 requests · 2 passed · 0 failed · _ ms".to_string();
+        assert!(shown.contains(&end), "{shown:#?}");
     }
 
     /// Review focus 2 of the plan: a request that is gone stays, with that as
@@ -1080,8 +1464,12 @@ mod tests {
         let (code, copied) = at(triage, &mut term).await;
         assert_eq!(code, ExitCode::from(FAILED));
         assert_eq!(sent(&server).await, 3);
+        // It keeps its row (T8).
+        let gone = "! GET a no request \"main/a\"";
+        let end = "FAIL 2 requests · 1 passed · 1 failed · _ ms";
+        let want = [HEAD, "", "main", gone, PASS_B, "", "total of 1 _ ms", "", end];
+        assert_eq!(term.terminal(&server, &term.out), under_above(&want));
         let shown = term.shown();
-        assert!(shown.contains("1 requests · 1 passed · 0 failed"), "{shown:?}");
         // Why the keys are still there.
         assert!(
             shown.contains("\r\x1b[2Kcould not resend: no request \"main/a\"\r\n"),
@@ -1107,6 +1495,7 @@ mod tests {
         assert_eq!(at(triage, &mut term).await.0, ExitCode::from(FAILED));
         assert_eq!(sent(&server).await, 2);
         assert!(term.shown().contains("could not resend: no request \"main/a\"\r\n"));
+        assert_eq!(term.terminal(&server, &term.out), term.terminal(&server, b""));
     }
 
     /// The copied command names the requests that are left, as a resend
@@ -1187,8 +1576,9 @@ mod tests {
     }
 
     /// The anti-goal: with a secret changed between the run and a resend,
-    /// neither value is shown or copied, whether the result is the resend's
-    /// or, as when it was stopped, still the run's.
+    /// neither value is shown, copied or in the file, whether the result is
+    /// the resend's or, as when it was stopped, still the run's. The body
+    /// held the new value before anything knew it for a secret.
     #[tokio::test]
     async fn a_secret_changed_before_a_resend_stays_hidden() {
         for stopped in [false, true] {
@@ -1201,16 +1591,40 @@ mod tests {
             }
             let dir = project(&server.uri());
             let vars = vec![("auth".to_string(), "Bearer oldsecret".to_string())];
-            let triage = ran_with(dir.path(), vars, None).await;
+            let file = dir.path().join("report.txt");
+            let ran = ran_on((80, 24), dir.path(), vars, None, Some(file.clone())).await;
             put_file(dir.path(), ".postui/secrets.toml", "[dev]\ntoken = \"newsecret\"\n");
             let mut term = Fake::new([keys("r"), keys("cq")]);
             term.cancels.push_back(stopped);
-            let (_, copied) = at(triage, &mut term).await;
+            let (_, copied) = at(ran, &mut term).await;
             let copied = std::fs::read_to_string(copied.path()).unwrap();
             assert!(copied.contains(if stopped { "first: ●" } else { "second: ●" }), "{copied}");
-            for text in [copied, term.shown()] {
+            for text in [copied, term.shown(), std::fs::read_to_string(&file).unwrap()] {
                 assert!(!text.contains("oldsecret") && !text.contains("newsecret"), "{text}");
             }
+        }
+    }
+
+    /// Triage spec T10: a row that wasn't sent again, printed again with one
+    /// that was, hides a secret the resend brought, in the table and in the
+    /// file.
+    #[tokio::test]
+    async fn a_row_not_sent_again_hides_the_new_secret() {
+        let server = MockServer::start().await;
+        answer(&server, "a", &[status(500), status(200)]).await;
+        answer(&server, "b", &[status(500).set_body_string("is newsecret now")]).await;
+        let dir = project(&server.uri());
+        let file = dir.path().join("report.txt");
+        let ran = ran_on((80, 24), dir.path(), vec![], None, Some(file.clone())).await;
+        assert!(std::fs::read_to_string(&file).unwrap().contains("newsecret"));
+        put_file(dir.path(), ".postui/secrets.toml", "[dev]\ntoken = \"newsecret\"\n");
+        let view = steps(vec![press('r'), Step::Until("✓ 200  a")], "!");
+        let mut term = Fake::new([keys("\n"), view]);
+        at(ran, &mut term).await;
+        let table = term.terminal(&server, &term.out).join("\n");
+        for text in [table, std::fs::read_to_string(&file).unwrap()] {
+            assert!(text.contains(&format!("is {SECRET_MASK} now")), "{text}");
+            assert!(!text.contains("newsecret"), "{text}");
         }
     }
 
@@ -1260,8 +1674,8 @@ mod tests {
         let (code, _) = at(ran(dir.path()).await, &mut term).await;
         assert_eq!(code, ExitCode::SUCCESS);
         assert_eq!(sent(&server).await, 5);
-        // The scrollback has nothing but the lines of keys, each wiped.
-        assert_eq!(term.shown(), format!("\r\x1b[2K{LINE}\r\n{}", wiped()).repeat(3));
+        // The terminal has the one table, and nothing of the lines of keys.
+        assert_eq!(term.terminal(&server, &term.out), under_above(&ALL_PASS[..9]));
         // The last view had only what still failed.
         assert!(!term.view.borrow().contains("  b "), "{}", term.view.borrow());
     }
@@ -1405,8 +1819,11 @@ mod tests {
         let response = start.outcome.as_ref().unwrap();
         assert_eq!((response.status, response.body.as_str()), (502, body));
         assert_eq!(sent(&server).await, 3);
-        // Nothing but the lines of keys, each wiped.
-        assert_eq!(term.shown(), format!("\r\x1b[2K{LINE}\r\n{}", wiped()).repeat(2));
+        // The screen came back as it was, for the table to be drawn on.
+        let shown = term.terminal(&server, &term.out);
+        let end = "FAIL 2 requests · 1 passed · 1 failed · _ ms".to_string();
+        assert_eq!((shown.len(), shown.last()), (12, Some(&end)), "{shown:#?}");
+        assert!(shown.contains(&PASS_B.to_string()), "{shown:#?}");
     }
 
     /// One nothing came back for has the reason, masked like all of the
@@ -1639,7 +2056,8 @@ mod tests {
             (Clipboard::new_for_test(None, 8), too_large),
         ] {
             let mut term = Fake::new([keys("cq")]);
-            at_keys(ran(dir.path()).await, &mut term, clipboard, open_app).await;
+            let Ran { triage, table, .. } = ran(dir.path()).await;
+            at_keys(triage, table, &mut term, clipboard, open_app).await;
             let shown = term.shown();
             assert!(shown.contains(&format!("\x1b[1Fcould not copy: {why}\r\n")), "{shown:?}");
         }
