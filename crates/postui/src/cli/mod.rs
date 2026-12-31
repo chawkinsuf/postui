@@ -1215,9 +1215,10 @@ pub async fn run(cmd: Command) -> ExitCode {
             }
             // JSON, or the plain text: printed once at the end, as before
             // the live view (spec 2026-11-13 §4).
-            let watch = &mut suite::Quiet;
-            match suite::suite(&g, &which, &opts, jobs, watch, std::future::pending()).await {
-                Ok((mut report, mask)) => {
+            let (watch, cancel) = (&mut suite::Quiet, std::future::pending());
+            let keep = suite::Keep::Nothing;
+            match suite::suite(&g, &which, &opts, jobs, keep, watch, cancel).await {
+                Ok(suite::Finished { mut report, mask, .. }) => {
                     report.set_error_lines(error_lines);
                     print_report(report, &mask, g.json, output.as_deref())
                 }
@@ -1315,7 +1316,12 @@ async fn live_suite(
     let live_lines = error_lines.unwrap_or(suite::LIVE_LINES);
     let mut live = suite::Live::new(std::io::stdout(), color, terminal_size(), live_lines);
     let cancel = ctrl_c_cancels().await;
-    let (mut report, mask) = match suite::suite(g, which, opts, jobs, &mut live, cancel).await {
+    // Kept for the keys after the run, which need a terminal to read them
+    // from (triage spec K1).
+    let stdin_tty = std::io::IsTerminal::is_terminal(&std::io::stdin());
+    let keep = if stdin_tty { suite::Keep::Failures } else { suite::Keep::Nothing };
+    let run = suite::suite(g, which, opts, jobs, keep, &mut live, cancel).await;
+    let suite::Finished { mut report, mask, .. } = match run {
         Ok(done) => done,
         Err(e) => return out::fail(&e, g.json),
     };

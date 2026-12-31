@@ -91,6 +91,20 @@ pub(super) struct Session {
     vars: Vec<(String, String)>,
 }
 
+/// What a run stands on, fixed when it starts (triage spec K6): sending
+/// some of it again with these goes to the same place, whatever the app
+/// has picked since.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Settings {
+    /// The project's canonical path.
+    pub root: PathBuf,
+    /// The environment's slug; `None` when the project has none.
+    pub env: Option<String>,
+    /// Each selector's pick as (selector, option), a `--select`'s or the
+    /// saved one, in `variables.toml` order.
+    pub selects: Vec<(String, String)>,
+}
+
 /// Opens the project read-only, makes `--env` the environment and applies
 /// the `--select`s, then builds the mask (from the secrets of the
 /// environment as selected, and any `--var` given for one), the prepare
@@ -147,23 +161,24 @@ fn changed_selections(
     env: &str,
     selects: &[(String, String)],
 ) -> Vec<(String, String)> {
-    let shared =
-        |selector: &str| project.variables().selectors.get(selector).is_some_and(|d| d.shared);
     selects
         .iter()
         .enumerate()
         .filter(|(at, (selector, _))| selects[at + 1..].iter().all(|(later, _)| later != selector))
         .map(|(_, select)| select)
-        .filter(|(selector, option)| {
-            let saved = if shared(selector) {
-                project.local().shared_selections.get(selector)
-            } else {
-                project.selections_for(env).get(selector)
-            };
-            saved != Some(option)
-        })
+        .filter(|(selector, option)| pick(project, env, selector) != Some(option))
         .cloned()
         .collect()
+}
+
+/// `selector`'s pick for `env`: a shared selector's is the one for every
+/// environment.
+fn pick<'a>(project: &'a Project, env: &str, selector: &str) -> Option<&'a String> {
+    if project.variables().selectors.get(selector).is_some_and(|d| d.shared) {
+        project.local().shared_selections.get(selector)
+    } else {
+        project.selections_for(env).get(selector)
+    }
 }
 
 /// The error for `name`, which names no request of the project.
@@ -189,6 +204,24 @@ fn request_named(s: &Session, name: &str) -> Result<String, CliError> {
 }
 
 impl Session {
+    /// The session's root, environment and picks. A pick of an option that
+    /// the environment doesn't have is left out: it does nothing in the
+    /// run, and as a `--select` it would be refused.
+    pub(super) fn settings(&self) -> Settings {
+        let (project, model) = (&self.project, self.project.variables());
+        let env = self.env.as_deref().unwrap_or_default();
+        let picked = |selector: &String| {
+            let option = pick(project, env, selector)?;
+            let options = varmodel::options_of(model, project.env_data(), selector)?;
+            options.contains_key(option).then(|| (selector.clone(), option.clone()))
+        };
+        Settings {
+            root: self.root.clone(),
+            env: self.env.clone(),
+            selects: model.selectors.keys().filter_map(picked).collect(),
+        }
+    }
+
     /// The request `slug` names, as `postui requests` lists it.
     pub(super) fn listed(&self, slug: &str) -> Option<&storage::RequestListing> {
         self.project.requests().iter().find(|l| l.slug == slug)
@@ -884,5 +917,53 @@ mod tests {
         let outcomes =
             postui_core::checks::evaluate(&checks, 200, timing, limit, || unreachable!());
         assert_eq!(failure_lines(&shown(&outcomes, &Mask::none())).count(), 0);
+    }
+
+    /// Triage spec K6: the settings have the picks of the session's own
+    /// environment and the shared ones. A saved pick of an option that is
+    /// gone there is left out, as is a selector with no pick: given as
+    /// `--select`, either would be refused.
+    #[test]
+    fn settings_have_the_picks_that_exist() {
+        let dir = tempfile::tempdir().unwrap();
+        let put = |rel: &str, text: &str| {
+            let path = dir.path().join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        put(
+            "project.toml",
+            "spaces = [\"main\"]\n\n[environment.dev]\n\n[environment.qa]\nname = \"QA\"\n",
+        );
+        put(
+            "variables.toml",
+            "[selectors.region]\nfields = [\"host\"]\n\n[selectors.tier]\nfields = [\"cpu\"]\n\n\
+             [selectors.user]\nfields = [\"id\"]\n\n[selectors.locale]\nfields = [\"lang\"]\n\
+             shared = true\n\n[options.locale.en]\nlang = \"en\"\n",
+        );
+        put("environments/dev.toml", "[options.region.east]\nhost = \"e\"\n");
+        put(
+            "environments/qa.toml",
+            "[options.region.west]\nhost = \"w\"\n\n[options.tier.big]\ncpu = \"8\"\n\n\
+             [options.user.ann]\nid = \"1\"\n",
+        );
+        put(
+            ".postui/state.toml",
+            "environment = \"dev\"\n\n[selections.dev]\nregion = \"east\"\n\n[selections.qa]\n\
+             region = \"west\"\ntier = \"gone\"\n\n[shared_selections]\nlocale = \"en\"\n",
+        );
+        let g = Global { project: Some(dir.path().to_str().unwrap().into()), json: false };
+        let opts = RunOpts {
+            env: Some("QA".into()),
+            selects: vec![],
+            vars: vec![],
+            show_secrets: false,
+            timeout: None,
+        };
+        let settings = session(&g, &opts).unwrap().settings();
+        assert_eq!(settings.root, dir.path().canonicalize().unwrap());
+        assert_eq!(settings.env.as_deref(), Some("qa"));
+        let picks = [("region", "west"), ("locale", "en")];
+        assert_eq!(settings.selects, picks.map(|(s, o)| (s.to_string(), o.to_string())));
     }
 }

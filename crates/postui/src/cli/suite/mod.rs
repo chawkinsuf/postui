@@ -22,7 +22,7 @@ use super::mask::Mask;
 use super::names::{self, Target, Unnamed};
 use super::out::{count, table_under};
 use super::read::{displayed, spaces_of, warnings_text};
-use super::run::{FAILED, RunOpts, Session, session};
+use super::run::{FAILED, RunOpts, Session, Settings, session};
 use super::{CliError, Global};
 use crate::http::{ChecksRun, Failure, run_checks};
 use outline::{SpaceRequests, outline};
@@ -31,7 +31,7 @@ use postui_core::jq::JqDocument;
 use postui_core::model::{Checks, Method};
 use postui_core::project::Project;
 use serde::{Serialize, Serializer};
-use side::{SideRun, Step};
+use side::{Exchange, SideRun, Step};
 use std::future::Future;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -47,6 +47,7 @@ pub(super) use outline::{Line, Listed};
 pub(super) use paint::printable;
 pub(super) use picker::{Picked, pick};
 pub(super) use rerun::Rerun;
+pub(super) use side::Keep;
 
 /// The status a run cancelled by Ctrl+C ends with: 128 + SIGINT, as a shell
 /// gives a command it interrupted (spec 2026-11-13 §5.4).
@@ -418,21 +419,48 @@ fn set_up(g: &Global, which: &Which, opts: &RunOpts) -> Result<(Session, Chosen)
     Ok((s, chosen))
 }
 
+/// What [`suite`] gives back.
+pub struct Finished {
+    pub report: SuiteReport,
+    /// The session's, for what is shown or added to the report after the
+    /// run.
+    pub mask: Mask,
+    /// What the run stood on when it started (triage spec K6).
+    #[cfg_attr(not(test), expect(dead_code, reason = "the copied command has them, task 5"))]
+    pub(super) settings: Settings,
+    /// The results that failed, in sidebar order.
+    #[cfg_attr(not(test), expect(dead_code, reason = "the keys after a run have them, task 6"))]
+    pub(super) failed: Vec<Failed>,
+}
+
+/// A request that failed.
+#[cfg_attr(not(test), expect(dead_code, reason = "copied from here, task 5"))]
+pub(super) struct Failed {
+    /// Its display name, as the listing has it.
+    pub name: String,
+    pub result: SuiteResult,
+    /// `None` when the run didn't keep it ([`Keep`]), or the request
+    /// couldn't be read or prepared.
+    pub exchange: Option<Exchange>,
+}
+
 /// Runs the requests `which` picks of the project `g` names, in the order
 /// `postui requests` lists them, up to `jobs` at once,
 /// telling `watch` as each starts and finishes. When `cancel` completes, no
 /// more start, those in flight are dropped, and the report holds only the
-/// results that came in. The session's mask comes back beside the report,
-/// for what is added to it after the run.
+/// results that came in. With [`Keep::Failures`] each failure has its
+/// request and response.
 pub async fn suite(
     g: &Global,
     which: &Which,
     opts: &RunOpts,
     jobs: usize,
+    keep: Keep,
     watch: &mut dyn Watch,
     cancel: impl Future<Output = ()>,
-) -> Result<(SuiteReport, Mask), CliError> {
+) -> Result<Finished, CliError> {
     let (s, Chosen { spaces, space, targets, .. }) = set_up(g, which, opts)?;
+    let settings = s.settings();
     let named = !targets.is_empty();
     let slugs = slugs_of(&spaces);
     let n = slugs.len();
@@ -447,9 +475,9 @@ pub async fn suite(
     };
     watch.begin(&plan);
 
-    let mut side = SideRun::new(s, slugs.into(), opts.show_secrets, false);
+    let mut side = SideRun::new(s, slugs.into(), opts.show_secrets, keep);
     let began = Instant::now();
-    let mut results: Vec<Option<SuiteResult>> = vec![None; n];
+    let mut results: Vec<Option<(SuiteResult, Option<Exchange>)>> = (0..n).map(|_| None).collect();
     let mut tick = tokio::time::interval(Duration::from_millis(100));
     // Prepares run inline between ticks: a late tick is one tick, not a
     // burst of them.
@@ -464,7 +492,7 @@ pub async fn suite(
                 Step::Started { index, url } => watch.started(index, url.as_deref()),
                 Step::Landed(landed) => {
                     watch.finished(landed.index, &landed.result);
-                    results[landed.index] = Some(landed.result);
+                    results[landed.index] = Some((landed.result, landed.exchange));
                 }
             }
         }
@@ -479,7 +507,7 @@ pub async fn suite(
                     break;
                 };
                 watch.finished(landed.index, &landed.result);
-                results[landed.index] = Some(landed.result);
+                results[landed.index] = Some((landed.result, landed.exchange));
             }
             _ = tick.tick(), if watch.ticks() => watch.tick(),
             () = &mut cancel => {
@@ -489,7 +517,18 @@ pub async fn suite(
         }
     }
     let wall = millis(began.elapsed());
-    let results: Vec<SuiteResult> = results.into_iter().flatten().collect();
+    let listed = spaces.into_iter().flat_map(|space| space.requests);
+    let mut failed = Vec::new();
+    let results: Vec<SuiteResult> = listed
+        .zip(results)
+        .filter_map(|(request, landed)| {
+            let (result, exchange) = landed?;
+            if !result.passed() {
+                failed.push(Failed { name: request.name, result: result.clone(), exchange });
+            }
+            Some(result)
+        })
+        .collect();
     let totals = Totals::of(&results, wall);
     let s = &side.s;
     let opened = s.warnings.iter().map(|w| s.mask.apply(w));
@@ -506,7 +545,7 @@ pub async fn suite(
         cancelled,
         error_lines: None,
     };
-    Ok((report, side.s.mask))
+    Ok(Finished { report, mask: side.s.mask, settings, failed })
 }
 
 impl SuiteReport {
@@ -759,11 +798,12 @@ mod tests {
         let mut watch = Recorder::default();
         // `locale=en` is the saved pick: not a change.
         let opts = opts(&[("region", "west"), ("locale", "en")]);
-        let (report, _) = suite(
+        let Finished { report, .. } = suite(
             &global(dir.path()),
             &Which { space: Some("main".into()), names: vec![] },
             &opts,
             2,
+            Keep::Nothing,
             &mut watch,
             std::future::pending(),
         )
@@ -811,6 +851,7 @@ mod tests {
                     &Which { space: Some("main".into()), names: vec![] },
                     &opts,
                     1,
+                    Keep::Nothing,
                     &mut watch,
                     std::future::pending(),
                 )
@@ -871,11 +912,12 @@ mod tests {
                 ("plain", ""),
             ],
         );
-        let (report, _) = suite(
+        let Finished { report, .. } = suite(
             &global(dir.path()),
             &Which::default(),
             &opts(&[]),
             1,
+            Keep::Nothing,
             &mut Quiet,
             std::future::pending(),
         )
@@ -1004,11 +1046,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         checked_project(dir.path(), &server.uri(), &[("fast", ""), ("slow", "")]);
         let mut watch = Stall { slug: "main/fast", stall: Duration::from_millis(1500) };
-        let (report, _) = suite(
+        let Finished { report, .. } = suite(
             &global(dir.path()),
             &Which::default(),
             &opts(&[]),
             2,
+            Keep::Nothing,
             &mut watch,
             std::future::pending(),
         )
@@ -1059,11 +1102,12 @@ mod tests {
         project(dir.path(), &base);
         let mut watch = Recorder::default();
         let opts = opts(&[("locale", "fr")]);
-        let (report, _) = suite(
+        let Finished { report, failed, .. } = suite(
             &global(dir.path()),
             &Which::default(),
             &opts,
             1,
+            Keep::Failures,
             &mut watch,
             std::future::ready(()),
         )
@@ -1085,5 +1129,92 @@ mod tests {
         let slugs: Vec<&str> = report.results.iter().map(|r| r.request.as_str()).collect();
         assert_eq!(slugs, ["main/list", "main/users/get"]);
         assert_eq!(report.totals.requests, 2);
+        assert_eq!(failed.len(), 2);
+    }
+
+    /// Triage spec V1: the failures come back in sidebar order whatever
+    /// order they finished in, each by the name the listing shows, with what
+    /// was sent and what came back.
+    #[tokio::test]
+    async fn the_failures_come_back_in_sidebar_order() {
+        use wiremock::matchers::path;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        let slow = ResponseTemplate::new(500).set_delay(Duration::from_millis(200));
+        Mock::given(path("/a")).respond_with(slow).mount(&server).await;
+        Mock::given(path("/b")).respond_with(ResponseTemplate::new(200)).mount(&server).await;
+        Mock::given(path("/c")).respond_with(ResponseTemplate::new(404)).mount(&server).await;
+        let dir = tempfile::tempdir().unwrap();
+        let requests = [("a", ""), ("b", ""), ("c", "name = \"The third\"\n")];
+        checked_project(dir.path(), &server.uri(), &requests);
+        std::fs::write(dir.path().join("requests/main/d.toml"), "nope = [").unwrap();
+        let done = suite(
+            &global(dir.path()),
+            &Which::default(),
+            &opts(&[]),
+            4,
+            Keep::Failures,
+            &mut Quiet,
+            std::future::pending(),
+        )
+        .await
+        .unwrap();
+        let failed: Vec<(&str, &str, Option<u16>)> = done
+            .failed
+            .iter()
+            .map(|f| {
+                let response = f.exchange.as_ref().and_then(|e| e.response.as_ref());
+                (f.name.as_str(), f.result.request.as_str(), response.map(|r| r.status))
+            })
+            .collect();
+        // The sidebar goes by the names shown, not by the slugs.
+        let want =
+            [("a", "main/a", Some(500)), ("d", "main/d", None), ("The third", "main/c", Some(404))];
+        assert_eq!(failed, want);
+        assert!(done.failed[1].exchange.is_none());
+        assert_eq!(done.report.results.len(), 4);
+    }
+
+    /// A [`Watch`] that has the app pick another environment and options as
+    /// the run starts.
+    struct Switch<'a>(&'a Path);
+
+    impl Watch for Switch<'_> {
+        fn begin(&mut self, _plan: &Plan) {
+            let state = "environment = \"other\"\n\n[selections.dev]\nregion = \"west\"\n\n\
+                         [shared_selections]\nlocale = \"fr\"\n";
+            std::fs::write(self.0.join(".postui/state.toml"), state).unwrap();
+        }
+    }
+
+    /// Triage spec K6: the settings name the environment and every
+    /// selector's pick, those the app had saved included, as they were when
+    /// the run started.
+    #[tokio::test]
+    async fn the_settings_are_those_the_run_started_with() {
+        for (selects, region) in [(&[][..], "east"), (&[("region", "west")][..], "west")] {
+            let dir = tempfile::tempdir().unwrap();
+            project(dir.path(), "http://127.0.0.1:9");
+            let done = suite(
+                &global(dir.path()),
+                &Which { space: Some("main".into()), names: vec![] },
+                &opts(selects),
+                1,
+                Keep::Nothing,
+                &mut Switch(dir.path()),
+                std::future::pending(),
+            )
+            .await
+            .unwrap();
+            let picks = [("region", region), ("locale", "en")];
+            assert_eq!(
+                done.settings,
+                Settings {
+                    root: dir.path().canonicalize().unwrap(),
+                    env: Some("dev".into()),
+                    selects: picks.map(|(s, o)| (s.to_string(), o.to_string())).to_vec(),
+                }
+            );
+        }
     }
 }

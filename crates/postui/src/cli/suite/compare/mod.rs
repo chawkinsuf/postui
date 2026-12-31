@@ -18,7 +18,7 @@ use speed::{Faster, FasterCounts, Times};
 
 use super::outline::Line;
 use super::paint::{pad_right, total_label};
-use super::side::{Kept, Landed, SideRun, Step};
+use super::side::{Keep, Kept, Landed, SideRun, Step};
 use super::{
     Chosen, NOT_LOCAL, Reported, SuiteResult, Which, chosen, nested, sent_words, slugs_of,
 };
@@ -395,7 +395,7 @@ impl Pairs {
     /// `side`'s result for a request. The second side to land starts the
     /// comparison when both have a response, else finishes the request.
     fn land(&mut self, side: Side, landed: Landed, watch: &mut dyn CompareWatch) {
-        let Landed { index, mut result, kept, compare } = landed;
+        let Landed { index, mut result, kept, compare, .. } = landed;
         let pending = &mut self.pending[index];
         result.url = result.url.map(|url| self.mask.apply(&url));
         watch.landed(side, index, &result);
@@ -580,8 +580,8 @@ pub async fn compare_suite(
         limit: meta.jq_limit(),
     };
     let slugs: Arc<[String]> = slugs.into();
-    let mut ra = SideRun::new(sa, Arc::clone(&slugs), a.show_secrets, true);
-    let mut rb = SideRun::new(sb, slugs, compare.b.show_secrets, true);
+    let mut ra = SideRun::new(sa, Arc::clone(&slugs), a.show_secrets, Keep::Responses);
+    let mut rb = SideRun::new(sb, slugs, compare.b.show_secrets, Keep::Responses);
     let began = Instant::now();
     let mut tick = tokio::time::interval(Duration::from_millis(100));
     // Prepares run inline between ticks: a late tick is one tick, not a
