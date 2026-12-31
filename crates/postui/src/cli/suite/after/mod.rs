@@ -826,6 +826,9 @@ mod tests {
         Press(Event),
         /// Waits until the results view shows this.
         Until(&'static str),
+        /// Waits until the server has had this many requests: the view shows
+        /// a resend before it gets there.
+        Sent(Rc<MockServer>, usize),
     }
 
     /// What the user does while the line of keys, or the results view, shows
@@ -1042,15 +1045,24 @@ mod tests {
             let typed = typed.filter_map(move |step| {
                 let view = view.clone();
                 async move {
-                    let until = match step {
-                        Step::Press(event) => return Some(Ok(event)),
-                        Step::Until(until) => until,
-                    };
                     let began = Instant::now();
-                    while !view.borrow().contains(until) {
+                    let wait = async |what: &str| {
                         let shown = view.borrow().clone();
-                        assert!(began.elapsed() < Duration::from_secs(20), "{until}:\n{shown}");
+                        assert!(began.elapsed() < Duration::from_secs(20), "{what}:\n{shown}");
                         tokio::time::sleep(Duration::from_millis(2)).await;
+                    };
+                    match step {
+                        Step::Press(event) => return Some(Ok(event)),
+                        Step::Until(until) => {
+                            while !view.borrow().contains(until) {
+                                wait(until).await;
+                            }
+                        }
+                        Step::Sent(server, count) => {
+                            while sent(&server).await < count {
+                                wait(&format!("{count} requests")).await;
+                            }
+                        }
                     }
                     None
                 }
@@ -2086,22 +2098,25 @@ mod tests {
     #[tokio::test]
     async fn a_resend_in_the_view_can_be_stopped() {
         for (stop, leave) in [('^', "^"), ('q', "q"), ('!', "!")] {
-            let server = MockServer::start().await;
+            let server = Rc::new(MockServer::start().await);
             let slow = status(200).set_delay(Duration::from_secs(50));
             answer(&server, "a", &[status(500).set_body_string("first a"), slow]).await;
             answer(&server, "b", &[status(500).set_body_string("first b")]).await;
             let dir = project(&server.uri());
             // The spinner in a's row, while b is the selected one.
             let sending = [press('r'), Step::Until("⠙   a"), press('j'), press('r')];
-            let copied = [press('c'), Step::Until(" copied"), press(stop), Step::Until("esc back")];
-            let kept = vec![press('k'), Step::Until("│ first a")];
-            let view = steps([sending.to_vec(), copied.to_vec(), kept].concat(), leave);
+            let copied = [press('c'), Step::Until(" copied")];
+            // Both, then a alone.
+            let stopped = [Step::Sent(server.clone(), 3), press(stop), Step::Until("esc back")];
+            let kept = [press('k'), Step::Until("│ first a")];
+            let view = [&sending[..], &copied, &stopped, &kept].concat();
+            let view = steps(view, leave);
             let quits = leave == "!";
             let after = (!quits).then(|| keys("q"));
             let mut term = Fake::new([keys("\n"), view].into_iter().chain(after));
             let (code, copied) = at(ran(dir.path()).await, &mut term).await;
             assert_eq!(code, ExitCode::from(FAILED));
-            // Both, then a alone.
+            // The second `r` sent nothing.
             assert_eq!(sent(&server).await, 3);
             let copied = std::fs::read_to_string(copied.path()).unwrap();
             assert!(copied.contains("first b") && !copied.contains("first a"), "{copied}");
