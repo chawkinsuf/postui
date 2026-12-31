@@ -1108,6 +1108,9 @@ fn scan(spec: &Spec, args: &[&OsString]) -> Result<Options, String> {
     Ok(o)
 }
 
+/// What a command needs of the program it runs in.
+pub struct Host {}
+
 /// Runs `cmd`, printing its report (or the error envelope), and gives the
 /// status to exit with: 0 on success, 1 when `check` finds an error or a
 /// `run` fails, 2 on an error.
@@ -1303,7 +1306,9 @@ fn print_report<R: suite::Reported>(
 /// `postui suite` at a terminal: the live view on stdout while the run goes,
 /// Ctrl+C cancelling it, and `-o` given the plain text once it is over (spec
 /// 2026-11-13 §4, §5). An error before the run starts is printed as any
-/// command's; the view has printed nothing by then.
+/// command's; the view has printed nothing by then. After a run with
+/// failures come the keys for them, when stdin is a terminal too, and the
+/// status is theirs (triage spec 2026-12-30 K1, K5).
 async fn live_suite(
     g: &Global,
     which: &Which,
@@ -1313,22 +1318,24 @@ async fn live_suite(
     error_lines: Option<usize>,
     color: bool,
 ) -> ExitCode {
-    let live_lines = error_lines.unwrap_or(suite::LIVE_LINES);
-    let mut live = suite::Live::new(std::io::stdout(), color, terminal_size(), live_lines);
+    let mut live = suite::Live::new(std::io::stdout(), color, terminal_size(), error_lines);
     let cancel = ctrl_c_cancels().await;
-    // Kept for the keys after the run, which need a terminal to read them
-    // from (triage spec K1).
     let stdin_tty = std::io::IsTerminal::is_terminal(&std::io::stdin());
-    let keep = if stdin_tty { suite::Keep::Failures } else { suite::Keep::Nothing };
+    let keep = suite::keeps(stdin_tty);
     let run = suite::suite(g, which, opts, jobs, keep, &mut live, cancel).await;
-    let suite::Finished { mut report, mask, .. } = match run {
+    let mut done = match run {
         Ok(done) => done,
         Err(e) => return out::fail(&e, g.json),
     };
-    report.set_error_lines(error_lines);
-    let note = live_output(&mut report, &mask, output);
-    live.finish(&report, note);
-    live_status(&report)
+    done.report.set_error_lines(error_lines);
+    let note = live_output(&mut done.report, &done.mask, output);
+    live.finish(&done.report, note);
+    if !suite::follows(stdin_tty, &done.report) {
+        return live_status(&done.report);
+    }
+    let (settings, opts) = (done.settings.clone(), opts.clone());
+    let again = suite::Again { settings, opts, jobs, error_lines, color };
+    suite::follow(done, again, &Host {}).await
 }
 
 /// `postui suite` comparing two sides at a terminal: the compare live view
@@ -1359,7 +1366,13 @@ async fn live_compare(
 /// The terminal's (columns, rows), read when the live view redraws; 80×24
 /// if the terminal can't say: the size of the view, not the run.
 fn terminal_size() -> Box<dyn Fn() -> (u16, u16)> {
-    Box::new(|| crossterm::terminal::size().unwrap_or((80, 24)))
+    Box::new(|| known_size(crossterm::terminal::size()))
+}
+
+/// `size`, or 80×24 when it isn't known: a pseudo-terminal nobody has sized
+/// gives 0 columns or rows.
+fn known_size(size: std::io::Result<(u16, u16)>) -> (u16, u16) {
+    size.ok().filter(|&(cols, rows)| cols > 0 && rows > 0).unwrap_or((80, 24))
 }
 
 /// What cancels a live run: Ctrl+C (spec 2026-11-13 §5.4). Polled once
@@ -2019,6 +2032,14 @@ mod tests {
         match command(&["run", "a"]) {
             Command::Run { opts, .. } => assert_eq!(opts.timeout, Some(Duration::from_secs(30))),
             other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_terminal_without_a_size_is_80_by_24() {
+        assert_eq!(known_size(Ok((120, 50))), (120, 50));
+        for size in [Ok((0, 0)), Ok((0, 50)), Ok((120, 0)), Err(std::io::Error::other("no"))] {
+            assert_eq!(known_size(size), (80, 24));
         }
     }
 

@@ -213,19 +213,7 @@ impl SideRun {
         let index = self.next;
         self.next += 1;
         let slug = &self.slugs[index];
-        let mut result = SuiteResult {
-            request: slug.clone(),
-            method: None,
-            url: None,
-            status: None,
-            ttfb_ms: None,
-            elapsed_ms: None,
-            size: None,
-            error: None,
-            failure: None,
-            checks: Vec::new(),
-            error_text: None,
-        };
+        let mut result = SuiteResult::blank(slug.clone());
         let s = &mut self.s;
         let compare = match prepare_one(s, slug) {
             // A broken file is this request's result, naming the file first

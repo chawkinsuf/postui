@@ -12,6 +12,7 @@
 
 use super::super::read::warnings_text;
 use super::board::Board;
+use super::excerpt::LIVE_LINES;
 use super::outline::Line;
 use super::paint::{
     Badge, RowState, Seg, Tone, band_row, fit, header, line_row, name_column, paint, progress,
@@ -65,17 +66,18 @@ pub(in crate::cli) struct Live<W: Write> {
 }
 
 impl<W: Write> Live<W> {
+    /// `error_lines` is `--error-lines` as given; `None` is the usual few.
     pub(in crate::cli) fn new(
         out: W,
         color: bool,
         size: Box<dyn Fn() -> (u16, u16)>,
-        error_lines: usize,
+        error_lines: Option<usize>,
     ) -> Live<W> {
         Live {
             out,
             color,
             size,
-            error_lines,
+            error_lines: error_lines.unwrap_or(LIVE_LINES),
             board: Board::new(Vec::new()),
             name_col: 0,
             total: 0,
@@ -355,7 +357,7 @@ impl<W: Write> Drop for Live<W> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cli::suite::{LIVE_LINES, Totals};
+    use crate::cli::suite::Totals;
     use postui_core::model::Method;
     use std::collections::VecDeque;
 
@@ -430,7 +432,7 @@ mod tests {
     /// `--error-lines` says, a cut ending in `…`.
     #[test]
     fn an_error_body_prints_under_its_final_row() {
-        let shown = |body: &str, cols: u16, error_lines: usize| {
+        let shown = |body: &str, cols: u16, error_lines: Option<usize>| {
             let mut out = Vec::new();
             let size = Box::new(move || (cols, 24));
             let mut live = Live::new(&mut out, false, size, error_lines);
@@ -465,9 +467,9 @@ mod tests {
         // Six columns of indent, fourteen of text.
         let body = "abcdefghijklmn".repeat(4);
         let row = "      abcdefghijklmn";
-        assert_eq!(shown(&body, 20, LIVE_LINES), format!("{row}\n{row}\n      abcdefghijklm…"));
-        assert_eq!(shown(&body, 20, 1), "      abcdefghijklm…");
-        assert_eq!(shown(&body, 20, 0), [row; 4].join("\n"));
+        assert_eq!(shown(&body, 20, None), format!("{row}\n{row}\n      abcdefghijklm…"));
+        assert_eq!(shown(&body, 20, Some(1)), "      abcdefghijklm…");
+        assert_eq!(shown(&body, 20, Some(0)), [row; 4].join("\n"));
     }
 
     fn report(results: Vec<SuiteResult>, cancelled: bool, warnings: Vec<String>) -> SuiteReport {
@@ -487,7 +489,7 @@ mod tests {
     }
 
     fn live(out: &mut Vec<u8>, color: bool, cols: u16, rows: u16) -> Live<&mut Vec<u8>> {
-        Live::new(out, color, Box::new(move || (cols, rows)), LIVE_LINES)
+        Live::new(out, color, Box::new(move || (cols, rows)), None)
     }
 
     /// The finals line of request `index` that passed, as `ok` gives it.

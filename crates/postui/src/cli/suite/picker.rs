@@ -874,10 +874,10 @@ fn key_of(key: KeyEvent) -> Option<Key> {
 
 /// Raw mode and a hidden cursor for as long as it lives, so a panic or an
 /// early return gives the terminal back.
-struct RawGuard;
+pub(super) struct RawGuard;
 
 impl RawGuard {
-    fn new() -> Result<RawGuard, CliError> {
+    pub(super) fn new() -> Result<RawGuard, CliError> {
         enable_raw_mode()
             .map_err(|e| CliError::new(format!("could not read keys from the terminal: {e}")))?;
         let mut out = std::io::stdout();

@@ -10,7 +10,7 @@ use crate::ui::{graphemes, take_cells};
 use serde::de::IgnoredAny;
 
 /// How many rows of a body the live view shows, unless `--error-lines` says.
-pub(in crate::cli) const LIVE_LINES: usize = 3;
+pub(super) const LIVE_LINES: usize = 3;
 /// How many lines of a body plain text shows, and how many characters over
 /// all of them, unless `--error-lines` says. The JSON always goes by these.
 pub(super) const PLAIN_LINES: usize = 10;

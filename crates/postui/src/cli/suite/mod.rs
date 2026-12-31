@@ -6,7 +6,6 @@
 //! run tells a [`Watch`] what happens as it happens; the report keeps the
 //! rows in sidebar order whatever order they finished in.
 
-#[cfg_attr(not(test), expect(dead_code, reason = "the keys after a run use it, task 6"))]
 mod after;
 mod board;
 pub(super) mod compare;
@@ -41,8 +40,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::time::MissedTickBehavior;
 
+pub(super) use after::{Again, follow, follows, keeps};
 pub(super) use compare::{CompareLive, QuietCompare, compare_suite};
-pub(super) use excerpt::LIVE_LINES;
 pub(super) use last::Typed;
 pub(super) use live::{FileNote, Live};
 pub(super) use outline::{Line, Listed};
@@ -207,6 +206,23 @@ impl Totals {
 }
 
 impl SuiteResult {
+    /// Request `slug`'s before anything is known of it.
+    fn blank(slug: String) -> SuiteResult {
+        SuiteResult {
+            request: slug,
+            method: None,
+            url: None,
+            status: None,
+            ttfb_ms: None,
+            elapsed_ms: None,
+            size: None,
+            error: None,
+            failure: None,
+            checks: Vec::new(),
+            error_text: None,
+        }
+    }
+
     /// Sent, and its status and every check passed ([`checks::passed`]).
     pub(super) fn passed(&self) -> bool {
         self.status.is_some_and(|status| checks::passed(status, &self.checks))
@@ -415,10 +431,16 @@ fn named(s: &Session, space: Option<&str>, names: &[String]) -> Result<Vec<Targe
 /// picks. An error here is one the run can't start for.
 fn set_up(g: &Global, which: &Which, opts: &RunOpts) -> Result<(Session, Chosen), CliError> {
     let mut s = session(g, opts)?;
-    let chosen = chosen(&s, which)?;
-    // Before anything is sent: a misspelt `--var` would change no request.
-    s.check_vars(&chosen.scope, NOT_LOCAL)?;
+    let chosen = chosen_to_send(&mut s, which)?;
     Ok((s, chosen))
+}
+
+/// What `which` picks, with the `--var`s checked before anything is sent: a
+/// misspelt one would change no request.
+fn chosen_to_send(s: &mut Session, which: &Which) -> Result<Chosen, CliError> {
+    let chosen = chosen(s, which)?;
+    s.check_vars(&chosen.scope, NOT_LOCAL)?;
+    Ok(chosen)
 }
 
 /// What [`suite`] gives back.
@@ -428,17 +450,14 @@ pub struct Finished {
     /// run.
     pub mask: Mask,
     /// What the run stood on when it started (triage spec K6).
-    #[cfg_attr(not(test), expect(dead_code, reason = "the keys after a run have them, task 6"))]
     pub(super) settings: Settings,
     /// The results that failed, in sidebar order.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the keys after a run have them, task 6"))]
     pub(super) failed: Vec<Failed>,
 }
 
 /// A request that failed.
 pub(super) struct Failed {
     /// Its display name, as the listing has it.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the results view lists it, task 7"))]
     pub name: String,
     pub result: SuiteResult,
     /// `None` when the run didn't keep it ([`Keep`]), or the request
@@ -461,7 +480,21 @@ pub async fn suite(
     watch: &mut dyn Watch,
     cancel: impl Future<Output = ()>,
 ) -> Result<Finished, CliError> {
-    let (s, Chosen { spaces, space, targets, .. }) = set_up(g, which, opts)?;
+    let (s, chosen) = set_up(g, which, opts)?;
+    Ok(send_chosen(s, chosen, opts.show_secrets, jobs, keep, watch, cancel).await)
+}
+
+/// [`suite`] once it is set up: sends what is `chosen`, hiding what `s`'s
+/// mask does.
+async fn send_chosen(
+    s: Session,
+    Chosen { spaces, space, targets, .. }: Chosen,
+    show_secrets: bool,
+    jobs: usize,
+    keep: Keep,
+    watch: &mut dyn Watch,
+    cancel: impl Future<Output = ()>,
+) -> Finished {
     let settings = s.settings();
     let named = !targets.is_empty();
     let slugs = slugs_of(&spaces);
@@ -477,7 +510,7 @@ pub async fn suite(
     };
     watch.begin(&plan);
 
-    let mut side = SideRun::new(s, slugs.into(), opts.show_secrets, keep);
+    let mut side = SideRun::new(s, slugs.into(), show_secrets, keep);
     let began = Instant::now();
     let mut results: Vec<Option<(SuiteResult, Option<Exchange>)>> = (0..n).map(|_| None).collect();
     let mut tick = tokio::time::interval(Duration::from_millis(100));
@@ -547,7 +580,7 @@ pub async fn suite(
         cancelled,
         error_lines: None,
     };
-    Ok(Finished { report, mask: side.s.mask, settings, failed })
+    Finished { report, mask: side.s.mask, settings, failed }
 }
 
 impl SuiteReport {
