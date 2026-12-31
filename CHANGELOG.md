@@ -4,136 +4,115 @@ Notable changes to postui, newest first. Versions follow
 [Semantic Versioning](https://semver.org/); before 1.0, a release may still
 change the project file format.
 
-## [Unreleased]
+## [0.6.0] - 2026-12-31
+
+`postui suite` can now compare two environments: `--against <env>` sends
+every request to both and says where the responses differ. It also takes the
+names of the requests to send, shows what the server said when one fails,
+and lets you look through the failures and send them again.
+
+postui 0.5.1 and older can't read a `project.toml` or a request file with
+the new `[compare]` table, so a team sharing a project should upgrade
+together. A file without one reads as before. At a terminal, `postui suite`
+now waits for a key when a request failed: a script that runs it under a
+terminal needs `--plain`. The suite no longer shows URLs unless `--columns`
+asks for them, and prints the start of the response body under a request
+whose status failed, so a CI log has it too. `postui requests` prints a new
+layout without URLs and files; a script should read its `--json`.
 
 ### Added
 
-- A compare run: `postui suite --against <env>` (or `--compare exact|shape`)
-  sends every request to two sides at once, each an environment with its
-  own selections and variables, and says for each request whether the two
-  responses match. `exact`, the default, compares the status, the headers
-  and the body; `shape` compares the status, the media type and the body's
-  structure, for two services with different data. When the two status
-  codes start with a different digit (200 and 400), either one stops at the
-  status and leaves the headers and body out. A request passes only when
-  both sides pass their checks and the responses match. At a terminal both
-  sides' columns fill in as their responses land, with a progress bar
-  for each side. A side with no response says how it ended: `! timeout`,
-  `! no response` (the connection was refused or dropped), `! redirect` (a
-  redirect that can't be followed) or `! not sent`
-  (a variable has no value, for example). A header at the top of the table says which side is
-  which: the two environments (or `A` and `B`), each selector whose pick
-  differs and each variable only one side was given, five lines at most,
-  with its `│` over the rows'. When a side A value needs more room than
-  the request names leave it, the `│` and both sides' columns move right,
-  at most ten columns, if the terminal has them to spare; a value that
-  still doesn't fit is cut in the middle, its start and end kept
-  (`customer-port…staging-blue`). Once it scrolls off the screen, a copy with a blank
-  line above and below it stays over the rows still to finish until the
-  run is over. Each row says how
-  side B's time compares with side A's (`2.89× slower`), the number green
-  when side B is faster and red when it is slower, and a total row at the
-  foot of the table adds up each side's time, over the requests that
-  passed their checks on both, and compares the two; `--speed diff` shows the
-  difference instead (`+231 ms`), `--speed both` the two, `--speed none`
-  neither. Times are only shown: they never fail a request. `--plain` and
-  `--json` report the
-  same, the plain text with each side's name over its columns, and `-i`
-  has a Compare row and, while it is on, a Speed row. A row that differs
-  says how much (`status, 1 header, 5 fields`) and has the first header
-  and the first place in the body that differ under it. `--details` changes
-  that: `none` prints the rows alone, a line a request; `list` every place
-  that differs with both values; `diff` a line diff of the two bodies, their
-  keys sorted. The last two stop at 100 differences or lines a request
-  unless `--details-limit` says otherwise (0: no limit, and nothing cut
-  short). In `-i` that is the Details row. On a terminal too
-  narrow for the rows they don't wrap and still line up: what doesn't fit
-  is left out whole, and a line under the header says which columns are
-  hidden for width. `--select-a`,
-  `--select-b`, `--var-a` and `--var-b`
-  set one side, and `--jobs` counts per side. A `[compare]` table in
-  `project.toml` or a request file lists the headers (`skip_headers`) and
-  body paths (`skip`) a comparison leaves out, and `postui check` reports
-  a `skip` path that doesn't compile. Every request is sent twice, so one
-  that creates or deletes something does it on both sides. postui 0.5.1
-  and older can't read a request file or `project.toml` that holds a
-  `[compare]` table; a file without one reads as before.
+- A compare run: `postui suite --against <env>` sends every request to two
+  sides at once and says whether the two responses match. A side is an
+  environment with its own selections and variables (`--select-a`,
+  `--select-b`, `--var-a`, `--var-b`). Without `--against`, `--compare
+  exact` compares one environment with itself, for two sets of those. A
+  request passes only when both sides pass their checks and the responses
+  match. Every request is sent twice, so one that creates or deletes
+  something does it on both sides.
+  - `--compare exact`, the default, compares the status, the headers and the
+    body. `--compare shape` compares the status, the media type and the
+    body's structure, for two services with different data. Both stop at the
+    status when the two codes start with a different digit, such as 200 and
+    400.
+  - A `[compare]` table in `project.toml` or a request file lists the
+    headers (`skip_headers`) and body paths (`skip`) to leave out.
+    `postui check` reports a path that doesn't compile.
+  - At a terminal the two sides fill in next to each other, under a header
+    that says which is which, with a progress bar for each. A side with no
+    response says why, such as `! timeout`. `--jobs` counts per side.
+  - A row that differs says how much (`status, 1 header, 5 fields`), and
+    `--details` picks what goes under it: `none`, `summary` (the default,
+    the first header and the first place in the body that differ), `list`
+    (every place, with both values) or `diff` (a line diff of the bodies).
+    The last two stop at 100 differences or lines a request, or at what
+    `--details-limit` says.
+  - Each row says how side B's time compares with side A's (`2.89× slower`),
+    and a total row compares the sums. `--speed` picks the factor, the
+    difference, both or neither. A time never fails a request.
+  - `--plain` and `--json` work for it too, and `-i` has Compare, Speed and
+    Details rows.
 - `postui suite <name>...` sends only what is named, in an ordinary run or a
-  compare run: `postui suite users/list users/get --against v2` checks two
-  that failed without sending the rest again. A name is a request, a folder
-  or a space, by its path as `postui requests` lists it or by its display
-  name, and `--space` looks names up in that space only. The report's
-  heading says `requests (named)`, and its JSON has `"named": true`. A name
-  that matches nothing, or more than one thing, stops the run before
-  anything is sent.
+  compare run, such as the ones that failed: `postui suite users/list
+  users/get`. A name is a request, a folder or a space, by its path as
+  `postui requests` lists it or by its display name. One that matches
+  nothing, or more than one thing, stops the run before anything is sent.
+  The report's heading says `requests (named)`, and its JSON has
+  `"named": true`.
 - `postui run` takes a request's path inside its space or its display name,
-  as well as its full slug. It has no `--space`.
-- `--space`, on the commands that have it, takes a space's display name as
-  well as its slug.
+  as well as its full slug, and `--space`, on the commands that have it,
+  takes a space's display name.
 - `postui suite` ends its table with a total row: the response times of the
-  requests that passed, added up. It says `total of 5` when only five of
-  them did. The time on the last line is still how long the whole run took.
-  The plain text has the row too, and the JSON has the sum as
-  `totals.passed_ms`.
-- `postui suite` shows what the server said under a request whose status
-  failed: the start of the response body, secrets masked. `--error-lines N`
-  sets how many lines, 0 for all of it. The JSON has the text as each
-  result's `error_body`. A compare run doesn't change.
-- `postui suite` at a terminal no longer ends at once when something failed:
-  it waits for a key. `enter` opens the results, with each failed request's
-  whole response, headers and what was sent. `c` copies the failures as text,
-  with a command that runs them again. `r` sends them again, and the exit
-  status is 0 once nothing fails. A resend prints a new table of the whole
-  run with the latest results, and writes them to the file from `-o` too.
-  `o`, in the results, opens the request in postui with the failed response
-  already there. `q` quits. A script that runs the suite under a terminal
-  needs `--plain`, which never waits; a pipe and `--json` don't either.
+  requests that passed, added up. The time on the last line is still how
+  long the whole run took. The JSON has the sum as `totals.passed_ms`.
+- `postui suite` shows the start of the response body under a request whose
+  status failed, secrets masked. `--error-lines N` sets how many lines, 0
+  for all of it. The JSON has the text as each result's `error_body`. A
+  compare run doesn't have this.
+- When a request failed, `postui suite` at a terminal now ends with keys and
+  waits for one. `--plain`, `--json` and a pipe never wait, nor does a
+  compare run.
+  - `enter` opens the results: each failed request's whole response, its
+    headers and what was sent. There, `o` opens the request in postui, the
+    failed response already there. postui switches to the run's environment
+    and selections, and stays on them.
+  - `c` copies the failures as text, with a command that runs them again.
+  - `r` sends them again, then prints a new table of the whole run and
+    writes the file from `-o` again.
+  - `q` quits. The exit status is 0 once nothing fails.
 - `postui suite --inspect` lets you look through every result after a run,
-  not only the failures. The keys always show, also when everything passed,
-  and `c`, `r` and `o` in the results work on a request that passed too. It
-  waits for a key each time and keeps every response in memory until you
-  quit. `-i` has it as the Inspect row.
-- The agent skill has a recipe for working through the failures of a
-  compare run, from a report you saved with `-o` to a last full run. It has
-  the agent ask you before it leaves anything out of the comparison,
-  loosens a check, or repeats a request that changes data.
+  those of requests that passed too. It waits for a key each time, and keeps
+  every response in memory until you quit. `-i` has it as the Inspect row.
 - A `postui suite -i` run starts with the command that does the same run
   again without the picker, to copy and paste. A secret given with `--var`
   is left out of it for the shell to fill in, unless `--show-secrets`.
+- The agent skill has a recipe for working through the failures of a compare
+  run. It has the agent ask you before it leaves anything out of the
+  comparison, loosens a check, or repeats a request that changes data.
 
 ### Changed
 
 - `postui suite` no longer shows each request's URL, in the table, the plain
   text and the file from `-o`. Long request names get the room instead.
   `--columns` picks what shows: `method`, `time`, `size` and `url` with
-  commas between, or `all`, or `none`; `--columns all` is the table as it
-  was. `-i` has it as the Columns row. `--json` still has the URL, and a
-  compare run, which never showed it, doesn't take `--columns`. An error
-  that doesn't fit at the end of its row in the table is on the line under it.
+  commas between, or `all`, or `none`. `-i` has it as the Columns row.
+  `--json` still has the URL.
 - `postui requests` is grouped like the sidebar: spaces, folders and
   requests, each with what to type for it on the right. The text no longer
   has the root, URLs or files; `--json` has them, as before.
-- `postui suite -i` now starts from what its last run on the project used:
-  Compare, the space, each side's environment and selector options, how
-  many go at once, and the Details row. An option given on the command line wins over that. The
-  picks are kept when Enter starts a run, in `.postui/suite.toml`, and
-  never change the environment or selections the app has open; `-i` used
-  to save nothing. A run without `-i` neither reads nor writes them.
-- `postui suite -i` now lists Space above Environment, right below the new
-  Compare row, and opens with the cursor on Space. In a compare run, Space
-  no longer sits between two rows that hold a value for each side.
-- A time in seconds in `postui suite`'s table and totals now always has a
-  decimal point (`12.0 s`, where it was `12 s`), so it doesn't read as
-  milliseconds.
+- `postui suite -i` now starts from what its last run on the project used,
+  where it used to start from the environment and selections postui has open.
+  An option given on the command line wins over that. The picks are kept in
+  `.postui/suite.toml` and never change what postui has open. A run without
+  `-i` neither reads nor writes them.
+- `postui suite -i` now lists Space above Environment, below the new Compare
+  row, and opens with the cursor on Space.
 - Times in `postui suite`'s table now line up on the space before `s` or
-  `ms`, so the numbers end in one column.
-- `0 failed` in `postui suite`'s progress and total lines is now grey
-  instead of red.
-- An empty status check on the request's Checks tab now always reads
-  `any code below 400`, without the `run and suite:` it began with while
-  the request had no other check.
-- A new jq check's empty input on the request's Checks tab now reads
-  `jq filter that returns true, e.g. .id != null`, with a sample filter.
+  `ms`, and a time in seconds always has a decimal point (`12.0 s`, where it
+  was `12 s`). `0 failed` is grey instead of red.
+- On the request's Checks tab, an empty status check now always reads `any
+  code below 400`, and a new jq check's empty input `jq filter that returns
+  true, e.g. .id != null`.
 
 ### Fixed
 
@@ -147,33 +126,22 @@ change the project file format.
   last character.
 - The response tree's Pluck field, Where field and Collect into array now
   build on the filter whose tree is on screen, as the tree's other menu
-  items do, instead of on the jq bar's text.
-- Collect into array on a saved view no longer rewrites the view: like the
-  tree's other menu items, it puts its filter in the bar with no view
-  picked.
-- A mouse sweep in the response from an empty line onto the start of the
-  next selects nothing, so ctrl+c no longer copies an empty string over
-  the clipboard. A keyboard selection of one empty line (shift+↑/↓, or `V`)
-  has nothing to copy either: ctrl+c works as it does with nothing
-  selected, and the right-click menu's Copy and Extract items are greyed
-  out. A selection that spans a line break still copies it. In the
-  Vim profile, ctrl+c over `V` on one empty line ends the selection and
-  copies nothing, as Vim's ctrl+c ends Visual mode.
+  items do, instead of on the jq bar's text. Collect into array no longer
+  rewrites a saved view.
+- A selection in the response that covers no text, such as one empty line,
+  no longer copies an empty string over the clipboard. In the Vim profile,
+  ctrl+c over `V` on one empty line ends the selection, as in Vim.
 - The edit button on the tooltip of a variable that isn't defined now asks
   for the new variable's name and creates it. It used to open the insert
-  list, where every choice, creating the variable included, ended in a
-  "nowhere to insert" warning with no text field open, or could add the
-  variable a second time at the text cursor.
+  list, which often had nowhere to insert.
 - `postui run` and `postui suite` now mask a secret's value in the URL they
   print, and `run` in the request headers, when it got there without the
   secret's own `{{token}}`: inside another variable
   (`--var "auth=Bearer <token>"`) or written out in the request. It used to
-  print. `--show-secrets` still shows it. The mask looks for the exact
-  value, so a secret that got there that way can still show where sending
-  the request changes it: percent-encoded in the URL of a request with
-  `[params]` (a `+`, `/` or `=`, say), in base64 in the `Authorization`
-  made from a `user:password@` in the URL, or in lowercase in a header's
-  name.
+  print. The mask looks for the exact value, so one that sending the request
+  changes can still show: percent-encoded in the URL of a request with
+  `[params]`, in base64 in the `Authorization` made from a `user:password@`
+  in the URL, or in lowercase in a header's name.
 
 ## [0.5.1] - 2026-11-21
 

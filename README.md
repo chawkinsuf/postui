@@ -196,6 +196,11 @@ responses, copy the failures, send them again, or open one in postui.
 
 <a href="docs/guide.md#command-line"><img src="docs/images/suite.gif" alt="postui suite -i --env default: four requests at a time, each shown with its status, time and size as it finishes" width="900"></a>
 
+With `--against <env>`, the suite sends every request to two environments at
+once and says for each whether the responses match, and where they differ if
+not: the status, a header, a field in the body. A request file can list what
+to leave out, such as a timestamp.
+
 Without a terminal to draw on, or with `--plain`, the suite prints plain
 text. It exits with status 1 when any request failed, so a script can act
 on the result.

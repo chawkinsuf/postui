@@ -21,7 +21,8 @@ Sleep 500ms
 Enter
 Sleep 1.2s
 
-# The picker: down to At once, and up from 1 to 4.
+# The picker opens on Space, below Compare: down past Environment to At once,
+# and up from 1 to 4. Columns and Inspect, below that, stay as they are.
 Down
 Sleep 400ms
 Down
@@ -34,6 +35,7 @@ Right
 Sleep 1s
 Enter
 
-# The total line comes last: OK or FAIL, then the count.
-Wait+Screen@20s /(OK|FAIL) +\d+ requests/
+# The run starts with the command that repeats it and ends with the counts. A
+# take where a request failed waits for a key, and times out here.
+Wait+Screen@20s /OK +\d+ requests/
 Sleep 4s
