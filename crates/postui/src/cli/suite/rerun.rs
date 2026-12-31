@@ -8,7 +8,7 @@
 //! a POSIX shell.
 
 use super::compare::{self, CompareOpts, DETAILS_LIMIT, Details, Speed};
-use super::{Which, set_up};
+use super::{Columns, Which, set_up};
 use crate::cli::mask::Mask;
 use crate::cli::names::Target;
 use crate::cli::run::RunOpts;
@@ -29,6 +29,8 @@ pub(in crate::cli) struct Rerun<'a> {
     /// `--error-lines`, when given. A compare run has no error bodies, and
     /// refuses it.
     pub error_lines: Option<usize>,
+    /// `--columns`, which a compare run refuses too.
+    pub columns: Columns,
 }
 
 /// Whether a text is not to be printed: a `NAME=VALUE`'s value, given with
@@ -136,6 +138,9 @@ impl Rerun<'_> {
         }
         if let Some(lines) = self.error_lines.filter(|_| self.compare.is_none()) {
             words.plain("--error-lines", &lines.to_string());
+        }
+        if self.compare.is_none() && self.columns != Columns::default() {
+            words.plain("--columns", &self.columns.to_string());
         }
         if a.timeout != Some(DEFAULT_TIMEOUT) {
             words.plain("--timeout", &a.timeout.map_or(0, |t| t.as_secs()).to_string());
@@ -288,6 +293,7 @@ mod tests {
             jobs,
             plain,
             error_lines,
+            columns,
             interactive: _,
             typed: _,
         } = command
@@ -303,6 +309,7 @@ mod tests {
             output: output.as_deref(),
             plain: *plain,
             error_lines: *error_lines,
+            columns: *columns,
         };
         rerun.line("postui", which, hide)
     }
@@ -315,8 +322,19 @@ mod tests {
     /// reads (`typed`, `against`, `selects_b`, `interactive`), the picks and
     /// variables in any order.
     fn settings(command: &Command) -> String {
-        let Command::Suite { g, which, opts, compare, output, jobs, plain, error_lines, .. } =
-            command
+        let Command::Suite {
+            g,
+            which,
+            opts,
+            compare,
+            output,
+            jobs,
+            plain,
+            error_lines,
+            columns,
+            interactive: _,
+            typed: _,
+        } = command
         else {
             panic!("{command:?}")
         };
@@ -332,7 +350,8 @@ mod tests {
             let limit = c.details.limited().then_some(c.details_limit);
             (c.strictness, sorted(&c.b), names, c.speed, c.details, limit)
         });
-        format!("{:#?}", (g, which, sorted(opts), compare, output, jobs, plain, error_lines))
+        let shown = (error_lines, columns);
+        format!("{:#?}", (g, which, sorted(opts), compare, output, jobs, plain, shown))
     }
 
     /// Each command line's own run, whatever it was typed as, is the run
@@ -349,6 +368,9 @@ mod tests {
             &["--timeout", "5", "--json"],
             &["-i", "--error-lines", "0", "--env", "dev"],
             &["--error-lines", "3"],
+            &["--columns", "all"],
+            &["--columns", "url, time"],
+            &["-i", "--columns", "none"],
             &["main/b", "main/users/get", "main/b", "--env", "dev"],
             &["--space", "Back office", "Get invoice", "users/", "--env", "dev"],
             &["main/b", "--env", "v1", "--against", "v2", "--jobs", "2"],
@@ -430,16 +452,20 @@ mod tests {
         );
         assert_eq!(limit("summary", "5"), "postui suite --compare exact");
         assert_eq!(line(&["-i", "--error-lines", "3"]), "postui suite --error-lines 3");
+        assert_eq!(line(&["-i", "--columns", "size,method,time"]), "postui suite");
+        assert_eq!(line(&["-i", "--columns", "url,time"]), "postui suite --columns time,url");
     }
 
-    /// Triage spec E7: `--error-lines` typed beside `-i` is left out when the
-    /// form turned the run into a compare run, which refuses it.
+    /// Triage spec E7, #379: `--error-lines` and `--columns` typed beside `-i`
+    /// are left out when the form turned the run into a compare run, which
+    /// refuses them.
     #[test]
-    fn a_compare_runs_line_has_no_error_lines() {
+    fn a_compare_runs_line_has_no_error_lines_or_columns() {
         let typed = command(&["--compare", "exact"]);
         let Command::Suite { g, which, opts, compare, .. } = &typed else { panic!() };
         let (compare, jobs, output, plain) = (compare.as_deref(), 1, None, false);
-        let rerun = Rerun { g, which, opts, compare, jobs, output, plain, error_lines: Some(5) };
+        let (error_lines, columns) = (Some(5), Columns::ALL);
+        let rerun = Rerun { g, which, opts, compare, jobs, output, plain, error_lines, columns };
         let line = rerun.line("postui", which, &|_, _| false);
         assert_eq!(line, "postui suite --compare exact");
     }
@@ -571,6 +597,7 @@ mod tests {
             output: output.as_deref(),
             plain: *plain,
             error_lines: None,
+            columns: Columns::default(),
         };
         let line = rerun.line("/s3/postui", which, &|_, text| text.contains("s3"));
         assert!(!line.contains("s3"), "{line}");
@@ -618,6 +645,7 @@ mod tests {
                 output: Some(Path::new("out/hunter22.txt")),
                 plain: false,
                 error_lines: None,
+                columns: Columns::default(),
             };
             rerun.command("postui").unwrap()
         };
@@ -658,9 +686,10 @@ mod tests {
             let args = [&["-p", root], args].concat();
             let Command::Suite { g, which, opts, compare, .. } = command(&args) else { panic!() };
             let (which, compare) = (&which, compare.as_deref());
+            let (g, opts, columns) = (&g, &opts, Columns::default());
             let (jobs, output, plain, error_lines) = (1, None, false, None);
             let rerun =
-                Rerun { g: &g, which, opts: &opts, compare, jobs, output, plain, error_lines };
+                Rerun { g, which, opts, compare, jobs, output, plain, error_lines, columns };
             rerun.command("postui").unwrap().replace(&format!(" -p {root}"), "")
         };
         for compare in [&[][..], &["--compare", "exact"]] {
@@ -703,8 +732,9 @@ mod tests {
             let args = [&["-p", root], args].concat();
             let Command::Suite { g, which, opts, compare, .. } = command(&args) else { panic!() };
             let (which, compare) = (&which, compare.as_deref());
+            let (g, opts, columns) = (&g, &opts, Columns::default());
             let (jobs, output, plain, error_lines) = (1, None, false, None);
-            Rerun { g: &g, which, opts: &opts, compare, jobs, output, plain, error_lines }
+            Rerun { g, which, opts, compare, jobs, output, plain, error_lines, columns }
                 .command("postui")
         };
         let stopped: &[&[&str]] = &[

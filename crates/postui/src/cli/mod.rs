@@ -28,8 +28,8 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 pub use run::{Filter, RunOpts, Shown};
-pub use suite::Which;
 pub use suite::compare::{CompareOpts, DETAILS_LIMIT, Details, Speed};
+pub use suite::{Columns, Which};
 
 /// The `--timeout` a send gets when none is given.
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -100,6 +100,8 @@ pub enum Command {
         /// `--error-lines`: how many lines of an error body go under a
         /// failed row, 0 for all of them; `None` when not given.
         error_lines: Option<usize>,
+        /// `--columns`: which columns a run of one side shows.
+        columns: Columns,
         /// `-i/--interactive`: pick the environment, space, selector options
         /// and jobs first.
         interactive: bool,
@@ -330,6 +332,7 @@ usage: postui suite [<name>...] [--space <space>]
                     [--var-a …]... [--var-b …]...
                     [--speed factor|diff|both|none]
                     [-j <n>] [-i] [--plain] [--error-lines <n>]
+                    [--columns <list>]
                     [-o <file>] [--timeout <secs>] [--show-secrets] [--json]
 
 Sends every request of the project (of one space, or only what is named) in
@@ -423,6 +426,11 @@ failed again, name them:
                             terminal; in plain text 10, and at most 1,000
                             characters); 0: all of it. --json ignores it, and
                             a compare run doesn't take it
+  --columns <list>          the columns to show beside each request's status
+                            and name: method, time, size and url, with commas
+                            between, or all, or none (default:
+                            method,time,size). --json ignores it, and a
+                            compare run doesn't take it
   -o, --output <file>       also write the report to <file>: the plain text,
                             or the JSON with --json
   --timeout <secs>          give up on a request if its response hasn't
@@ -592,7 +600,7 @@ const SPECS: [Spec; 13] = [
     Spec { name: "run",      flags: &["--project", "--json", "--env", "--select", "--var", "--show-secrets", "--timeout", "--jq", "--view", "--output", "--dry-run", "--include", "--verbose"], positional: Some(Positional::Request), usage: RUN_USAGE },
     Spec { name: "suite",    flags: &["--project", "--json", "--space", "--env", "--select", "--var", "--show-secrets", "--timeout", "--output", "--jobs", "--interactive", "--plain",
                                       "--against", "--compare", "--select-a", "--select-b", "--var-a", "--var-b", "--speed", "--details",
-                                      "--details-limit", "--error-lines"],                                                                                                                      positional: Some(Positional::Requests), usage: SUITE_USAGE },
+                                      "--details-limit", "--error-lines", "--columns"],                                                                                                         positional: Some(Positional::Requests), usage: SUITE_USAGE },
     Spec { name: "edit begin",  flags: &["--project", "--json", "--note"],                                                                                                                      positional: None,                      usage: EDIT_BEGIN_USAGE },
     Spec { name: "edit end",    flags: &["--project", "--json", "--force"],                                                                                                                     positional: None,                      usage: EDIT_END_USAGE },
     Spec { name: "edit status", flags: &["--project", "--json"],                                                                                                                                positional: None,                      usage: EDIT_STATUS_USAGE },
@@ -678,6 +686,7 @@ pub fn parse(args: &[OsString]) -> Result<Parsed, String> {
     // Only `run` and `suite` take these options, and only `suite` a compare
     // run's; the rest ignore the value.
     let (opts, compare) = sides(&options, run_opts(&options)?)?;
+    let columns = columns(options.columns.as_deref(), compare.is_some())?;
     let g = Global { project: options.project, json: options.json };
     let positional = |what: &str| {
         options.positional.first().cloned().ok_or(format!("{} needs a {what}", spec.name))
@@ -710,6 +719,7 @@ pub fn parse(args: &[OsString]) -> Result<Parsed, String> {
             }),
             opts,
             error_lines: error_lines(options.error_lines.as_deref(), compare.is_some())?,
+            columns: columns.unwrap_or_default(),
             compare,
             output: options.output.map(PathBuf::from),
             jobs: jobs(options.jobs.as_deref())?,
@@ -720,6 +730,7 @@ pub fn parse(args: &[OsString]) -> Result<Parsed, String> {
                 compare: options.compare.is_some(),
                 speed: options.speed.is_some(),
                 details: options.details.is_some(),
+                columns,
             },
         },
         "edit begin" => Command::EditBegin { g, note: options.note },
@@ -922,6 +933,17 @@ fn error_lines(given: Option<&str>, compare: bool) -> Result<Option<usize>, Stri
     })
 }
 
+/// `--columns`, read; `None` when not given. A `compare` run has columns of
+/// its own, so there it is a mistake (task #379).
+fn columns(given: Option<&str>, compare: bool) -> Result<Option<Columns>, String> {
+    let Some(list) = given else { return Ok(None) };
+    if compare {
+        return Err("--columns is for a run of one side, not a compare run".into());
+    }
+    let wrong = || format!("--columns takes method, time, size, url, all or none, not '{list}'");
+    Columns::parse(list).map(Some).ok_or_else(wrong)
+}
+
 /// Every option a command line can carry, before the command picks its own.
 #[derive(Default)]
 struct Options {
@@ -962,6 +984,7 @@ struct Options {
     into_project: bool,
     jobs: Option<String>,
     error_lines: Option<String>,
+    columns: Option<String>,
     plain: bool,
     interactive: bool,
 }
@@ -1109,6 +1132,7 @@ fn scan(spec: &Spec, args: &[&OsString]) -> Result<Options, String> {
             "--note" => &mut o.note,
             "--jobs" => &mut o.jobs,
             "--error-lines" => &mut o.error_lines,
+            "--columns" => &mut o.columns,
             _ => &mut o.name,
         };
         if slot.is_some() {
@@ -1187,6 +1211,7 @@ pub async fn run(cmd: Command, host: Host) -> ExitCode {
             jobs,
             plain,
             error_lines,
+            columns,
             interactive,
             typed,
         } => {
@@ -1204,18 +1229,18 @@ pub async fn run(cmd: Command, host: Host) -> ExitCode {
             // The picks replace what the command line gave, both sides' and
             // whether it is a compare run, and the run goes on from there as
             // if they had been given on it (spec §7; suite compare spec §13).
-            let (which, opts, jobs, compare) = if interactive {
+            let (which, opts, jobs, compare, columns) = if interactive {
                 let color = no_color.as_deref().is_none_or(str::is_empty);
                 let given = compare.as_deref();
                 match suite::pick(&g, &which, &opts, given, jobs, typed, color).await {
-                    Ok(suite::Picked::Run { which, opts, jobs, compare }) => {
-                        (which, opts, jobs, compare)
+                    Ok(suite::Picked::Run { which, opts, jobs, compare, columns }) => {
+                        (which, opts, jobs, compare, columns)
                     }
                     Ok(suite::Picked::Cancelled(code)) => return ExitCode::from(code),
                     Err(e) => return out::fail(&e, g.json),
                 }
             } else {
-                (*which, opts, jobs, compare)
+                (*which, opts, jobs, compare, columns)
             };
             let mode = suite::mode(g.json, plain, stdout_tty, term.as_deref(), no_color.as_deref());
             if interactive {
@@ -1229,6 +1254,7 @@ pub async fn run(cmd: Command, host: Host) -> ExitCode {
                     output,
                     plain,
                     error_lines,
+                    columns,
                 };
                 print_rerun(&rerun);
             }
@@ -1248,8 +1274,18 @@ pub async fn run(cmd: Command, host: Host) -> ExitCode {
             }
             if let suite::Mode::Live { color } = mode {
                 let output = output.as_deref();
-                return live_suite(&g, &which, &opts, output, jobs, error_lines, color, &host)
-                    .await;
+                return live_suite(
+                    &g,
+                    &which,
+                    &opts,
+                    output,
+                    jobs,
+                    error_lines,
+                    columns,
+                    color,
+                    &host,
+                )
+                .await;
             }
             // JSON, or the plain text: printed once at the end, as before
             // the live view (spec 2026-11-13 §4).
@@ -1258,6 +1294,7 @@ pub async fn run(cmd: Command, host: Host) -> ExitCode {
             match suite::suite(&g, &which, &opts, jobs, keep, watch, cancel).await {
                 Ok(suite::Finished { mut report, mask, .. }) => {
                     report.set_error_lines(error_lines);
+                    report.set_columns(columns);
                     print_report(report, &mask, g.json, output.as_deref())
                 }
                 Err(e) => out::fail(&e, g.json),
@@ -1352,10 +1389,12 @@ async fn live_suite(
     output: Option<&std::path::Path>,
     jobs: usize,
     error_lines: Option<usize>,
+    columns: Columns,
     color: bool,
     host: &Host,
 ) -> ExitCode {
-    let mut live = suite::Live::new(std::io::stdout(), color, terminal_size(), error_lines);
+    let out = std::io::stdout();
+    let mut live = suite::Live::new(out, color, terminal_size(), error_lines, columns);
     let cancel = ctrl_c_cancels().await;
     let stdin_tty = std::io::IsTerminal::is_terminal(&std::io::stdin());
     let keep = suite::keeps(stdin_tty);
@@ -1365,6 +1404,7 @@ async fn live_suite(
         Err(e) => return out::fail(&e, g.json),
     };
     done.report.set_error_lines(error_lines);
+    done.report.set_columns(columns);
     let note = live_output(&mut done.report, &done.mask, output);
     live.finish(&done.report, note);
     // It holds every result, error bodies and all, and the keys can show for
@@ -1375,7 +1415,7 @@ async fn live_suite(
     }
     let (settings, opts) = (done.settings.clone(), opts.clone());
     let output = output.map(Path::to_path_buf);
-    let again = suite::Again { settings, opts, jobs, error_lines, output, color };
+    let again = suite::Again { settings, opts, jobs, error_lines, columns, output, color };
     suite::follow(done, again, host).await
 }
 
@@ -1976,6 +2016,32 @@ mod tests {
         assert_eq!(err(&["-i", "--against", "v2", "--error-lines", "1"]), compare);
         let run = parsed(&["run", "a", "--error-lines", "1"]).unwrap_err();
         assert_eq!(run, "unknown option '--error-lines'");
+    }
+
+    /// Task #379: `--columns` is a list, `all` or `none`, all but the URL when
+    /// not given, and is refused with a compare run.
+    #[test]
+    fn suite_columns_flag() {
+        let columns = |more: &[&str]| match command(&[&["suite"], more].concat()) {
+            Command::Suite { columns, typed, .. } => (columns.to_string(), typed.columns.is_some()),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(columns(&[]), ("method,time,size".into(), false));
+        assert_eq!(columns(&["--columns", "url,method"]), ("method,url".into(), true));
+        assert_eq!(columns(&["--columns=method,time,size"]), ("method,time,size".into(), true));
+        assert_eq!(columns(&["-i", "--columns", "all", "--json"]), ("all".into(), true));
+        let err = |more: &[&str]| parsed(&[&["suite"], more].concat()).unwrap_err();
+        let wrong = "--columns takes method, time, size, url, all or none, not 'time,host'";
+        assert_eq!(err(&["--columns", "time,host"]), wrong);
+        assert_eq!(err(&["--columns"]), "--columns needs a value");
+        assert_eq!(err(&["--columns", "url", "--columns", "url"]), "--columns is given twice");
+        let compare = "--columns is for a run of one side, not a compare run";
+        assert_eq!(err(&["--compare", "exact", "--columns", "url"]), compare);
+        assert_eq!(err(&["-i", "--against", "v2", "--columns", "url"]), compare);
+        assert_eq!(
+            parsed(&["run", "a", "--columns", "url"]).unwrap_err(),
+            "unknown option '--columns'"
+        );
     }
 
     #[test]

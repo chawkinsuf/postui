@@ -8,6 +8,7 @@
 
 mod after;
 mod board;
+mod columns;
 pub(super) mod compare;
 mod excerpt;
 mod last;
@@ -43,6 +44,7 @@ use std::time::{Duration, Instant};
 use tokio::time::MissedTickBehavior;
 
 pub(super) use after::{Again, follow, follows, keeps};
+pub use columns::Columns;
 pub(super) use compare::{CompareLive, QuietCompare, compare_suite};
 pub(super) use last::Typed;
 pub(super) use live::{FileNote, Live};
@@ -132,6 +134,9 @@ pub struct SuiteReport {
     /// `--error-lines`, for the text.
     #[serde(skip)]
     error_lines: Option<usize>,
+    /// `--columns`, for the text.
+    #[serde(skip)]
+    columns: Columns,
 }
 
 /// One request's outcome. `status`, `ttfb_ms`, `elapsed_ms` and `size` are
@@ -614,6 +619,7 @@ async fn send_chosen(
         write_failed: false,
         cancelled,
         error_lines: None,
+        columns: Columns::default(),
     };
     Finished { plan, report, opened, mask: side.s.mask, settings, failed }
 }
@@ -623,6 +629,11 @@ impl SuiteReport {
     /// 0: all of them, `None`: the usual cut).
     pub fn set_error_lines(&mut self, lines: Option<usize>) {
         self.error_lines = lines;
+    }
+
+    /// Sets which columns the text shows (`--columns`).
+    pub fn set_columns(&mut self, columns: Columns) {
+        self.columns = columns;
     }
 
     /// 1 when any request failed to prepare or send, or its status or a
@@ -654,10 +665,10 @@ impl SuiteReport {
     }
 
     /// A heading (naming the jobs when more than one went at once), a row a
-    /// request (status, time, method, slug, URL, size) with why nothing
-    /// came back or which checks failed under it, then the start of a failed
-    /// status's body, the total row (#369), the totals, and where `-o` wrote
-    /// it.
+    /// request (status, time, method, slug, URL, size, those `--columns`
+    /// leaves out aside) with why nothing came back or which checks failed
+    /// under it, then the start of a failed status's body, the total row
+    /// (#369) if there are times, the totals, and where `-o` wrote it.
     pub fn text(&self) -> String {
         let mut out = format!(
             "suite  environment {}  {}",
@@ -673,29 +684,36 @@ impl SuiteReport {
             [r.under(), excerpt::plain(said, self.error_lines)].concat().join("\n")
         };
         let unders: Vec<String> = self.results.iter().map(under).collect();
+        let shows = self.columns;
+        // `[status, time, method, slug, URL, size]`, less what isn't shown.
+        let row = |cells: [String; 6]| -> Vec<String> {
+            let shown = [true, shows.time, shows.method, true, shows.url, shows.size];
+            cells.into_iter().zip(shown).filter(|(_, shown)| *shown).map(|(cell, _)| cell).collect()
+        };
         let mut rows: Vec<(Vec<String>, &str)> = self
             .results
             .iter()
             .zip(&unders)
             .map(|(r, under)| {
-                let cells = vec![
+                let cells = row([
                     r.status.map_or_else(|| "error".to_string(), |s| s.to_string()),
                     r.elapsed_ms.map_or_else(String::new, paint::ms),
                     r.method.map_or("", Method::as_str).to_string(),
                     r.request.clone(),
                     r.url.clone().unwrap_or_default(),
                     r.size.map_or_else(String::new, |n| count(n, "byte")),
-                ];
+                ]);
                 (cells, under.as_str())
             })
             .collect();
         let t = &self.totals;
         // The total row, after a blank line: the sum under the times, its
         // label where the rows have the slug, as in a compare run.
-        if t.passed > 0 {
+        if t.passed > 0 && shows.time {
+            let blank = String::new;
             let label = paint::total_label(t.passed, t.requests);
-            let row = vec![String::new(), paint::ms(t.passed_ms), String::new(), label];
-            rows.extend([(Vec::new(), ""), (row, "")]);
+            let total = row([blank(), paint::ms(t.passed_ms), blank(), label, blank(), blank()]);
+            rows.extend([(Vec::new(), ""), (total, "")]);
         }
         out.push_str(&table_under(&rows));
         out.push_str(&format!(
@@ -1057,6 +1075,7 @@ mod tests {
             write_failed: false,
             cancelled: false,
             error_lines: None,
+            columns: Columns::default(),
         };
         let mut results = vec![
             result("main/a", Some(200), Some(1400)),
@@ -1067,15 +1086,37 @@ mod tests {
         assert_eq!(
             report(results.clone()).text(),
             "suite  environment (none)  space (all)\n\
-             \x20 200    1400 ms  GET  main/a      http://x  1 byte\n\
-             \x20 500    300 ms   GET  main/b      http://x  1 byte\n\
-             \x20 error           GET  main/c      http://x\n\
+             \x20 200    1400 ms  GET  main/a      1 byte\n\
+             \x20 500    300 ms   GET  main/b      1 byte\n\
+             \x20 error           GET  main/c\n\
              \x20   refused\n\
-             \x20 200    52 ms    GET  main/d      http://x  1 byte\n\
+             \x20 200    52 ms    GET  main/d      1 byte\n\
              \n\
              \x20        1452 ms       total of 2\n\
              \n\
              4 requests, 2 passed, 2 failed, 2000 ms\n"
+        );
+        // #379: with the URL; and without the times, no total row.
+        let table = |columns: &str| {
+            let mut report = report(results.clone());
+            report.set_columns(Columns::parse(columns).unwrap());
+            let text = report.text();
+            let (_, table) = text.split_once('\n').unwrap();
+            table.split_once("\n\n4 requests").unwrap().0.to_string()
+        };
+        assert_eq!(
+            table("time,url"),
+            "  200    1400 ms  main/a      http://x\n\
+             \x20 500    300 ms   main/b      http://x\n\
+             \x20 error           main/c      http://x\n\
+             \x20   refused\n\
+             \x20 200    52 ms    main/d      http://x\n\
+             \n\
+             \x20        1452 ms  total of 2"
+        );
+        assert_eq!(
+            table("none"),
+            "  200    main/a\n  500    main/b\n  error  main/c\n    refused\n  200    main/d"
         );
         results.retain(SuiteResult::passed);
         let text = report(results).text();

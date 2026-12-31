@@ -206,11 +206,24 @@ added up, then a line with the counts and how long the whole run took:
 `total of 5` says how many requests are in the sum, and it is just `total`
 when every request passed. There is no total row when none did.
 
+`--columns` picks what the table shows beside each request's name and
+status: `method`, `time`, `size` and `url`, with commas between, or `all`, or
+`none`. Without it you get `method,time,size`, which leaves long names room:
+
+```sh
+postui suite --columns all          # the URL too
+postui suite --columns time         # only the time
+```
+
+The plain text and the file from `-o` have the same columns. Without `time`
+there is no total row. `--json` always has everything, and a compare run,
+which has columns of its own, doesn't take `--columns`.
+
 A request that failed on its status has the start of the response body under
 its row:
 
 ```
-  ✗ GET    Get invoice by ID  500    2 ms    71 B  http://127.0.0.1:8080/v1/invoices/7
+  ✗ GET    Get invoice by ID  500    2 ms    71 B
       {"error": "relation \"invoices_v2\" does not exist", "trace": "abc123"}
 ```
 
@@ -272,8 +285,8 @@ There are no keys after a compare run, a run you stopped, or one with
 `--jobs N` (or `-j N`) runs N requests at
 once; the default is one at a time. Requests that depend on each other
 (create, then delete) may race when more than one runs at once. `-i` opens
-a picker for the environment, space, selector options and jobs before the
-run. It starts from what the last `-i` run on the project used, and an
+a picker for the environment, space, selector options, jobs and columns
+before the run. It starts from what the last `-i` run on the project used, and an
 option given on the command line wins over that. The picks are kept in
 `.postui/suite.toml`; they never change the environment or selections the
 app has open, and a run without `-i` neither reads nor writes them. Esc or

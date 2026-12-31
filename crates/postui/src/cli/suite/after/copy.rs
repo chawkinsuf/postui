@@ -80,7 +80,7 @@ mod tests {
     use super::*;
     use crate::cli::checks::checked;
     use crate::cli::run::{RunOpts, Settings};
-    use crate::cli::suite::{Exchange, Keep, Quiet, SuiteResult, Which, suite};
+    use crate::cli::suite::{Columns, Exchange, Keep, Quiet, SuiteResult, Which, suite};
     use crate::http::{Failure, RawResponse};
     use postui_core::model::Method;
     use postui_core::prepare::SECRET_MASK;
@@ -137,6 +137,7 @@ mod tests {
             },
             jobs: 1,
             error_lines: None,
+            columns: Columns::default(),
             output: None,
             color: false,
         }
@@ -220,7 +221,8 @@ mod tests {
     #[test]
     fn several_failures_share_one_command() {
         let dir = project(URL);
-        let run = Again { jobs: 4, error_lines: Some(0), ..again(dir.path()) };
+        let columns = Columns::ALL;
+        let run = Again { jobs: 4, error_lines: Some(0), columns, ..again(dir.path()) };
         let root = run.settings.root.display();
         let failed = [answered(GET, 500, BODY.as_bytes()), answered(LIST, 404, b"none\n")];
         assert_eq!(
@@ -244,7 +246,7 @@ mod tests {
                  \n\
                  Run them again:\n\
                  postui suite {GET} {LIST} -p {root} --env dev --select region=east --jobs 4 \
-                 --error-lines 0 --plain"
+                 --error-lines 0 --columns all --plain"
             )
         );
     }

@@ -32,6 +32,10 @@ pub struct SuitePicks {
     /// default, and for an ordinary run (task #370).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub details: Option<String>,
+    /// An ordinary run's `--columns`, as the flag spells it; none for the
+    /// default, and for a compare run (task #379).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub columns: Option<String>,
     /// Side A, or an ordinary run's one side.
     pub a: SuiteSide,
     /// Side B, of a compare run.
@@ -89,6 +93,7 @@ mod tests {
             jobs: Some(3),
             speed: Some("both".into()),
             details: Some("list".into()),
+            columns: None,
             a: side("dev", &[("region", "east"), ("customer", "acme")]),
             b: Some(side("qa", &[("region", "west")])),
         }
@@ -116,7 +121,13 @@ mod tests {
         Project::write_suite_picks(dir.path(), &ordinary).unwrap();
         let text = read(&dir, SUITE_TOML).unwrap();
         assert_eq!(text, "jobs = 1\n\n[a]\nenvironment = \"dev\"\n\n[a.selections]\n");
-        assert_eq!(Project::read_suite_picks(dir.path()).unwrap(), Some(ordinary));
+        assert_eq!(Project::read_suite_picks(dir.path()).unwrap(), Some(ordinary.clone()));
+        // Task #379: its columns, when they aren't the usual ones.
+        let columns = SuitePicks { columns: Some("time,url".into()), ..ordinary };
+        Project::write_suite_picks(dir.path(), &columns).unwrap();
+        let text = read(&dir, SUITE_TOML).unwrap();
+        assert!(text.starts_with("jobs = 1\ncolumns = \"time,url\"\n\n[a]\n"), "{text}");
+        assert_eq!(Project::read_suite_picks(dir.path()).unwrap(), Some(columns));
     }
 
     /// The largest `jobs` the type holds is written and read back.

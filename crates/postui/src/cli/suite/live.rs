@@ -15,10 +15,10 @@ use super::board::Board;
 use super::excerpt::LIVE_LINES;
 use super::outline::Line;
 use super::paint::{
-    Badge, RowState, Seg, Tone, band_row, fit, header, line_row, name_column, paint, progress,
+    Badge, Layout, RowState, Seg, Tone, band_row, fit, header, line_row, paint, progress,
     total_row, totals, under,
 };
-use super::{Plan, SuiteReport, SuiteResult, Watch};
+use super::{Columns, Plan, SuiteReport, SuiteResult, Watch};
 use crossterm::cursor::{Hide, MoveToNextLine, MoveToPreviousLine, Show};
 use crossterm::queue;
 use crossterm::terminal::{Clear, ClearType};
@@ -28,7 +28,7 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 /// [`line_row`] or [`band_row`].
-type RowShape = fn(&Line, Option<&RowState>, usize, Instant, usize) -> Vec<Seg>;
+type RowShape = fn(&Line, Option<&RowState>, Layout, Instant, usize) -> Vec<Seg>;
 
 /// What the finish says of `-o`'s file.
 pub(in crate::cli) enum FileNote {
@@ -50,7 +50,9 @@ pub(in crate::cli) struct Live<W: Write> {
     /// How many rows of an error body go under its row; 0 is all of it.
     error_lines: usize,
     board: Board,
-    name_col: usize,
+    /// The same for the whole table: the names' width is of the list and the
+    /// terminal as they were at the start.
+    layout: Layout,
     total: usize,
     /// When the run began, for the progress line's wall time.
     began: Instant,
@@ -67,11 +69,13 @@ pub(in crate::cli) struct Live<W: Write> {
 
 impl<W: Write> Live<W> {
     /// `error_lines` is `--error-lines` as given; `None` is the usual few.
+    /// `columns` is `--columns`.
     pub(in crate::cli) fn new(
         out: W,
         color: bool,
         size: Box<dyn Fn() -> (u16, u16)>,
         error_lines: Option<usize>,
+        columns: Columns,
     ) -> Live<W> {
         Live {
             out,
@@ -79,7 +83,7 @@ impl<W: Write> Live<W> {
             size,
             error_lines: error_lines.unwrap_or(LIVE_LINES),
             board: Board::new(Vec::new()),
-            name_col: 0,
+            layout: Layout { columns, name: 0 },
             total: 0,
             began: Instant::now(),
             frame: 0,
@@ -140,7 +144,7 @@ impl<W: Write> Live<W> {
             report.totals.passed,
             self.total,
             self.last_depth(),
-            self.name_col,
+            self.layout,
         );
         let end: Vec<Vec<Seg>> = total.into_iter().chain([end]).collect();
         self.redraw(Some(&end));
@@ -171,7 +175,7 @@ impl<W: Write> Live<W> {
             Line::Request { index, .. } => Some(self.board.state(*index)),
             Line::Space { .. } | Line::Folder { .. } => None,
         };
-        shape(line, state, self.name_col, now, self.frame)
+        shape(line, state, self.layout, now, self.frame)
     }
 
     /// Wipes the band, prints the lines that just became final, whole and
@@ -320,7 +324,8 @@ impl<W: Write> Watch for Live<W> {
     /// The header and a blank line, and the cursor hidden for the run.
     fn begin(&mut self, plan: &Plan) {
         self.board = Board::new(plan.lines.clone());
-        self.name_col = name_column(&plan.lines);
+        let cols = usize::from((self.size)().0);
+        self.layout = Layout::new(self.layout.columns, &plan.lines, cols);
         self.total = plan.total;
         self.began = Instant::now();
         let mut buf = Vec::new();
@@ -421,6 +426,33 @@ mod tests {
         }
     }
 
+    /// #379: a name longer than a URL would leave it room for is whole when
+    /// the terminal has the room, and cut to it when not, so the row stays on
+    /// one line.
+    #[test]
+    fn a_long_name_gets_the_room_the_url_had() {
+        let shown = |columns: Columns, cols: u16| {
+            let mut live =
+                Live::new(Vec::new(), false, Box::new(move || (cols, 24)), None, columns);
+            let mut plan = plan(1, 1);
+            let Line::Request { name, .. } = &mut plan.lines[1] else { unreachable!() };
+            *name = "List the invoices of one customer, newest first".into();
+            live.begin(&plan);
+            live.finished(0, &ok(0));
+            live.finals[1].clone()
+        };
+        let (usual, all) = (Columns::default(), Columns::ALL);
+        let whole =
+            "  ✓ GET    List the invoices of one customer, newest first  200  120 ms   512 B";
+        assert_eq!(shown(usual, 200), whole);
+        assert_eq!(shown(usual, 79), whole);
+        let cut = "  ✓ GET    List the invoices of one custom…  200  120 ms   512 B";
+        assert_eq!(shown(usual, 64), cut);
+        let with_url =
+            "  ✓ GET    List the invoices of one custom…  200  120 ms   512 B  http://x/0";
+        assert_eq!(shown(all, 200), with_url);
+    }
+
     /// Suite checks spec §2.3: a row that failed a check is printed for
     /// good with its URL, then each failure under it.
     #[test]
@@ -449,7 +481,7 @@ mod tests {
         let shown = |body: &str, cols: u16, error_lines: Option<usize>| {
             let mut out = Vec::new();
             let size = Box::new(move || (cols, 24));
-            let mut live = Live::new(&mut out, false, size, error_lines);
+            let mut live = Live::new(&mut out, false, size, error_lines, Columns::ALL);
             live.begin(&plan(1, 1));
             live.started(0, Some("http://x/0"));
             let failed = SuiteResult {
@@ -499,11 +531,13 @@ mod tests {
             write_failed: false,
             cancelled,
             error_lines: None,
+            columns: Columns::ALL,
         }
     }
 
+    /// With every column.
     fn live(out: &mut Vec<u8>, color: bool, cols: u16, rows: u16) -> Live<&mut Vec<u8>> {
-        Live::new(out, color, Box::new(move || (cols, rows)), None)
+        Live::new(out, color, Box::new(move || (cols, rows)), None, Columns::ALL)
     }
 
     /// The finals line of request `index` that passed, as `ok` gives it.
@@ -869,7 +903,8 @@ mod tests {
         for sent in [&[2, 5, 7][..], &[5]] {
             for (rows, stopped) in (4..30).flat_map(|rows| [(rows, false), (rows, true)]) {
                 let mut now = old.clone();
-                let mut live = Live::new(Vec::new(), false, Box::new(move || (60, rows)), None);
+                let size = Box::new(move || (60, rows));
+                let mut live = Live::new(Vec::new(), false, size, None, Columns::ALL);
                 live.begin(&plan(old.len(), 1));
                 let kept = |i: usize| (!sent.contains(&i)).then(|| old[i].clone());
                 live.already((0..old.len()).map(kept).collect());

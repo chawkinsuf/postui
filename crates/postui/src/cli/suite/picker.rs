@@ -14,7 +14,7 @@
 //! side's options as `--against`, `--compare` and the one-side flags would
 //! give them. A Speed row is then `--speed` (task #355), and a Details
 //! row, the last, `--details` (task #370). At `off` the form is the one
-//! above.
+//! above, with a Columns row, `--columns` (task #379).
 //!
 //! With requests named on the command line, the Space row is one that says
 //! how many ([`Form::only`], task #366).
@@ -23,7 +23,7 @@ use super::compare::{CompareOpts, DETAILS_LIMIT, Details, Speed, on_side};
 use super::last::{self, Start, Typed};
 use super::live::{put, wipe};
 use super::paint::{Seg, Tone, fit, pad_right, paint, printable, width};
-use super::{Which, chosen, space_named};
+use super::{Columns, Which, chosen, space_named};
 use crate::cli::read::{displayed, match_env, no_such_space};
 use crate::cli::run::{RunOpts, Session, session};
 use crate::cli::{CliError, Global};
@@ -169,6 +169,8 @@ enum Kind {
     Speed,
     /// The last row, there only while Compare is on.
     Details,
+    /// There only while Compare is off.
+    Columns,
 }
 
 /// One side's value on a row: what it steps through and which one shows.
@@ -300,6 +302,18 @@ impl Row {
         let values = Details::offered(strictness).map(|d| d.as_str().to_string()).collect();
         Row::plain("Details", Kind::Details, values, at)
     }
+
+    /// The Columns row, at `columns`: the usual ones and all, then `columns`
+    /// if they are others (#379).
+    fn columns(columns: Columns) -> Row {
+        let mut values = vec![Columns::default(), Columns::ALL];
+        if !values.contains(&columns) {
+            values.push(columns);
+        }
+        let at = values.iter().position(|c| *c == columns).unwrap_or(0);
+        let values = values.iter().map(Columns::to_string).collect();
+        Row::plain("Columns", Kind::Columns, values, at)
+    }
 }
 
 /// The picker's model: rows, the cursor, the side it is on and each side's
@@ -320,6 +334,9 @@ pub(super) struct Form {
     /// The `--details` the form was given: where the Details row starts,
     /// also when Compare is turned on.
     details: Details,
+    /// Where the Columns row starts, also when Compare is turned off; none
+    /// before [`Form::offer_columns`].
+    columns: Option<Columns>,
     /// How many requests the command line named, if it named any.
     named: Option<usize>,
     rows: Vec<Row>,
@@ -413,6 +430,7 @@ impl Form {
             against,
             speed,
             details,
+            columns: None,
             named: None,
             rows,
             cursor,
@@ -429,6 +447,21 @@ impl Form {
         self.named = Some(n);
         self.rows[SPACE_ROW] = Row::plain("Requests", Kind::Space, vec![format!("{n} named")], 0);
         self.cursor = SPACE_ROW + 1;
+    }
+
+    /// Offers `--columns`, starting at `columns`.
+    fn offer_columns(&mut self, columns: Columns) {
+        self.columns = Some(columns);
+        if !self.on() {
+            self.rows.push(Row::columns(columns));
+        }
+    }
+
+    /// The Columns row's value, or without the row what it would start at.
+    fn columns(&self) -> Columns {
+        let row = self.rows.iter().find(|row| row.kind == Kind::Columns);
+        let shown = row.and_then(|row| Columns::parse(row.cells[0].as_ref()?.value()));
+        shown.or(self.columns).unwrap_or_default()
     }
 
     /// Side A's value on one-value row `row`.
@@ -523,7 +556,7 @@ impl Form {
         self.rows.splice(first..last, rows);
     }
 
-    /// The At once row: the last, or with Compare on the one above Speed.
+    /// The At once row: the one above Columns, or with Compare on above Speed.
     fn jobs_row(&self) -> usize {
         let last = self.rows.len() - 1;
         self.rows.iter().position(|row| row.kind == Kind::Jobs).unwrap_or(last)
@@ -621,14 +654,18 @@ impl Form {
     /// side A's environment, or `--against`'s, with side A's picks and the
     /// `--select-b`s over them (spec §13), and the Speed and Details rows
     /// are listed, last, where the form started them (#355, task #353).
-    /// Off, side B and those two rows are dropped. Either way the side goes
-    /// back to both, where the form opens.
+    /// Off, side B and those two rows are dropped, and the Columns row, which
+    /// a compare run can't have, is back where the form started it. Either
+    /// way the side goes back to both, where the form opens.
     fn turn(&mut self, on: bool) {
         self.focus = Focus::Both;
-        self.rows.retain(|row| !matches!(row.kind, Kind::Speed | Kind::Details));
+        let one_kind = |row: &Row| matches!(row.kind, Kind::Speed | Kind::Details | Kind::Columns);
+        self.rows.retain(|row| !one_kind(row));
         if let Some(strictness) = self.strictness() {
             self.rows.push(Row::speed(self.speed));
             self.rows.push(Row::details(self.details, strictness));
+        } else if let Some(columns) = self.columns {
+            self.rows.push(Row::columns(columns));
         }
         if let Some(env) = self.env_row() {
             let against = self.against;
@@ -849,7 +886,13 @@ pub(in crate::cli) enum Picked {
     /// Run with these, as if given on the command line: side A's options,
     /// and side B's with the strictness for a compare run. Boxed, as
     /// `Command::Suite`'s is, for clippy's `large_enum_variant`.
-    Run { which: Which, opts: RunOpts, jobs: usize, compare: Option<Box<CompareOpts>> },
+    Run {
+        which: Which,
+        opts: RunOpts,
+        jobs: usize,
+        compare: Option<Box<CompareOpts>>,
+        columns: Columns,
+    },
     /// Nothing is sent: the exit status (1 for Esc or `q`, 130 for Ctrl+C).
     Cancelled(u8),
 }
@@ -954,7 +997,8 @@ fn form_of(
         check(&starts.b.env, &given.b).map_err(|e| on_side("B", e))?;
     }
     let (space, compare) = (start.space.as_deref(), start.compare.as_ref());
-    let form = Form::new(catalog, space, &start.opts, compare, start.jobs)?;
+    let mut form = Form::new(catalog, space, &start.opts, compare, start.jobs)?;
+    form.offer_columns(start.columns);
     Ok(Opened { form, start, root, s })
 }
 
@@ -1015,8 +1059,9 @@ fn keep(
     opts: &RunOpts,
     jobs: usize,
     compare: Option<&CompareOpts>,
+    columns: Columns,
 ) -> Option<String> {
-    let picks = last::remembered(space, opts, jobs, compare);
+    let picks = last::remembered(space, opts, jobs, compare, columns);
     let written = Project::write_suite_picks(root, &picks);
     written.err().map(|e| format!("the settings were not kept for the next -i: {e}"))
 }
@@ -1081,10 +1126,12 @@ pub(in crate::cli) async fn pick(
         Done::Run => {
             let (space, opts, jobs, compare) = form.picks(&start.opts, start.compare.as_ref());
             let (which, space) = sent(which, space, &start);
-            if let Some(warning) = keep(&root, space.as_deref(), &opts, jobs, compare.as_ref()) {
+            let columns = form.columns();
+            let warning = keep(&root, space.as_deref(), &opts, jobs, compare.as_ref(), columns);
+            if let Some(warning) = warning {
                 crate::cli_out::print_err(&format!("postui: warning: {warning}\n"));
             }
-            Picked::Run { which, opts, jobs, compare: compare.map(Box::new) }
+            Picked::Run { which, opts, jobs, compare: compare.map(Box::new), columns }
         }
         Done::Cancel => Picked::Cancelled(1),
         Done::Interrupt => Picked::Cancelled(super::INTERRUPTED),
@@ -2643,6 +2690,7 @@ mod tests {
             jobs: Some(3),
             speed: Some("diff".into()),
             details: None,
+            columns: None,
             a: side_of("dev", &[("customer", "acme"), ("locale", "fr")]),
             b: Some(side_of("prod", &[("region", "eu"), ("locale", "en")])),
         };
@@ -2831,6 +2879,7 @@ mod tests {
             jobs: Some(1),
             speed: None,
             details: None,
+            columns: None,
             a: side_of("v1", &[("region", "west")]),
             b: Some(side_of("v2", &[("region", "south")])),
         };
@@ -2892,7 +2941,8 @@ mod tests {
         to(&mut form, "Details");
         form.press(Key::Left);
         let (space, a, jobs, compare) = form.picks(&start.opts, start.compare.as_ref());
-        assert_eq!(keep(&root, space.as_deref(), &a, jobs, compare.as_ref()), None);
+        let kept = keep(&root, space.as_deref(), &a, jobs, compare.as_ref(), form.columns());
+        assert_eq!(kept, None);
         assert_eq!(
             std::fs::read_to_string(dir.path().join(".postui/suite.toml")).unwrap(),
             "compare = \"shape\"\nspace = \"admin\"\njobs = 2\ndetails = \"none\"\n\n[a]\n\
@@ -2907,6 +2957,52 @@ mod tests {
         assert_eq!(values(&next, "customer"), pair_of("–", "acme"));
         assert_eq!(value(&next, "At once"), "2");
         assert_eq!(value(&next, "Details"), "none");
+    }
+
+    /// Task #379: the Columns row is below At once while Compare is off. It
+    /// steps through the usual columns and all, and what it started at if
+    /// that is another list; what it had is where the next form starts it. A
+    /// compare run can't have it: the row goes, and is back where it started
+    /// when Compare goes off.
+    #[test]
+    fn the_columns_row_is_there_while_compare_is_off() {
+        let dir = tempfile::tempdir().unwrap();
+        shop(dir.path());
+        let g = Global { project: Some(dir.path().to_str().unwrap().into()), json: false };
+        let given = opts(None, &[]);
+        let open = |columns: Option<&str>| {
+            let columns = columns.map(|columns| Columns::parse(columns).unwrap());
+            form_of(&g, None, &given, None, 1, Typed { columns, ..Typed::default() }).unwrap()
+        };
+        let last_rows = |form: &Form| -> Vec<String> {
+            form.rows.iter().rev().take(2).map(|row| row.label.clone()).collect()
+        };
+
+        let Opened { mut form, start, root, .. } = open(None);
+        assert_eq!(last_rows(&form), ["Columns", "At once"]);
+        assert_eq!(value(&form, "Columns"), "method,time,size");
+        to(&mut form, "Columns");
+        form.press(Key::Right);
+        assert_eq!((value(&form, "Columns").as_str(), form.columns()), ("all", Columns::ALL));
+        let (space, a, jobs, compare) = form.picks(&start.opts, start.compare.as_ref());
+        let kept = keep(&root, space.as_deref(), &a, jobs, compare.as_ref(), form.columns());
+        assert_eq!(kept, None);
+        assert_eq!(value(&open(None).form, "Columns"), "all");
+
+        let mut form = open(Some("url,time")).form;
+        let mut stepped = Vec::new();
+        to(&mut form, "Columns");
+        for _ in 0..4 {
+            stepped.push(value(&form, "Columns"));
+            form.press(Key::Right);
+        }
+        assert_eq!(stepped, ["time,url", "method,time,size", "all", "time,url"]);
+        to(&mut form, "Compare");
+        form.press(Key::Right);
+        assert_eq!(last_rows(&form), ["Details", "Speed"]);
+        form.press(Key::Left);
+        assert_eq!(last_rows(&form), ["Columns", "At once"]);
+        assert_eq!(value(&form, "Columns"), "time,url");
     }
 
     /// Task #366: with requests named, the form says how many in the Space
@@ -2949,6 +3045,7 @@ mod tests {
             output: None,
             plain: false,
             error_lines: None,
+            columns: Columns::default(),
         };
         let line = rerun.command("postui").unwrap();
         assert!(line.contains("suite main/a main/a -p "), "{line}");
@@ -3055,6 +3152,7 @@ mod tests {
                 output: None,
                 plain: false,
                 error_lines: None,
+                columns: Columns::default(),
             };
             let line = rerun.command("postui").unwrap();
             let Command::Suite {
@@ -3092,7 +3190,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         // The local folder's name is taken by a file.
         std::fs::write(dir.path().join(".postui"), "").unwrap();
-        let warning = keep(dir.path(), None, &opts(None, &[]), 1, None).unwrap();
+        let columns = Columns::default();
+        let warning = keep(dir.path(), None, &opts(None, &[]), 1, None, columns).unwrap();
         assert!(
             warning.starts_with("the settings were not kept for the next -i: ")
                 && warning.contains(".postui/suite.toml"),
