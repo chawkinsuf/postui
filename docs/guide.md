@@ -254,7 +254,8 @@ the old ones' place. When a request you sent again has scrolled off the
 screen, or the terminal has another size, the whole table prints again below
 instead. It does too when something else had the terminal since: the shell,
 after `Ctrl+Z`, or postui, opened with `o`. Either way the last table is
-complete, to copy. The time on its last line stays that of the first run. A
+complete, to copy, and a secret you added since is masked in all of it. The
+time on its last line stays that of the first run. A
 file from `-o` is written again too, with the latest result of every request.
 A pipe or a device, such as `/dev/stdout`, gets the first report only, and
 then a resend always prints a new table.

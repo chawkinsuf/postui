@@ -292,8 +292,8 @@ Ctrl+C and Ctrl+Z are signals, as in any command. (mine)
 *2026-12-31, task #375.* An ordinary run no longer echoes what is typed while
 it goes, when stdin is a terminal: an Enter moved the list, which a resend
 then draws over (triage spec 2026-12-30, T12). What was typed is still there
-for the shell after a run that ends without the line of keys. A compare run
-echoes it as before. (mine)
+for the shell after a run that ends without the line of keys. After Ctrl+Z the
+shell has the echo back, until `fg`. A compare run echoes it as before. (mine)
 
 ## 6. `--jobs`, and what plain and JSON gain
 

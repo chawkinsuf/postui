@@ -6,29 +6,79 @@
 
 use crate::theme::osc::{QUERY_DEADLINE, RawStdin, drain_until_da1_fence};
 use futures::future::FutureExt;
-use rustix::process::getpgrp;
+use rustix::process::{Signal, getpgrp};
 use rustix::termios::{LocalModes, OptionalActions, Termios, tcgetattr, tcgetpgrp, tcsetattr};
 use std::io::{Write, stdin};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
-use tokio::signal::unix::{Signal, SignalKind, signal};
+use tokio::signal::unix::{self as tokio_signal, SignalKind};
 
 /// The terminal kept to postui, from [`Hold::take`] until it is dropped:
 /// what is typed isn't echoed, and an Enter or a Ctrl+R moves nothing. Ctrl+C
 /// and Ctrl+Z are signals still. Raw mode can come and go meanwhile.
 pub(in crate::cli) struct Hold {
-    /// The terminal's modes before, while they are changed.
-    before: Option<Termios>,
+    modes: Arc<Mutex<Modes>>,
     /// A new size, after which the terminal may have laid its lines out
     /// again; and going on after a stop, in which the shell had the terminal.
-    signals: Vec<Signal>,
+    signals: Vec<tokio_signal::Signal>,
     /// Something else had the terminal since [`Hold::place`] was last asked.
     lent: bool,
+}
+
+/// The terminal's modes before postui changed them, while they are changed.
+#[derive(Default)]
+struct Modes(Option<Termios>);
+
+impl Modes {
+    /// Those it has now, while it is postui's. A job in the background is
+    /// stopped if it sets them.
+    fn now() -> Option<Termios> {
+        is_ours().then(|| tcgetattr(stdin()).ok()).flatten()
+    }
+
+    /// Gives the terminal the modes `to`, and says whether it did.
+    fn change(&mut self, to: &Termios) -> bool {
+        let Some(before) = Modes::now() else { return false };
+        let changed = tcsetattr(stdin(), OptionalActions::Now, to).is_ok();
+        if changed {
+            self.0 = Some(before);
+        }
+        changed
+    }
+
+    /// Gives the terminal its modes back, and returns those it had. A shell
+    /// that already has the terminal, as when the script that runs postui
+    /// stopped first, may have set its own: those stay.
+    fn give_back(&mut self) -> Option<Termios> {
+        let before = self.0.take()?;
+        let now = tcgetattr(stdin()).ok()?;
+        let left_quiet = quieted(&before).is_some_and(|quiet| same(&quiet, &now));
+        if !is_ours() && !left_quiet {
+            return None;
+        }
+        unstopped(|| tcsetattr(stdin(), OptionalActions::Now, &before)).ok()?;
+        Some(now)
+    }
+
+    /// Has `signal` stop or end postui, the terminal as it was before. If
+    /// postui goes on after that, the terminal is as it is now again, unless
+    /// postui goes on in the background.
+    fn stand_aside(&mut self, signal: Signal) {
+        let held = self.give_back();
+        by_default(signal);
+        if let Some(held) = held {
+            self.change(&held);
+        }
+    }
 }
 
 impl Hold {
     /// From now on, which must be in the runtime.
     pub(in crate::cli) fn take() -> Hold {
         let mut hold = Hold::listen();
+        for signal in [Signal::TSTP, Signal::TERM, Signal::HUP, Signal::QUIT] {
+            hold.stand_aside_for(signal);
+        }
         hold.quiet();
         hold
     }
@@ -36,16 +86,31 @@ impl Hold {
     /// Without a change to the terminal's modes. A signal it can't listen for
     /// goes unnoticed.
     fn listen() -> Hold {
-        let resumed = SignalKind::from_raw(rustix::process::Signal::CONT.as_raw());
-        let kinds = [SignalKind::window_change(), resumed];
-        let signals = kinds.into_iter().filter_map(|kind| signal(kind).ok()).collect();
-        Hold { before: None, signals, lent: false }
+        let kinds = [SignalKind::window_change(), kind(Signal::CONT)];
+        let signals = kinds.into_iter().filter_map(|kind| tokio_signal::signal(kind).ok());
+        Hold { modes: Arc::default(), signals: signals.collect(), lent: false }
+    }
+
+    /// Has `signal`, which stops or ends postui, do so only once the terminal
+    /// is given back: not every shell puts its modes right after a job. One
+    /// that postui was started to ignore, as `nohup` does, stays ignored.
+    fn stand_aside_for(&self, signal: Signal) {
+        if is_ignored(signal) {
+            return;
+        }
+        let Ok(mut sent) = tokio_signal::signal(kind(signal)) else { return };
+        let modes = Arc::clone(&self.modes);
+        tokio::spawn(async move {
+            while sent.recv().await.is_some() {
+                locked(&modes).stand_aside(signal);
+            }
+        });
     }
 
     /// Lets something else have the terminal, as it was before.
     pub(super) fn lend(&mut self) {
         self.lent = true;
-        self.give_back();
+        locked(&self.modes).give_back();
     }
 
     /// How many lines of the screen are over the cursor's, when nothing but
@@ -76,32 +141,82 @@ impl Hold {
         std::mem::take(&mut self.lent)
     }
 
-    /// Has the terminal echo nothing that is typed. It stays as it is while
-    /// it is another job's, the shell's say, and so isn't postui's alone.
+    /// Has the terminal echo nothing that is typed. While it is another job's
+    /// it stays as it is, and so isn't postui's alone.
     fn quiet(&mut self) {
-        let Some(modes) = is_ours().then(|| tcgetattr(stdin()).ok()).flatten() else {
+        let mut modes = locked(&self.modes);
+        let quiet = |now: Termios| quieted(&now).is_none_or(|quiet| modes.change(&quiet));
+        if !Modes::now().is_some_and(quiet) {
             self.lent = true;
-            return;
-        };
-        let Some(quiet) = quieted(&modes) else { return };
-        match tcsetattr(stdin(), OptionalActions::Now, &quiet) {
-            Ok(()) => self.before = Some(modes),
-            Err(_) => self.lent = true,
-        }
-    }
-
-    fn give_back(&mut self) {
-        // A job in the background that sets the modes is stopped for it.
-        if let Some(before) = self.before.take().filter(|_| is_ours()) {
-            let _ = tcsetattr(stdin(), OptionalActions::Now, &before);
         }
     }
 }
 
 impl Drop for Hold {
     fn drop(&mut self) {
-        self.give_back();
+        locked(&self.modes).give_back();
     }
+}
+
+fn locked(modes: &Mutex<Modes>) -> MutexGuard<'_, Modes> {
+    modes.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn kind(signal: Signal) -> SignalKind {
+    SignalKind::from_raw(signal.as_raw())
+}
+
+/// Has `signal` do what it does to a program that doesn't listen for it: it
+/// ends postui, or stops it, and this returns once postui goes on. Not
+/// `SIGSTOP`, which would stop postui also where no shell is there to have it
+/// go on.
+fn by_default(signal: Signal) {
+    let signal = signal.as_raw();
+    // SAFETY: zeroes are a `sigaction` with no flag and an empty mask, and
+    // both are there until the calls return. What is put back is what was
+    // there.
+    unsafe {
+        let mut default: libc::sigaction = std::mem::zeroed();
+        default.sa_sigaction = libc::SIG_DFL;
+        let mut ours: libc::sigaction = std::mem::zeroed();
+        if libc::sigaction(signal, &default, &mut ours) == 0 {
+            libc::raise(signal);
+            libc::sigaction(signal, &ours, std::ptr::null_mut());
+        }
+    }
+}
+
+fn is_ignored(signal: Signal) -> bool {
+    // SAFETY: as in `by_default`; without a new action it only reads.
+    unsafe {
+        let mut now: libc::sigaction = std::mem::zeroed();
+        libc::sigaction(signal.as_raw(), std::ptr::null(), &mut now) == 0
+            && now.sa_sigaction == libc::SIG_IGN
+    }
+}
+
+/// `set`, which sets the terminal's modes, without the stop that a job in the
+/// background gets for it.
+fn unstopped<T>(set: impl FnOnce() -> T) -> T {
+    // SAFETY: zeroes are a set of signals, which `sigemptyset` makes an empty
+    // one, and both are there until the calls return. Only this thread's mask
+    // changes, and it is put back.
+    unsafe {
+        let mut stop: libc::sigset_t = std::mem::zeroed();
+        let mut mask: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut stop);
+        libc::sigaddset(&mut stop, libc::SIGTTOU);
+        libc::pthread_sigmask(libc::SIG_BLOCK, &stop, &mut mask);
+        let done = set();
+        libc::pthread_sigmask(libc::SIG_SETMASK, &mask, std::ptr::null_mut());
+        done
+    }
+}
+
+/// Whether two of the terminal's modes are the same but for its keys.
+fn same(a: &Termios, b: &Termios) -> bool {
+    let modes = |t: &Termios| (t.input_modes, t.output_modes, t.control_modes, t.local_modes);
+    modes(a) == modes(b)
 }
 
 /// Whether postui is the job that the terminal is for now.
@@ -133,7 +248,7 @@ fn lines_over(said: &[u8]) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustix::process::{Signal as Sent, getpid, kill_process};
+    use rustix::process::{getpid, kill_process};
     use std::time::Duration;
 
     /// Triage spec T12: a new size counts even if the size is the old one
@@ -142,7 +257,7 @@ mod tests {
     async fn a_signal_is_noticed_once() {
         let mut hold = Hold::listen();
         assert!(!hold.was_lent());
-        for sent in [Sent::WINCH, Sent::CONT] {
+        for sent in [Signal::WINCH, Signal::CONT] {
             kill_process(getpid(), sent).unwrap();
             let began = Instant::now();
             while !hold.was_lent() {

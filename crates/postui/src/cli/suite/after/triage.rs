@@ -46,7 +46,7 @@ pub(super) struct Triage {
     /// that says why it couldn't be: then the status is 1 (triage spec F3).
     file: Result<Option<PathBuf>, String>,
     /// The rows of `report` with another result than the table on the screen
-    /// has.
+    /// has, or that `mask` may hide more of.
     changed: Vec<usize>,
     /// Whether a resend had a result for any of them.
     landed: bool,
@@ -213,7 +213,12 @@ impl Triage {
     fn opened(&mut self, slugs: &[String]) -> Result<Option<Ready>, CliError> {
         let mut s = session(&self.again.global(), &self.again.opts())?;
         // The resend hides both too: its `--var`s are still the run's.
-        self.mask = Mask::both(&self.mask, &s.mask);
+        let mask = Mask::both(&self.mask, &s.mask);
+        if mask != self.mask {
+            // Any row may show what is a secret only now.
+            self.changed.extend(0..self.report.results.len());
+            self.mask = mask;
+        }
         s.mask = self.mask.clone();
         let (names, gone) = still_there(&s, slugs);
         // No name at all would be the whole project.
@@ -315,8 +320,8 @@ impl Triage {
 
     /// The whole run as it stands, for the table, and what became of `-o`'s
     /// file, which is written again if the table has another result than the
-    /// last time (triage spec F1, F2). The caller prints it: no row counts as
-    /// changed after this.
+    /// last time, or hides more (triage spec F1, F2). The caller prints it: no
+    /// row counts as changed after this.
     pub(super) fn whole(&mut self) -> (SuiteReport, FileNote) {
         let changed = !std::mem::take(&mut self.changed).is_empty();
         self.landed = false;

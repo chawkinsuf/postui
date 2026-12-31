@@ -166,23 +166,23 @@ of it stands inside it.
 |---|------|------|
 | T1 | A resend with `r`, and leaving the results view (`esc`, `q`, ctrl+c) after a resend there that landed, brings the row and the lines under it up to date | you |
 | T2 | With it go the total row, the counts and the ` OK ` or ` FAIL ` | mine |
-| T3 | Every row to redraw is still on the screen, whole (T11), and only postui has written on the terminal since the table was printed (T12): the table is redrawn in place from the first of them down. What is above isn't touched | mine |
+| T3 | Every row to redraw is still on the screen, whole (T11), and only postui has written on the terminal since the table was printed (T12): the table is redrawn in place from the first of them down. What is above isn't touched. Every row is one to redraw once there is a secret to hide that wasn't one before (T10) | mine |
 | T4 | Otherwise the whole table prints again below, its header included, and what was there stays in the scrollback as it was. Never some in place and some below | printing the whole table: you; the rest: mine |
 | T5 | While `r` runs, either way, the rows being sent show their progress as in any live run, and the others have the results they had. While the rows left don't fit on the screen, only those being sent show, under their headers, with `… N more` for the rest: what passed between two failures doesn't hold the second one back from `--jobs` (review round 1). From the view the table is printed once, finished | mine |
 | T6 | A request a stopped resend didn't finish has its earlier result in the table, and the badge is ` OK ` or ` FAIL `, not ` CANCELLED ` | mine |
 | T7 | Nothing landed in the view: the screen stays as it was | mine |
 | T8 | A request deleted since the run keeps its row, with `no request "…"`. With only such requests to send nothing is sent, so the table stays and the note says why | mine |
 | T9 | The counts and the total row are of all the rows shown. The time on the totals line stays the first run's, how long the whole run took: a resend of a few requests says nothing of that | mine |
-| T10 | A request's warnings go with its result, so a resend replaces them, and the project's own are those of the last resend that landed: one that was dealt with is gone (review round 1). All that is printed again goes through the mask of the run and its resends together | mine |
+| T10 | A request's warnings go with its result, so a resend replaces them, and the project's own are those of the last resend that landed: one that was dealt with is gone (review round 1). Every result printed again goes through the mask of the run and its resends together, the URL of a request on its way included. A resend that finds a new secret has every row redrawn, since any may show it (review round 3) | mine |
 | T11 | A row is on the screen when the terminal, asked where the cursor is, has as many lines over it as the table takes from that row down, counted as they wrapped. What can't be counted for sure counts as gone: text that terminals give different widths, a terminal that draws `…` two columns wide, one that doesn't answer (review round 2) | mine |
-| T12 | postui keeps the terminal to itself from the run's start to its end: what is typed while requests are sent isn't echoed, so no key moves the table. When something else had the terminal since the table was printed, the whole of it prints below (T4). That is a new size, which has the terminal lay its lines out again; Ctrl+Z, and the shell; `o`, and the app. With `-o` to a pipe or a device it always does: what reads that may be writing there (review round 2, in place of round 1's list of what may have moved the table) | mine |
+| T12 | postui keeps the terminal to itself from the run's start to its end: what is typed while requests are sent isn't echoed, so no key moves the table. When something else had the terminal since the table was printed, the whole of it prints below (T4). That is a new size, which has the terminal lay its lines out again; Ctrl+Z, and the shell; `o`, and the app. With `-o` to a pipe or a device it always does: what reads that may be writing there (review round 2, in place of round 1's list of what may have moved the table). A signal that stops or ends postui does so once the terminal has its modes back, and `fg` takes them away again (review round 3) | mine |
 
 `-o`'s file: "yes, update the -o file too" (you, asked with the first run's
 results then gone from it named as the cost).
 
 | # | Rule | From |
 |---|------|------|
-| F1 | The file is written again whenever the table is printed with another result in it: after each resend with `r` that landed one, a stopped one included, or that found a request deleted (T8), and when the view is left after one that landed. Else it isn't touched | that it is updated: you; when: mine |
+| F1 | The file is written again whenever the table is printed with another result in it: after each resend with `r` that landed one, a stopped one included, or that found a request deleted (T8), and when the view is left after one that landed. Also after one with `r` that found a new secret (T10), whatever landed. Else it isn't touched | that it is updated: you; when: mine |
 | F2 | It holds the whole run with every request's latest result, by the code that wrote it first, so it agrees with the table | mine |
 | F3 | A write that fails is a warning, as the first one is. The status and the badge go by the last write: a good one clears an earlier failure | mine |
 | F4 | A send made in the app after `o` changes neither the table nor the file (O4) | mine |
@@ -197,11 +197,15 @@ the app may have written nothing. The cost is a second table where the first
 would have done; drawing over the wrong lines would leave the old row beside
 the new one.
 
-Without the echo, a run killed by `kill` could leave the terminal without it.
-bash, zsh and fish put it back (bash and zsh tried, fish by its source). It
-stays off when bash runs a script that runs postui, and under dash; so it does
-when the app, the `-i` form or the line of keys is killed. `reset` or `stty
-sane` brings it back.
+The echo is off for the whole run, and not every shell brings it back by
+itself after a job: dash doesn't, nor does bash after a script. So Ctrl+Z,
+`kill`, a hang-up and `Ctrl+\` wait until postui has given the terminal back, and then
+do what they do to any program, the exit status included. Tried under dash,
+bash and zsh, with postui run by hand and by a script. A script that runs
+postui stops before postui does, and the shell may have the terminal by then:
+postui still gives it back, if the shell has left it as postui had it. Only
+`kill -9` can leave the echo off, and killing the app or the `-i` form, as
+before; `reset` or `stty sane` brings it back.
 
 What this doesn't cover:
 
@@ -336,8 +340,12 @@ postui suite customer/invoices/get-invoice-by-id -p /home/me/billing --env dev -
   and go; a row on the screen's top line and one line above it; one of two
   rows scrolled off; a new size, and one there and back; each case of T12,
   and what was typed or stopped, which is none; failures far apart in a
-  tall table. The file after each kind of resend, after a failed write and
+  tall table; a secret found by the resend, in the row sent and in one above
+  it. The file after each kind of resend, after a failed write and
   then a good one, and after a write the disk had no room for; a pipe.
+- The terminal's modes (#375): a shell with job control on a terminal of its
+  own, and postui stopped, continued, ended by each signal, and run by a
+  script.
 - By hand in tmux before merge: the run, the view, `o` and back, and
   pasting after quitting.
 

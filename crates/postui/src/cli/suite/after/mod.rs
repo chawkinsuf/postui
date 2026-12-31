@@ -361,6 +361,9 @@ struct Resend<W: Write> {
     live: Live<W>,
     /// The row of each request that is sent.
     rows: Vec<usize>,
+    /// The [`Triage`]'s: what a send says of its URL hides only variables
+    /// that are secrets, not a secret's value written out.
+    mask: Mask,
 }
 
 impl<W: Write> Watch for Resend<W> {
@@ -372,10 +375,14 @@ impl<W: Write> Watch for Resend<W> {
         self.live.may_start(self.rows[index])
     }
     fn started(&mut self, index: usize, url: Option<&str>) {
-        self.live.started(self.rows[index], url);
+        let url = url.map(|url| self.mask.apply(url));
+        self.live.started(self.rows[index], url.as_deref());
     }
     fn finished(&mut self, index: usize, result: &SuiteResult) {
-        self.live.finished(self.rows[index], result);
+        // The body's text has been through the mask.
+        let error_text = result.error_text.clone();
+        let shown = SuiteResult { error_text, ..result.masked(&self.mask) };
+        self.live.finished(self.rows[index], &shown);
     }
     fn ticks(&self) -> bool {
         self.live.ticks()
@@ -398,7 +405,7 @@ async fn resend<T: Terminal>(
     let rows = triage.rows(&ready);
     let Some(first) = triage.first_changed(&rows) else { return table };
     let live = view_of(triage, table, term, triage.others(&rows), first);
-    let mut watch = Resend { live, rows };
+    let mut watch = Resend { live, rows, mask: triage.mask.clone() };
     let done = ready.send(&mut watch, cancel).await;
     triage.landed(done);
     let (report, file) = triage.whole();
@@ -1820,6 +1827,42 @@ mod tests {
         for text in [table, std::fs::read_to_string(&file).unwrap()] {
             assert!(text.contains(&format!("is {SECRET_MASK} now")), "{text}");
             assert!(!text.contains("newsecret"), "{text}");
+        }
+    }
+
+    /// Triage spec T10: a new secret is nowhere in the table brought up to
+    /// date, as in the file: not in the URL of the row that was sent, while it
+    /// is and after, and not in one above it that wasn't.
+    #[tokio::test]
+    async fn no_row_of_the_table_shows_a_new_secret() {
+        for (viewed, a) in [(false, 500), (true, 500), (false, 200), (true, 200)] {
+            let server = MockServer::start().await;
+            answer(&server, "a", &[status(a).set_body_string("is newsecret now")]).await;
+            // Slow enough for its row to show that it is sent.
+            let slow = status(200).set_delay(Duration::from_millis(200));
+            answer(&server, "b", &[status(500), slow]).await;
+            let dir = project(&server.uri());
+            for name in ["a", "b"] {
+                let url = format!("{{{{base}}}}/{name}?key=newsecret");
+                let request = format!("method = \"GET\"\nurl = \"{url}\"\n");
+                put_file(dir.path(), &format!("requests/main/{name}.toml"), &request);
+            }
+            let file = dir.path().join("report.txt");
+            let ran = ran_on((80, 24), dir.path(), vec![], None, Some(file.clone())).await;
+            put_file(dir.path(), ".postui/secrets.toml", "[dev]\ntoken = \"newsecret\"\n");
+            let to_b = if a == 500 { vec![press('j')] } else { vec![] };
+            let view = [to_b, vec![press('r'), Step::Until("✓ 200  b")]].concat();
+            let first = if viewed { vec![keys("\n"), steps(view, "^")] } else { vec![keys("r")] };
+            let mut term = Fake::new(first.into_iter().chain((a == 500).then(|| keys("q"))));
+            at(ran, &mut term).await;
+
+            let case = format!("viewed {viewed}, a gave {a}");
+            assert!(!term.shown().contains("newsecret"), "{case}: {}", term.shown());
+            let table = term.terminal(&server, &term.out).join("\n");
+            for text in [table, std::fs::read_to_string(&file).unwrap()] {
+                assert!(!text.contains("newsecret"), "{case}: {text}");
+                assert_eq!(text.matches(&format!("?key={SECRET_MASK}")).count(), 2, "{case}");
+            }
         }
     }
 
