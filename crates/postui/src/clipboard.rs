@@ -263,9 +263,10 @@ pub const HOLD_ARG: &str = "--hold-clipboard";
 const HELPER_STARTS: Duration = Duration::from_millis(200);
 
 /// Starts `helper`, gives it `text` on stdin, where no other user can read
-/// it as they could an argument, and says whether it is still running after
-/// `wait`. It has its own process group and none of the terminal, so
-/// neither a Ctrl+C nor a closed terminal ends it.
+/// it as they could an argument, and says whether it copied it: it is still
+/// running after `wait`, or ended well before that, as when a clipboard
+/// manager takes each copy over at once. It has its own process group and
+/// none of the terminal, so neither a Ctrl+C nor a closed terminal ends it.
 #[cfg(target_os = "linux")]
 fn held_by(mut helper: Command, text: &str, wait: Duration) -> bool {
     use std::os::unix::process::CommandExt as _;
@@ -286,16 +287,18 @@ fn held_by(mut helper: Command, text: &str, wait: Duration) -> bool {
     }
     let deadline = Instant::now() + wait;
     while Instant::now() < deadline {
-        if !matches!(child.try_wait(), Ok(None)) {
-            return false;
+        match child.try_wait() {
+            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+            Ok(Some(status)) => return status.success(),
+            Err(_) => return false,
         }
-        std::thread::sleep(Duration::from_millis(10));
     }
     true
 }
 
 /// The helper's whole life: puts `text` on the clipboard and, on Linux,
-/// stays to hand it out until something else is copied.
+/// stays to hand it out until something else is copied. It succeeds only if
+/// the text was on the clipboard, which [`Clipboard::copy_and_leave`] goes by.
 pub fn hold(text: String) -> ExitCode {
     let held = arboard::Clipboard::new().and_then(|mut clipboard| {
         let set = clipboard.set();
@@ -402,12 +405,13 @@ mod tests {
         assert!(matches!(clipboard.copy_and_leave("12345678"), CopyResult::OscTooLarge));
     }
 
-    /// The helper has the text once it is still running a moment after it
-    /// got it; one that ends sooner, or never starts, has not. Stood in for
-    /// by a shell, so no clipboard is touched.
+    /// The helper has copied the text if it is still running a moment after
+    /// it got it, or has ended well: something else took the copy over. One
+    /// that failed, was killed, went before it read the text or never
+    /// started has not. Stood in for by a shell, so no clipboard is touched.
     #[cfg(target_os = "linux")]
     #[test]
-    fn a_helper_that_ends_at_once_holds_nothing() {
+    fn a_helper_that_fails_at_once_copied_nothing() {
         let dir = tempdir().unwrap();
         let out = dir.path().join("out.txt");
         let shell = |script: &str| {
@@ -426,9 +430,13 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
 
+        assert!(held_by(shell("cat > /dev/null; exit 0"), "a", long));
         assert!(!held_by(shell("cat > /dev/null; exit 1"), "a", long));
-        // Gone before it read a text too large for the pipe.
-        assert!(!held_by(shell("exit 1"), &"x".repeat(4 * 1024 * 1024), long));
+        assert!(!held_by(shell("cat > /dev/null; kill -9 $$"), "a", long));
+        // Gone before it read a text too large for the pipe, however it ended.
+        for script in ["exit 0", "exit 1"] {
+            assert!(!held_by(shell(script), &"x".repeat(4 * 1024 * 1024), long));
+        }
         assert!(!held_by(Command::new(dir.path().join("gone")), "a", long));
     }
 
