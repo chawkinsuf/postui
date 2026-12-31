@@ -1118,8 +1118,13 @@ mod tests {
                 view.event(&key(KeyCode::PageDown), &failures);
                 draw(&mut view);
             }
+            let took = began.elapsed();
             assert_eq!(view.scroll, 200 * 38);
-            assert!(began.elapsed() < Duration::from_secs(2), "{:?}", began.elapsed());
+            // No row below the 39 in sight.
+            assert_eq!(view.prepared[&0].starts.len(), view.scroll + 39);
+            // Under 1 s on an idle machine, and 13 s or more when each draw
+            // starts from the top or makes the rows again.
+            assert!(took < Duration::from_secs(10), "{took:?}");
         }
     }
 
