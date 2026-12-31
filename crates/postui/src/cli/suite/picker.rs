@@ -2971,7 +2971,7 @@ mod tests {
         );
         assert_eq!(
             refused(&named(Some("Admin"), &["main/a"])),
-            "no request or folder \"main/a\"; postui requests lists them"
+            "no request or folder \"main/a\" in space \"Admin\"; postui requests lists them"
         );
     }
 

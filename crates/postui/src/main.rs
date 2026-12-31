@@ -1,8 +1,8 @@
-use anyhow::Context;
 use futures::StreamExt;
 use postui::action::Action;
 use postui::app::App;
 use postui::app::start_at::StartAt;
+use postui::cli::AppError;
 use postui::components::toast::ToastKind;
 use postui::ui;
 use ratatui::crossterm::SynchronizedUpdate;
@@ -57,7 +57,7 @@ fn main() -> anyhow::Result<ExitCode> {
         }
         postui::config::CliParse::Root { root, debug_ai } => (root, debug_ai),
     };
-    without_waiting(app(cli_root, debug_ai, None))??;
+    without_waiting(app(cli_root, debug_ai, None))?.map_err(AppError::into_cause)?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -94,18 +94,19 @@ async fn app(
     cli_root: Option<std::path::PathBuf>,
     debug_ai: bool,
     start: Option<StartAt>,
-) -> anyhow::Result<()> {
+) -> Result<(), AppError> {
+    let no_terminal = |e: std::io::Error| {
+        AppError::NotOpened(anyhow::Error::new(e).context("failed to initialize terminal"))
+    };
     install_panic_hook();
     // If entering fails, it failed at raw mode or the alternate screen,
     // which `ratatui::restore` undoes.
-    enter_terminal()
-        .inspect_err(|_| ratatui::restore())
-        .context("failed to initialize terminal")?;
+    enter_terminal().inspect_err(|_| ratatui::restore()).map_err(no_terminal)?;
     HAS_TERMINAL.store(true, Ordering::SeqCst);
     let backend = ratatui::backend::CrosstermBackend::new(std::io::stdout());
     let result = match ratatui::Terminal::new(backend) {
         Ok(mut terminal) => run(&mut terminal, cli_root, debug_ai, start).await,
-        Err(e) => Err(e).context("failed to initialize terminal"),
+        Err(e) => Err(no_terminal(e)),
     };
     reset_pointer_shape();
     disable_terminal_modes();
@@ -270,22 +271,22 @@ async fn run(
     cli_root: Option<std::path::PathBuf>,
     debug_ai: bool,
     start: Option<StartAt>,
-) -> anyhow::Result<()> {
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Action>();
+) -> Result<(), AppError> {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Action>();
     let mut app = App::new(tx, cli_root);
     // Whoever asked for the request says why it isn't here; the app would
     // open on something else.
     if start.is_some()
         && let Some(why) = app.why_not_open()
     {
-        anyhow::bail!(why);
+        return Err(AppError::NotOpened(anyhow::Error::msg(why)));
     }
     // Same probe `enter_terminal` keys the enhancement push off: where the
     // terminal can report Shift+Enter, advertise it as the send key;
     // elsewhere the footer keeps showing ^R.
     app.shift_enter_send =
         matches!(ratatui::crossterm::terminal::supports_keyboard_enhancement(), Ok(true));
-    let mut events = EventStream::new();
+    let events = EventStream::new();
 
     match start {
         Some(start) => app.start_at(start),
@@ -308,6 +309,20 @@ async fn run(
         app.update(Action::ShowToast(toast.0, toast.1));
     }
 
+    let ended = until_quit(terminal, &mut app, events, rx).await;
+    // However it ended: the process may go on, and a send with it.
+    app.session.reset();
+    ended.map_err(AppError::Stopped)
+}
+
+/// Draws `app` and gives it what happens, until the user quits it or an
+/// error ends it.
+async fn until_quit(
+    terminal: &mut ratatui::DefaultTerminal,
+    app: &mut App,
+    mut events: EventStream,
+    mut rx: tokio::sync::mpsc::UnboundedReceiver<Action>,
+) -> anyhow::Result<()> {
     let mut redraw = true;
     while !app.should_quit {
         if redraw {
@@ -326,7 +341,7 @@ async fn run(
             // either way.
             std::io::stdout().sync_update(|_| -> anyhow::Result<()> {
                 terminal.draw(|frame| {
-                    ui::draw(frame, &mut app);
+                    ui::draw(frame, app);
                 })?;
                 // Kitty pointer-shape hint (task 8d): piggybacks on the hover
                 // state `ui::draw` just styled from, and only writes when it
@@ -420,9 +435,9 @@ async fn run(
         // This is the one place allowed to tear the TUI down and rebuild it.
         if let Some(pending) = app.pending_terminal_action.take() {
             match pending {
-                Action::OpenBodyInEditor => edit_body_externally(terminal, &mut app)?,
-                Action::OpenResponseInEditor => view_response_externally(terminal, &mut app)?,
-                Action::EditConfigFile(file) => edit_config_externally(terminal, &mut app, file)?,
+                Action::OpenBodyInEditor => edit_body_externally(terminal, app)?,
+                Action::OpenResponseInEditor => view_response_externally(terminal, app)?,
+                Action::EditConfigFile(file) => edit_config_externally(terminal, app, file)?,
                 other => debug_assert!(false, "not a terminal action: {other:?}"),
             }
             // The `$EDITOR` round-trip replaced the body under its session.
@@ -440,8 +455,6 @@ async fn run(
         // is never credited to this one's key.
         app.vim_settle_dot();
     }
-    // The process may go on, and a send with it.
-    app.session.reset();
     Ok(())
 }
 

@@ -400,7 +400,7 @@ async fn at_keys<T: Terminal>(
                         Ok(Left::Open(at, start)) => {
                             row = at;
                             if let Err(e) = open_app(*start).await {
-                                triage.did_not_open(&e.to_string());
+                                triage.app_failed(&e);
                             }
                         }
                         Ok(Left::Back) => break true,
@@ -549,8 +549,10 @@ fn write(out: &mut impl Write, buf: &[u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cli::AppError;
     use crate::cli::run::FAILED;
     use crate::cli::suite::{Failed, SuiteResult, Totals, suite};
+    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
     use postui_core::prepare::SECRET_MASK;
     use postui_core::project::{EditFlag, Project, ProjectLock};
     use ratatui::backend::{ClearType, TestBackend, WindowSize};
@@ -727,6 +729,9 @@ mod tests {
         }
     }
 
+    /// Which of the two ways the app fails.
+    type Fails = fn(anyhow::Error) -> AppError;
+
     /// A terminal whose user presses what `showings` says. One that shows the
     /// keys more often, or waits for a key more, fails the test.
     struct Fake {
@@ -734,8 +739,8 @@ mod tests {
         showings: VecDeque<Showing>,
         /// Whether a Ctrl+C stops each resend; one past the end isn't.
         cancels: VecDeque<bool>,
-        /// What goes wrong when the app is opened.
-        app_fails: Option<&'static str>,
+        /// How opening the app goes wrong.
+        app_fails: Option<Fails>,
         /// Whether keys may be waiting to be read.
         typed: Rc<Cell<bool>>,
         raw: Rc<Cell<bool>>,
@@ -860,7 +865,8 @@ mod tests {
     #[derive(Default)]
     struct FakeApp {
         started: Vec<StartAt>,
-        fails: Option<&'static str>,
+        /// With what error, one with a cause of two lines.
+        fails: Option<Fails>,
         /// The [`Fake`]'s, all of which must be off when it starts.
         raw: Rc<Cell<bool>>,
         full: Rc<Cell<bool>>,
@@ -872,13 +878,14 @@ mod tests {
         static APP: RefCell<FakeApp> = RefCell::default();
     }
 
-    fn open_app(start: StartAt) -> Pin<Box<dyn Future<Output = anyhow::Result<()>>>> {
+    fn open_app(start: StartAt) -> Pin<Box<dyn Future<Output = Result<(), AppError>>>> {
         Box::pin(async {
             APP.with_borrow_mut(|app| {
                 assert!(!app.raw.get() && !app.full.get(), "the terminal was still the view's");
                 assert!(!app.typed.get(), "the app would read what was typed for the view");
                 app.started.push(start);
-                app.fails.map_or(Ok(()), |why| Err(anyhow::anyhow!(why)))
+                let why = anyhow::anyhow!("no oldsecret\nat all").context("it broke");
+                app.fails.map_or(Ok(()), |error| Err(error(why)))
             })
         })
     }
@@ -1317,6 +1324,30 @@ mod tests {
         assert!(!term.shown().contains("could not"), "{:?}", term.shown());
     }
 
+    /// With the mouse alone: the note a click on a key leaves goes at the
+    /// next click, wherever it is, and the keys are there to click again.
+    #[tokio::test]
+    async fn a_click_takes_a_note_away() {
+        let server = MockServer::start().await;
+        for name in ["a", "b"] {
+            answer(&server, name, &[status(500)]).await;
+        }
+        let dir = project(&server.uri());
+        let click = |column, row| {
+            let kind = MouseEventKind::Down(MouseButton::Left);
+            let modifiers = KeyModifiers::NONE;
+            Step::Press(Event::Mouse(MouseEvent { kind, column, row, modifiers }))
+        };
+        // On ` ↑↓ select · c copy · …`, and on the detail.
+        let copy = || [Step::Until("c copy ·"), click(14, 19), Step::Until(" copied")];
+        let clicks = [copy().to_vec(), vec![click(50, 10)], copy().to_vec(), vec![click(14, 19)]];
+        let clicks = [clicks.concat(), vec![Step::Until("esc back")]].concat();
+        let mut term = Fake::new([keys("\n"), steps(clicks, "!")]);
+        let (_, copied) = at(ran(dir.path()).await, &mut term).await;
+        let copied = std::fs::read_to_string(copied.path()).unwrap();
+        assert!(copied.contains("\nrequest: main/a\n"), "{copied}");
+    }
+
     /// A secret that changed since the run: a result already looked at, that
     /// holds the new value, hides it once a resend knows of it.
     #[tokio::test]
@@ -1524,23 +1555,31 @@ mod tests {
         assert_eq!(started().len(), 1);
     }
 
-    /// An app that couldn't start is a note, in the view that is there
-    /// again.
+    /// An app that couldn't start, or that an error ended, is a note, in the
+    /// view that is there again: which of the two, and the whole cause on
+    /// the one line.
     #[tokio::test]
-    async fn the_view_says_why_the_app_did_not_start() {
+    async fn the_view_says_why_the_app_did_not_start_or_stopped() {
         let server = MockServer::start().await;
         for name in ["a", "b"] {
             answer(&server, name, &[status(500)]).await;
         }
         let dir = project(&server.uri());
-        let said =
-            vec![Step::Until(" could not open postui: no ●●●●●● "), Step::Until("▌  500  b")];
-        let mut term = Fake::new([keys("\n"), keys("jo"), steps(said, "^"), keys("q")]);
-        term.app_fails = Some("no oldsecret\nat all");
-        assert_eq!(at(ran(dir.path()).await, &mut term).await.0, ExitCode::from(FAILED));
-        assert_eq!(started().len(), 1);
-        assert!(!term.view.borrow().contains("oldsecret"), "{}", term.view.borrow());
-        assert!(!term.shown().contains("could not"), "{:?}", term.shown());
+        #[rustfmt::skip]
+        let table: [(Fails, &str); 2] = [
+            (AppError::NotOpened, " could not open postui: it broke: no ●●●●●● at all "),
+            (AppError::Stopped,   " postui stopped on an error: it broke: no ●●●●●● at all "),
+        ];
+        for (error, note) in table {
+            let said = vec![Step::Until(note), Step::Until("▌  500  b")];
+            let mut term = Fake::new([keys("\n"), keys("jo"), steps(said, "^"), keys("q")]);
+            term.app_fails = Some(error);
+            assert_eq!(at(ran(dir.path()).await, &mut term).await.0, ExitCode::from(FAILED));
+            assert_eq!(started().len(), 1);
+            assert!(!term.view.borrow().contains("oldsecret"), "{}", term.view.borrow());
+            // The note was of the view.
+            assert!(!term.shown().contains("it broke"), "{:?}", term.shown());
+        }
     }
 
     /// A config warning is the first note when a copy goes somewhere else for

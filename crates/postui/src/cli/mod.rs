@@ -1118,9 +1118,25 @@ fn scan(spec: &Spec, args: &[&OsString]) -> Result<Options, String> {
 }
 
 /// Runs the app until the user quits it, on a terminal nothing else is
-/// using, and gives the terminal back. The error is why it didn't start, or
-/// why it stopped.
-pub type OpenApp = fn(StartAt) -> Pin<Box<dyn Future<Output = anyhow::Result<()>>>>;
+/// using, and gives the terminal back.
+pub type OpenApp = fn(StartAt) -> Pin<Box<dyn Future<Output = Result<(), AppError>>>>;
+
+/// Why the app is over without the user quitting it.
+#[derive(Debug)]
+pub enum AppError {
+    /// It never showed.
+    NotOpened(anyhow::Error),
+    /// It ran, and an error ended it.
+    Stopped(anyhow::Error),
+}
+
+impl AppError {
+    pub fn into_cause(self) -> anyhow::Error {
+        match self {
+            AppError::NotOpened(e) | AppError::Stopped(e) => e,
+        }
+    }
+}
 
 /// What a command needs of the program it runs in.
 pub struct Host {
@@ -1349,6 +1365,9 @@ async fn live_suite(
     done.report.set_error_lines(error_lines);
     let note = live_output(&mut done.report, &done.mask, output);
     live.finish(&done.report, note);
+    // It holds every result, error bodies and all, and the keys can show for
+    // as long as the user likes.
+    drop(live);
     if !suite::follows(stdin_tty, &done.report) {
         return live_status(&done.report);
     }

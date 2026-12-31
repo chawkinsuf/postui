@@ -371,6 +371,8 @@ impl View {
         Did::Redraw
     }
 
+    /// One that hits nothing takes a note off the bottom line, as a key that
+    /// does nothing.
     fn click(&mut self, at: ratatui::layout::Position, count: usize) -> Did {
         if self.areas.list.contains(at) {
             let item = self.areas.first + usize::from(at.y - self.areas.list.y);
@@ -380,7 +382,7 @@ impl View {
             }
         }
         let key = self.areas.keys.iter().find(|(area, _)| area.contains(at));
-        key.map_or(Did::Nothing, |(_, did)| *did)
+        key.map_or(Did::Redraw, |(_, did)| *did)
     }
 
     /// Draws the whole of it. Everything passes `mask`, the run's, and holds
@@ -930,9 +932,10 @@ mod tests {
 
             assert_eq!(view.event(&click(3, first + 1), &failures), Did::Redraw);
             assert_eq!(view.selected(), 1);
-            // Under the last row, and on the detail, is nothing to click.
-            assert_eq!(view.event(&click(3, first + 2), &failures), Did::Nothing);
-            assert_eq!(view.event(&click(50, 10), &failures), Did::Nothing);
+            // Under the last row, and on the detail, is nothing to click: as
+            // a key that does nothing, it takes a note off the bottom line.
+            assert_eq!(view.event(&click(3, first + 2), &failures), Did::Redraw);
+            assert_eq!(view.event(&click(50, 10), &failures), Did::Redraw);
             assert_eq!(view.selected(), 1);
 
             let at = |what: &str| cells(KEY_LINE.split(what).next().unwrap()) as u16;
@@ -940,16 +943,16 @@ mod tests {
                 (at("↑↓"), Did::Nothing),
                 (at("c copy"), Did::Copy),
                 (at("c copy") + 5, Did::Copy),
-                (at("c copy") + 7, Did::Nothing),
+                (at("c copy") + 7, Did::Redraw),
                 (at("r resend"), Did::Resend),
                 (at("o open in"), Did::Open),
                 (at("o open in") + 15, Did::Open),
-                (at("o open in") + 16, Did::Nothing),
+                (at("o open in") + 16, Did::Redraw),
                 (at("esc") + 2, Did::Back),
-                (at("esc") + 8, Did::Nothing),
+                (at("esc") + 8, Did::Redraw),
             ] {
                 assert_eq!(view.event(&click(x, 19), &failures), did, "{x}");
-                assert_eq!(view.event(&click(x, 18), &failures), Did::Nothing, "{x}");
+                assert_eq!(view.event(&click(x, 18), &failures), Did::Redraw, "{x}");
             }
             let moved = mouse(MouseEventKind::Moved, at("c copy"), 19);
             assert_eq!(view.event(&moved, &failures), Did::Nothing);
@@ -1036,8 +1039,8 @@ mod tests {
         let mut view = view();
         assert_eq!(screen(&mut view, &failures, 100, 20)[19], " could not copy: ?[2Jno luck");
         assert_eq!(screen(&mut view, &failures, 17, 20)[19], " could not copy:…");
-        // The keys aren't there to click.
-        assert_eq!(view.event(&click(14, 19), &failures), Did::Nothing);
+        // The keys aren't there to click; the click brings them back.
+        assert_eq!(view.event(&click(14, 19), &failures), Did::Redraw);
     }
 
     /// Review focus 4 of the plan: only the rows in sight are laid out, so a

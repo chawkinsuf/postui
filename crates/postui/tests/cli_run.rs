@@ -1542,18 +1542,22 @@ fn suite_takes_folders_and_names() {
     assert_eq!(suite(&named), (all.to_vec(), none));
 }
 
-/// Triage spec N2: with `--space`, a name is looked up in that space only.
+/// Triage spec N2: with `--space`, a name is looked up in that space only,
+/// and the error says so: the listing it points to has the request.
 #[test]
 fn suite_space_holds_the_names_to_it() {
     let home = Home::new();
     let server = Server::start();
     let root = folder_project(&home, &server.base());
-    let out = home.run_json(&["suite", "--space", "admin", "main/a-ok", "-p", s(&root)]);
-    assert_eq!(out.status.code(), Some(2));
-    assert_eq!(
-        json(&out)["error"],
-        "no request or folder \"main/a-ok\"; postui requests lists them"
-    );
+    for compare in [&[][..], &["--compare", "exact"]] {
+        let args = ["suite", "--space", "admin", "main/a-ok", "-p", s(&root)];
+        let out = home.run_json(&[&args[..], compare].concat());
+        assert_eq!(out.status.code(), Some(2));
+        assert_eq!(
+            json(&out)["error"],
+            "no request or folder \"main/a-ok\" in space \"admin\"; postui requests lists them"
+        );
+    }
     assert!(server.seen().is_empty(), "{:?}", server.seen());
 }
 
@@ -1606,8 +1610,8 @@ fn suite_name_that_matches_several_in_one_space_does_not_offer_space() {
 }
 
 /// A secret's value typed as `--space` is masked in the error, whether no
-/// space or several have it as their name, in an ordinary run and a compare
-/// run. `--show-secrets` prints it.
+/// space or several have it as their name, or one that lacks the request
+/// named, in an ordinary run and a compare run. `--show-secrets` prints it.
 #[test]
 fn suite_masks_a_secret_typed_as_the_space() {
     let home = Home::new();
@@ -1629,8 +1633,19 @@ fn suite_masks_a_secret_typed_as_the_space() {
     }
 
     let meta = std::fs::read_to_string(root.join("project.toml")).unwrap();
-    let named = format!("[space.main]\nname = \"{SECRET}\"\n\n[space.admin]\nname = \"{SECRET}\"");
-    std::fs::write(root.join("project.toml"), format!("{meta}\n{named}\n")).unwrap();
+    let put_meta = |named: &str| {
+        std::fs::write(root.join("project.toml"), format!("{meta}\n{named}\n")).unwrap();
+    };
+    put_meta(&format!("[space.main]\nname = \"{SECRET}\""));
+    let lacks = |shown: &str| {
+        format!("no request or folder \"nope\" in space \"{shown}\"; postui requests lists them")
+    };
+    for flags in [&[][..], compare] {
+        assert_eq!(error(&[&["nope"][..], flags].concat()), lacks(MASK));
+    }
+    assert_eq!(error(&["nope", "--show-secrets"]), lacks(SECRET));
+
+    put_meta(&format!("[space.main]\nname = \"{SECRET}\"\n\n[space.admin]\nname = \"{SECRET}\""));
     let several =
         |shown: &str| format!("\"{shown}\" names 2 spaces: main, admin; give one of those");
     for flags in [&[][..], compare] {

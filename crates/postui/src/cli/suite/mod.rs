@@ -382,7 +382,7 @@ pub(super) fn chosen(s: &Session, which: &Which) -> Result<Chosen, CliError> {
     let space = space_named(s, which.space.as_deref())?;
     let mut spaces = listing(project, space.as_deref())?;
     let scope = slugs_of(&spaces);
-    let targets = named(s, space.as_deref(), &which.names)?;
+    let targets = named(s, space.as_deref(), which)?;
     if !targets.is_empty() {
         for space in &mut spaces {
             space.requests.retain(|r| targets.iter().any(|target| target.holds(&r.slug)));
@@ -399,13 +399,14 @@ fn space_named(s: &Session, typed: Option<&str>) -> Result<Option<String>, CliEr
     space.map_err(|e| CliError { message: s.mask.apply(&e.message), ..e })
 }
 
-/// What each of `names` names in `space` (in every space when `None`). The
-/// error lists every name that matches nothing, else the first that matches
-/// several.
-fn named(s: &Session, space: Option<&str>, names: &[String]) -> Result<Vec<Target>, CliError> {
+/// What each of `which`'s names names in `space`, the slug of its own (in
+/// every space when `None`). The error lists every name that matches
+/// nothing, and the space when only that one was searched, else the first
+/// that matches several.
+fn named(s: &Session, space: Option<&str>, which: &Which) -> Result<Vec<Target>, CliError> {
     let within = spaces_of(&s.project, space)?;
     let (mut targets, mut missing, mut several) = (Vec::new(), Vec::new(), None);
-    for name in names {
+    for name in &which.names {
         match names::resolve(&s.project, &within, name) {
             Ok(target) => targets.push(target),
             Err(Unnamed::Nothing) => missing.push(format!("\"{name}\"")),
@@ -414,7 +415,9 @@ fn named(s: &Session, space: Option<&str>, names: &[String]) -> Result<Vec<Targe
     }
     if !missing.is_empty() {
         let missing = missing.join(", ");
-        let message = format!("no request or folder {missing}; postui requests lists them");
+        let space = which.space.as_ref().map(|typed| format!(" in space \"{typed}\""));
+        let space = space.unwrap_or_default();
+        let message = format!("no request or folder {missing}{space}; postui requests lists them");
         return Err(CliError::new(s.mask.apply(&message)));
     }
     if let Some((name, slugs)) = several {
@@ -459,6 +462,8 @@ pub struct Finished {
 pub(super) struct Failed {
     /// Its display name, as the listing has it.
     pub name: String,
+    /// Without its `error_text`: `exchange` has the body, and a failure is
+    /// kept for as long as it is looked at.
     pub result: SuiteResult,
     /// `None` when the run didn't keep it ([`Keep`]), or the request
     /// couldn't be read or prepared.
@@ -557,9 +562,12 @@ async fn send_chosen(
     let results: Vec<SuiteResult> = listed
         .zip(results)
         .filter_map(|(request, landed)| {
-            let (result, exchange) = landed?;
+            let (mut result, exchange) = landed?;
             if !result.passed() {
+                // Never cloned: it can be the whole of a large body.
+                let error_text = result.error_text.take();
                 failed.push(Failed { name: request.name, result: result.clone(), exchange });
+                result.error_text = error_text;
             }
             Some(result)
         })
@@ -1169,7 +1177,8 @@ mod tests {
 
     /// Triage spec V1: the failures come back in sidebar order whatever
     /// order they finished in, each by the name the listing shows, with what
-    /// was sent and what came back.
+    /// was sent and what came back. That has the body, so the report's text
+    /// of it isn't held a second time.
     #[tokio::test]
     async fn the_failures_come_back_in_sidebar_order() {
         use wiremock::matchers::path;
@@ -1208,6 +1217,12 @@ mod tests {
         assert_eq!(failed, want);
         assert!(done.failed[1].exchange.is_none());
         assert_eq!(done.report.results.len(), 4);
+        let said = |status| {
+            let result = done.report.results.iter().find(|r| r.status == Some(status));
+            result.unwrap().error_text.is_some()
+        };
+        assert!(said(500) && said(404));
+        assert!(done.failed.iter().all(|f| f.result.error_text.is_none()));
     }
 
     /// A [`Watch`] that has the app pick another environment and options as

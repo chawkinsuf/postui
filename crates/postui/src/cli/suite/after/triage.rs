@@ -5,7 +5,6 @@
 use super::failures::Failures;
 use super::{Again, copy, still_there};
 use crate::app::start_at::{BEING_EDITED, IN_USE, StartAt};
-use crate::cli::CliError;
 use crate::cli::check::reason;
 use crate::cli::mask::Mask;
 use crate::cli::out::rel;
@@ -15,6 +14,7 @@ use crate::cli::suite::{
     Chosen, Failed, Finished, Keep, SuiteReport, SuiteResult, Watch, Which, chosen_to_send,
     send_chosen,
 };
+use crate::cli::{AppError, CliError};
 use crate::clipboard::{Clipboard, CopyResult};
 use crate::config::Loaded;
 use crate::http::{Failure, ResponseData};
@@ -151,7 +151,9 @@ impl Triage {
             let file = storage::request_path(root, &result.request);
             return Err(refused(CliError::at(reason(e), file)));
         }
-        // The response as it came: the app masks what it shows, as a send's.
+        // The response as it came, and the app shows it so, secrets in it
+        // included, as it does a send's. The reason there is none is masked
+        // here: the app never had the run's `--var`s to mask by.
         let response = exchange.as_ref().and_then(|exchange| exchange.response.clone());
         let why = || self.mask.apply(result.error.as_deref().unwrap_or_default());
         Ok(StartAt {
@@ -164,9 +166,16 @@ impl Triage {
         })
     }
 
-    /// Notes why the app didn't start.
-    pub(super) fn did_not_open(&mut self, why: &str) {
-        self.could_not(OPEN, why);
+    /// Notes that the app didn't start, or that an error ended it, and the
+    /// whole of why: what went wrong first is at the end of it.
+    pub(super) fn app_failed(&mut self, error: &AppError) {
+        let (what, why) = match error {
+            AppError::NotOpened(e) => (format!("could not {OPEN}"), e),
+            AppError::Stopped(e) => ("postui stopped on an error".to_string(), e),
+        };
+        let why = self.mask.apply(&format!("{why:#}"));
+        let lines: Vec<&str> = why.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
+        self.failures.note = Some(format!("{what}: {}", lines.join(" ")));
     }
 
     /// `e`'s message after the file it is about, when it is about one.
