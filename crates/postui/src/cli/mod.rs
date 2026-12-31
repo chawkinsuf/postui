@@ -352,8 +352,10 @@ transforms is not. Exits 1 when any request failed.
 
 At a terminal a run with failures ends with keys to look at them, copy them
 or send them again, and waits for one; the status is 0 once nothing fails.
-The results can open a request in postui, which then saves the environment
-and options the run used as its own. --plain and --json never wait.
+Sending them again prints a new table of the whole run and writes -o's file
+again. The results can open a request in postui, which then saves the
+environment and options the run used as its own. --plain and --json never
+wait.
 
 With --against or --compare it is a compare run: every request is sent on
 two sides, A (--env) and B (--against, else A's environment), and fails
@@ -1372,7 +1374,8 @@ async fn live_suite(
         return live_status(&done.report);
     }
     let (settings, opts) = (done.settings.clone(), opts.clone());
-    let again = suite::Again { settings, opts, jobs, error_lines, color };
+    let output = output.map(Path::to_path_buf);
+    let again = suite::Again { settings, opts, jobs, error_lines, output, color };
     suite::follow(done, again, host).await
 }
 
@@ -1431,9 +1434,9 @@ async fn ctrl_c_cancels() -> impl std::future::Future<Output = ()> {
     }
 }
 
-/// A live run's `-o`: the plain report written to `output` once the run is
-/// over, and what the finish says of it. `mask` masks a failed write's
-/// message.
+/// A live run's `-o`: the plain report written to `output` once the run, or
+/// a resend after it, is over, and what the finish says of it. `mask` masks a
+/// failed write's message.
 fn live_output<R: suite::Reported>(
     report: &mut R,
     mask: &Mask,

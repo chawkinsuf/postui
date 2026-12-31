@@ -36,6 +36,9 @@ pub(in crate::cli) struct Exchange {
     pub request_body: Option<String>,
     /// `None` when nothing came back.
     pub response: Option<RawResponse>,
+    /// What its checks made of the response; the result has them masked and
+    /// cut.
+    pub outcomes: Vec<Outcome>,
 }
 
 /// A response kept for comparing.
@@ -96,7 +99,7 @@ async fn sent(
     mask: Mask,
     keep: Keep,
 ) -> Sent {
-    let (mut kept, mut response) = (None, None);
+    let (mut kept, mut response, mut judged) = (None, None, Vec::new());
     let came = match send_raw(client, &request).await {
         Ok(mut raw) => {
             let (status, timing) = (raw.status, Timing::of(raw.ttfb, raw.elapsed));
@@ -105,13 +108,13 @@ async fn sent(
             let body = Arc::new(std::mem::take(&mut raw.bytes));
             let size = body.len();
             let outcomes = evaluate(checks, status, timing, limit, Arc::clone(&body)).await;
-            let (checks, error_text) =
+            let (outcomes, checks, error_text) =
                 ready_to_show(outcomes, status, Arc::clone(&body), mask, keep).await;
             match keep {
                 Keep::Nothing => {}
                 Keep::Failures => {
                     raw.bytes = Arc::unwrap_or_clone(body);
-                    response = Some(raw);
+                    (response, judged) = (Some(raw), outcomes);
                 }
                 Keep::Responses => kept = Some(Kept { status, headers: raw.headers, body }),
             }
@@ -119,11 +122,12 @@ async fn sent(
         }
         Err(e) => Err(e),
     };
-    let exchange = Exchange { sent_headers: request.wire, request_body: request.body, response };
+    let (sent_headers, request_body) = (request.wire, request.body);
+    let exchange = Exchange { sent_headers, request_body, response, outcomes: judged };
     Sent { came, kept, exchange: (keep == Keep::Failures).then_some(exchange) }
 }
 
-/// `outcomes` as shown, and the [`error_text`] of a response its status
+/// `outcomes`, then as shown, and the [`error_text`] of a response its status
 /// failed, which a compare run has no use for. Off the async loop: masking
 /// and cleaning a large body would otherwise stall the live view's ticks and
 /// Ctrl+C.
@@ -133,12 +137,12 @@ async fn ready_to_show(
     body: Arc<Vec<u8>>,
     mask: Mask,
     keep: Keep,
-) -> (Vec<ShownCheck>, Option<Vec<String>>) {
+) -> (Vec<Outcome>, Vec<ShownCheck>, Option<Vec<String>>) {
     let ready = move || {
         let checks = shown(&outcomes, &mask);
         let says = keep != Keep::Responses && status_failed(status, &checks);
         let text = says.then(|| error_text(&body, &mask));
-        (checks, text)
+        (outcomes, checks, text)
     };
     // A panic in it is a bug: it surfaces as it would inline.
     tokio::task::spawn_blocking(ready)
@@ -230,8 +234,9 @@ impl SideRun {
                 read.compare
             }
             Ok((read, Ok((request, prepare_warnings)))) => {
-                self.request_warnings
-                    .extend(prepare_warnings.iter().map(|w| s.mask.apply(&format!("{slug}: {w}"))));
+                let warned = prepare_warnings.iter().map(|w| format!("{slug}: {w}"));
+                result.warnings = warned.map(|w| s.mask.apply(&w)).collect();
+                self.request_warnings.extend(result.warnings.iter().cloned());
                 result.method = Some(request.method);
                 result.url = Some(shown_url(&request, self.show_secrets));
                 let url = result.url.clone();
@@ -412,7 +417,7 @@ mod tests {
         let mut ready =
             std::pin::pin!(ready_to_show(Vec::new(), 500, body, Mask::none(), Keep::Nothing));
         assert!(futures::poll!(ready.as_mut()).is_pending());
-        let (checks, text) = ready.await;
+        let (_, checks, text) = ready.await;
         assert!(checks.is_empty());
         assert_eq!(text.unwrap().len(), 1_000_000);
     }

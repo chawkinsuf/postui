@@ -16,6 +16,8 @@ mod outline;
 mod paint;
 mod picker;
 mod rerun;
+#[cfg(test)]
+mod screen;
 mod side;
 
 use super::checks::{self, ShownCheck, failure_lines};
@@ -104,7 +106,7 @@ pub(super) fn can_pick(stdin_tty: bool, stdout_tty: bool, term: Option<&str>) ->
 }
 
 /// `postui suite`. Every string in it has been through the session's mask.
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct SuiteReport {
     environment: Option<String>,
     space: Option<String>,
@@ -159,6 +161,10 @@ pub(super) struct SuiteResult {
     /// run. The JSON gives it cut, as `error_body`.
     #[serde(skip)]
     pub(super) error_text: Option<Vec<String>>,
+    /// What its prepare warned of, masked. The JSON has it among the
+    /// report's `warnings`.
+    #[serde(skip)]
+    pub(super) warnings: Vec<String>,
 }
 
 /// `results` as the JSON gives them: each one's fields, `error_body` and
@@ -179,7 +185,7 @@ fn results_json<S: Serializer>(results: &[SuiteResult], s: S) -> Result<S::Ok, S
     }))
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 struct Totals {
     requests: usize,
     passed: usize,
@@ -220,6 +226,7 @@ impl SuiteResult {
             failure: None,
             checks: Vec::new(),
             error_text: None,
+            warnings: Vec::new(),
         }
     }
 
@@ -231,6 +238,21 @@ impl SuiteResult {
     /// Records that nothing came back, and why.
     fn fail(&mut self, failure: Failure, error: String) {
         (self.failure, self.error) = (Some(failure), Some(error));
+    }
+
+    /// The result with `mask` on all it says, its `error_text` left out. It
+    /// finds only what is still whole: not a secret that a check's line was
+    /// cut in, nor one that had another in it hidden already.
+    fn masked(&self, mask: &Mask) -> SuiteResult {
+        SuiteResult {
+            request: self.request.clone(),
+            url: self.url.as_ref().map(|url| mask.apply(url)),
+            error: self.error.as_ref().map(|error| mask.apply(error)),
+            checks: self.checks.iter().map(|check| check.masked(mask)).collect(),
+            error_text: None,
+            warnings: self.warnings.iter().map(|warning| mask.apply(warning)).collect(),
+            ..*self
+        }
     }
 
     /// What goes under the row: why nothing came back, else a
@@ -448,7 +470,12 @@ fn chosen_to_send(s: &mut Session, which: &Which) -> Result<Chosen, CliError> {
 
 /// What [`suite`] gives back.
 pub struct Finished {
+    /// What the run was about to do, as its [`Watch`] was told.
+    pub(super) plan: Plan,
     pub report: SuiteReport,
+    /// Those of the report's warnings that opening the project gave. The
+    /// others are of a request.
+    pub(super) opened: Vec<String>,
     /// The session's, for what is shown or added to the report after the
     /// run.
     pub mask: Mask,
@@ -574,7 +601,7 @@ async fn send_chosen(
         .collect();
     let totals = Totals::of(&results, wall);
     let s = &side.s;
-    let opened = s.warnings.iter().map(|w| s.mask.apply(w));
+    let opened: Vec<String> = s.warnings.iter().map(|w| s.mask.apply(w)).collect();
     let report = SuiteReport {
         environment: s.env.clone(),
         space,
@@ -582,13 +609,13 @@ async fn send_chosen(
         jobs,
         results,
         totals,
-        warnings: opened.chain(side.request_warnings().iter().cloned()).collect(),
+        warnings: opened.iter().chain(side.request_warnings()).cloned().collect(),
         output_file: None,
         write_failed: false,
         cancelled,
         error_lines: None,
     };
-    Finished { report, mask: side.s.mask, settings, failed }
+    Finished { plan, report, opened, mask: side.s.mask, settings, failed }
 }
 
 impl SuiteReport {
@@ -1016,6 +1043,7 @@ mod tests {
             failure: None,
             checks: Vec::new(),
             error_text: None,
+            warnings: Vec::new(),
         };
         let report = |results: Vec<SuiteResult>| SuiteReport {
             environment: None,

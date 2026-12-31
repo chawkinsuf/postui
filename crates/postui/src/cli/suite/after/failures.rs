@@ -20,6 +20,11 @@ impl Failures {
         &self.items
     }
 
+    /// Request `slug`'s, if it is one of them.
+    pub(super) fn of(&self, slug: &str) -> Option<&Failed> {
+        self.items.iter().find(|item| item.result.request == slug)
+    }
+
     pub(super) fn still_failing(&self) -> Vec<&Failed> {
         self.items.iter().filter(|item| !item.result.passed()).collect()
     }

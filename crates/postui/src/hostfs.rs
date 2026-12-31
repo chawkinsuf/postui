@@ -45,6 +45,12 @@ pub fn write_output_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     std::fs::write(path, bytes)
 }
 
+/// Whether there is something at `path` that isn't a file or a folder: a
+/// pipe, a terminal, `/dev/null`. Opening a pipe that nobody reads waits.
+pub fn is_pipe_or_device(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|meta| !meta.is_file() && !meta.is_dir())
+}
+
 /// The bytes of the file at `path`; `None` when there is none.
 pub fn read_user_file(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
     match std::fs::read(path) {
@@ -139,6 +145,17 @@ mod tests {
         write_output_file(&p, b"short").unwrap();
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "short");
         assert!(write_output_file(&dir.path().join("no/such/out.txt"), b"x").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_device_is_neither_a_file_nor_a_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("out.txt");
+        assert!(!is_pipe_or_device(&p));
+        std::fs::write(&p, "x").unwrap();
+        assert!(!is_pipe_or_device(&p) && !is_pipe_or_device(dir.path()));
+        assert!(is_pipe_or_device(Path::new("/dev/null")));
     }
 
     #[test]

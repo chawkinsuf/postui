@@ -13,7 +13,7 @@ use postui_core::varmodel::VarMeta;
 pub const MASK_MIN_CHARS: usize = 4;
 
 /// The secret values to hide.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct Mask {
     /// The values themselves, those long enough, each once.
     values: Vec<String>,

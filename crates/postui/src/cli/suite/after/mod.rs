@@ -2,17 +2,20 @@
 //! 2026-12-30 §5): looked through, copied as text, sent again, and opened in
 //! the app. [`Triage`] does the copying and the sending, whatever shows it;
 //! [`follow`] is the line of keys under the totals, and [`look`] the results
-//! view.
+//! view. A resend prints a new table of the whole run below the earlier ones,
+//! which are never written over, and `-o`'s file is written again.
 
 mod copy;
 mod failures;
 mod triage;
 mod view;
 
-use super::live::{FileNote, Live, put, wipe};
+use super::live::{Live, put, wipe};
 use super::paint::{Seg, Tone, fit, paint, plain, toned};
 use super::picker::RawGuard;
-use super::{Finished, Keep, Quiet, Rerun, SuiteReport, Which, printable};
+use super::{
+    Finished, Keep, Plan, Quiet, Rerun, SuiteReport, SuiteResult, Watch, Which, printable,
+};
 use crate::app::start_at::StartAt;
 use crate::cli::mask::Mask;
 use crate::cli::run::{RunOpts, Session, Settings, session};
@@ -50,6 +53,8 @@ pub(in crate::cli) struct Again {
     pub jobs: usize,
     /// `--error-lines`, when given.
     pub error_lines: Option<usize>,
+    /// `-o`'s file, when given.
+    pub output: Option<PathBuf>,
     /// Whether its live view is colored.
     pub color: bool,
 }
@@ -326,12 +331,83 @@ pub(in crate::cli) async fn follow(done: Finished, again: Again, host: &Host) ->
     at_keys(triage, &mut Tty { out: io::stdout() }, clipboard, host.open_app).await
 }
 
+/// The live view of a resend: it is told of the requests that are sent, and
+/// its rows are all of the run's.
+struct Resend<W: Write> {
+    live: Live<W>,
+    /// The row of each request that is sent.
+    rows: Vec<usize>,
+    /// The [`Triage`]'s: what a send says of its URL hides only variables
+    /// that are secrets, not a secret's value written out.
+    mask: Mask,
+}
+
+impl<W: Write> Watch for Resend<W> {
+    /// `live` has begun, with the whole run's plan.
+    fn begin(&mut self, _plan: &Plan) {}
+    fn may_start(&self, index: usize) -> bool {
+        self.live.may_start(self.rows[index])
+    }
+    fn started(&mut self, index: usize, url: Option<&str>) {
+        let url = url.map(|url| self.mask.apply(url));
+        self.live.started(self.rows[index], url.as_deref());
+    }
+    fn finished(&mut self, index: usize, result: &SuiteResult) {
+        // The body's text has been through the mask.
+        let error_text = result.error_text.clone();
+        let shown = SuiteResult { error_text, ..result.masked(&self.mask) };
+        self.live.finished(self.rows[index], &shown);
+    }
+    fn ticks(&self) -> bool {
+        self.live.ticks()
+    }
+    fn tick(&mut self) {
+        self.live.tick();
+    }
+}
+
+/// Sends what is `ready` until `cancel` completes, in a new table that shows
+/// how it goes and then what the whole run came to (triage spec T1, T3, T5).
+async fn resend<T: Terminal>(
+    triage: &mut Triage,
+    term: &mut T,
+    ready: Ready,
+    cancel: LocalBoxFuture<'static, ()>,
+) {
+    let rows = triage.rows(&ready);
+    let mut live = new_table(triage, term);
+    live.already(triage.others(&rows));
+    let mut watch = Resend { live, rows, mask: triage.mask.clone() };
+    let done = ready.send(&mut watch, cancel).await;
+    triage.landed(done);
+    let (report, file) = triage.whole();
+    watch.live.finish(&report, file);
+}
+
+/// Prints a new table of what the whole run has come to (triage spec T4, T9).
+fn print_table<T: Terminal>(triage: &mut Triage, term: &mut T) {
+    let (report, file) = triage.whole();
+    new_table(triage, term).finish(&report, file);
+}
+
+/// The live view of a new table of the whole run, begun after a blank line.
+/// Not in raw mode, which its finish doesn't print for.
+fn new_table<'a, T: Terminal>(triage: &Triage, term: &'a mut T) -> Live<&'a mut T::Out> {
+    write(term.out(), b"\r\n");
+    let (size, again) = (term.size(), &triage.again);
+    let mut live = Live::new(term.out(), again.color, size, again.error_lines);
+    live.begin(&triage.plan);
+    live
+}
+
 /// What the line of keys gives way to.
 enum Next {
     Quit,
     Look,
     /// A resend; boxed for clippy's `large_enum_variant`.
     Send(Box<Ready>),
+    /// A new table, though there is nothing to send.
+    Print,
 }
 
 /// [`follow`] on `term`. Raw mode is on only while the keys or the results
@@ -372,24 +448,37 @@ async fn at_keys<T: Terminal>(
                     if let Some(ready) = triage.start(&triage.failing()) {
                         break Next::Send(Box::new(ready));
                     }
+                    // It may have found a new secret all the same.
+                    if triage.due {
+                        break Next::Print;
+                    }
                 }
                 Key::Look => break Next::Look,
                 Key::Quit => break Next::Quit,
                 Key::Other | Key::Resized => {}
             }
         };
+        // The line is gone before anything else comes, so none is left behind
+        // when the terminal is another size after the view.
         let mut buf = Vec::new();
         wipe(&mut buf, drawn);
-        let ready = match next {
-            Next::Send(ready) => ready,
-            Next::Quit => {
-                write(term.out(), &buf);
-                break;
+        write(term.out(), &buf);
+        match next {
+            Next::Quit => break,
+            Next::Send(ready) => {
+                // Before raw mode goes, from when a Ctrl+C is a signal.
+                let cancel = term.cancel().await;
+                drop(events);
+                drop(raw);
+                resend(&mut triage, term, *ready, cancel).await;
+                triage.failures.drop_passed();
             }
-            // The line is gone before the view comes, so none is left behind
-            // when the terminal is another size after it.
+            Next::Print => {
+                drop(events);
+                drop(raw);
+                print_table(&mut triage, term);
+            }
             Next::Look => {
-                write(term.out(), &buf);
                 drop(events);
                 drop(raw);
                 let mut row = 0;
@@ -411,25 +500,15 @@ async fn at_keys<T: Terminal>(
                         }
                     }
                 };
-                triage.failures.drop_passed();
-                if back {
-                    continue;
+                if triage.due {
+                    print_table(&mut triage, term);
                 }
-                break;
+                triage.failures.drop_passed();
+                if !back {
+                    break;
+                }
             }
-        };
-        // A blank line between the runs.
-        put(&mut buf, "");
-        write(term.out(), &buf);
-        // Before raw mode goes, from when a Ctrl+C is a signal.
-        let cancel = term.cancel().await;
-        drop(events);
-        drop(raw);
-        let size = term.size();
-        let mut live = Live::new(term.out(), color, size, triage.again.error_lines);
-        let report = triage.landed(ready.send(&mut live, cancel).await);
-        live.finish(&report, FileNote::None);
-        triage.failures.drop_passed();
+        }
     }
     triage.status()
 }
@@ -549,9 +628,9 @@ fn write(out: &mut impl Write, buf: &[u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cli::AppError;
     use crate::cli::run::FAILED;
-    use crate::cli::suite::{Failed, SuiteResult, Totals, suite};
+    use crate::cli::suite::{Failed, Totals, screen, suite};
+    use crate::cli::{AppError, live_output};
     use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
     use postui_core::prepare::SECRET_MASK;
     use postui_core::project::{EditFlag, Project, ProjectLock};
@@ -560,6 +639,7 @@ mod tests {
     use std::cell::{Cell, RefCell};
     use std::collections::VecDeque;
     use std::convert::Infallible;
+    use std::ops::{Deref, DerefMut};
     use std::pin::Pin;
     use std::rc::Rc;
     use wiremock::matchers::path;
@@ -630,22 +710,56 @@ mod tests {
     }
 
     /// The project at `root`, run without any option typed.
-    async fn ran(root: &Path) -> Triage {
+    async fn ran(root: &Path) -> Ran {
         ran_with(root, vec![], None).await
     }
 
-    async fn ran_with(
+    async fn ran_with(root: &Path, vars: Vec<(String, String)>, error_lines: Option<usize>) -> Ran {
+        ran_on((80, 24), root, vars, error_lines, None).await
+    }
+
+    /// A run, as `live_suite` does one, on a terminal of `size`.
+    async fn ran_on(
+        size: (u16, u16),
         root: &Path,
         vars: Vec<(String, String)>,
         error_lines: Option<usize>,
-    ) -> Triage {
+        output: Option<PathBuf>,
+    ) -> Ran {
         let g = Global { project: Some(root.to_str().unwrap().into()), json: false };
         let timeout = Some(Duration::from_secs(60));
         let opts = RunOpts { env: None, selects: vec![], vars, show_secrets: false, timeout };
         let (which, cancel) = (Which::default(), std::future::pending());
-        let done = suite(&g, &which, &opts, 2, keeps(true), &mut Quiet, cancel).await.unwrap();
+        let mut printed = Vec::new();
+        let mut live = Live::new(&mut printed, false, Box::new(move || size), error_lines);
+        let mut done = suite(&g, &which, &opts, 2, keeps(true), &mut live, cancel).await.unwrap();
+        done.report.set_error_lines(error_lines);
+        let note = live_output(&mut done.report, &done.mask, output.as_deref());
+        live.finish(&done.report, note);
+        drop(live);
         let settings = done.settings.clone();
-        Triage::new(done, Again { settings, opts, jobs: 2, error_lines, color: false })
+        let again = Again { settings, opts, jobs: 2, error_lines, output, color: false };
+        Ran { triage: Triage::new(done, again), printed, size }
+    }
+
+    /// A run that is over: its failures, and all that it printed.
+    struct Ran {
+        triage: Triage,
+        printed: Vec<u8>,
+        size: (u16, u16),
+    }
+
+    impl Deref for Ran {
+        type Target = Triage;
+        fn deref(&self) -> &Triage {
+            &self.triage
+        }
+    }
+
+    impl DerefMut for Ran {
+        fn deref_mut(&mut self) -> &mut Triage {
+            &mut self.triage
+        }
     }
 
     /// What the user does next.
@@ -735,7 +849,10 @@ mod tests {
     /// A terminal whose user presses what `showings` says. One that shows the
     /// keys more often, or waits for a key more, fails the test.
     struct Fake {
+        /// What the run printed, and all that was written since.
+        printed: Vec<u8>,
         out: Vec<u8>,
+        size: (u16, u16),
         showings: VecDeque<Showing>,
         /// Whether a Ctrl+C stops each resend; one past the end isn't.
         cancels: VecDeque<bool>,
@@ -752,7 +869,9 @@ mod tests {
     impl Fake {
         fn new(showings: impl IntoIterator<Item = Showing>) -> Fake {
             Fake {
+                printed: Vec::new(),
                 out: Vec::new(),
+                size: (80, 24),
                 showings: showings.into_iter().collect(),
                 cancels: VecDeque::new(),
                 app_fails: None,
@@ -765,6 +884,35 @@ mod tests {
 
         fn shown(&self) -> String {
             String::from_utf8(self.out.clone()).unwrap()
+        }
+
+        /// What is on the terminal below the run's own table, which is still
+        /// as it was, and nothing it scrolled back to is missing.
+        fn below(&self, server: &MockServer) -> Vec<String> {
+            let before = self.terminal(server, b"");
+            let mut now = self.terminal(server, &self.out);
+            let below = now.split_off(before.len().min(now.len()));
+            assert_eq!(now, before);
+            below
+        }
+
+        /// All that is on the terminal, the run's own table and what was
+        /// `written` since: each line's words, a number of milliseconds as
+        /// `_` and `server`'s address as `http://x`.
+        fn terminal(&self, server: &MockServer, written: &[u8]) -> Vec<String> {
+            let (cols, rows) = self.size;
+            let all = [&self.printed[..], written].concat();
+            let words = |line: &String| {
+                let line = line.replace(&server.uri(), "http://x");
+                let mut words: Vec<&str> = line.split_whitespace().collect();
+                for at in 1..words.len() {
+                    if matches!(words[at], "ms" | "s") {
+                        words[at - 1] = "_";
+                    }
+                }
+                words.join(" ")
+            };
+            screen::Screen::after(cols, rows, &all).text().iter().map(words).collect()
         }
     }
 
@@ -810,7 +958,8 @@ mod tests {
         }
 
         fn size(&self) -> Box<dyn Fn() -> (u16, u16)> {
-            Box::new(|| (80, 24))
+            let size = self.size;
+            Box::new(move || size)
         }
 
         fn raw(&mut self) -> Result<FakeRaw, CliError> {
@@ -896,7 +1045,9 @@ mod tests {
     }
 
     /// Runs the keys, with a clipboard that writes to the file it gives back.
-    async fn at(triage: Triage, term: &mut Fake) -> (ExitCode, tempfile::NamedTempFile) {
+    async fn at(ran: Ran, term: &mut Fake) -> (ExitCode, tempfile::NamedTempFile) {
+        let Ran { triage, printed, size } = ran;
+        (term.printed, term.size) = (printed, size);
         let copied = tempfile::NamedTempFile::new().unwrap();
         let cmd = format!("cat > '{}'", copied.path().display());
         APP.set(FakeApp {
@@ -994,8 +1145,8 @@ mod tests {
     }
 
     /// Triage spec K3, K4, K5: quitting leaves nothing of the line behind; a
-    /// resend is a run of its own of what failed, after which the keys stand
-    /// for what still fails, and the exit status goes by that.
+    /// resend sends only what failed, after which the keys stand for what
+    /// still fails, and the exit status goes by that.
     #[tokio::test]
     async fn resending_goes_on_until_nothing_fails() {
         let server = MockServer::start().await;
@@ -1009,14 +1160,288 @@ mod tests {
         assert_eq!(term.shown(), format!("\r\x1b[2K{LINE}\r\n{}", wiped()));
         assert_eq!(sent(&server).await, 2);
 
-        // a passes now, so this run is of b alone.
+        // a passes now, so this resend is of b alone.
         let mut term = Fake::new([keys("r")]);
         let (code, _) = at(ran(dir.path()).await, &mut term).await;
         assert_eq!(code, ExitCode::SUCCESS);
         assert_eq!(sent(&server).await, 5);
         let shown = term.shown();
-        assert!(shown.contains(&format!("{LINE}\r\n{}\r\npostui suite  env dev", wiped())));
-        assert!(shown.contains("1 requests · 1 passed · 0 failed"), "{shown:?}");
+        assert!(shown.starts_with(&format!("\r\x1b[2K{LINE}\r\n{}", wiped())), "{shown:?}");
+        assert!(shown.contains("2 requests · 2 passed · 0 failed"), "{shown:?}");
+    }
+
+    const HEAD: &str = "postui suite env dev space all · 2 requests · 2 at a time";
+    const PASS_A: &str = "✓ GET a 200 _ ms 0 B http://x/a";
+    const PASS_B: &str = "✓ GET b 200 _ ms 0 B http://x/b";
+    /// A new table in which both passed, after its blank line.
+    const ALL_PASS: [&str; 10] = [
+        "",
+        HEAD,
+        "",
+        "main",
+        PASS_A,
+        PASS_B,
+        "",
+        "total _ ms",
+        "",
+        "OK 2 requests · 2 passed · 0 failed · _ ms",
+    ];
+
+    /// One in which a answered 500 with `said`, and b passed.
+    fn a_fails(said: &'static str) -> [&'static str; 11] {
+        let fail = "✗ GET a 500 _ ms 4 B http://x/a";
+        let (total, end) = ("total of 1 _ ms", "FAIL 2 requests · 1 passed · 1 failed · _ ms");
+        ["", HEAD, "", "main", fail, said, PASS_B, "", total, "", end]
+    }
+
+    /// Triage spec T1, T2, T4, by each way out of the view, and `r` at the
+    /// line of keys: one whole table with the new result, below the run's own,
+    /// on a screen that has room for it and on one that hasn't.
+    #[tokio::test]
+    async fn a_resend_prints_a_new_table() {
+        for leave in ["^", "q", "!", "r"] {
+            for (passes, rows) in [(true, 24), (false, 24), (true, 8), (false, 8)] {
+                let server = MockServer::start().await;
+                let then = if passes { status(200) } else { status(500).set_body_string("two!") };
+                answer(&server, "a", &[status(500).set_body_string("one!"), then]).await;
+                answer(&server, "b", &[status(200)]).await;
+                let dir = project(&server.uri());
+                let landed = if passes { "✓ 200  a" } else { "│ two!" };
+                let view = steps(vec![press('r'), Step::Until(landed)], leave);
+                let showings = if leave == "r" { vec![keys("r")] } else { vec![keys("\n"), view] };
+                // Ctrl+C is out of postui, and so is the last that passed.
+                let quits = passes || leave == "!";
+                let after = (!quits).then(|| keys("q"));
+                let mut term = Fake::new(showings.into_iter().chain(after));
+                at(ran_on((80, rows), dir.path(), vec![], None, None).await, &mut term).await;
+                assert_eq!(term.terminal(&server, b""), a_fails("one!")[1..]);
+                let fails = a_fails("two!");
+                let want = if passes { &ALL_PASS[..] } else { &fails };
+                assert_eq!(term.below(&server), want, "{leave:?} {passes} {rows}");
+            }
+        }
+    }
+
+    /// Triage spec T1, T4: a second resend has a table of its own below the
+    /// first's, and a look without a resend, or one in the app, has none.
+    #[tokio::test]
+    async fn only_a_resend_prints_a_table() {
+        let server = MockServer::start().await;
+        let failed = |said| status(500).set_body_string(said);
+        answer(&server, "a", &[failed("one!"), failed("two!"), status(200)]).await;
+        answer(&server, "b", &[status(200)]).await;
+        let dir = project(&server.uri());
+        let look = || [keys("\n"), keys("o"), keys("^")];
+        let showings = look().into_iter().chain([keys("r")]).chain(look()).chain([keys("r")]);
+        let mut term = Fake::new(showings);
+        at(ran(dir.path()).await, &mut term).await;
+        assert_eq!(term.below(&server), [&a_fails("two!")[..], &ALL_PASS].concat());
+    }
+
+    /// `-o`'s file: everything it says, its times as `_`.
+    fn file_text(file: &Path) -> String {
+        let text = std::fs::read_to_string(file).unwrap();
+        let words = |line: &str| {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            let timed = |at: usize| words.get(at + 1).is_some_and(|w| w.starts_with("ms"));
+            let word = |at: usize| if timed(at) { "_" } else { words[at] };
+            (0..words.len()).map(word).collect::<Vec<_>>().join(" ")
+        };
+        text.lines().map(words).collect::<Vec<_>>().join("\n")
+    }
+
+    /// Triage spec F1, T5: after a resend the file has the whole run as it
+    /// stands, and the table says where it is; without one it isn't touched.
+    #[tokio::test]
+    async fn a_resend_writes_the_file_again() {
+        let slow = || status(200).set_delay(Duration::from_secs(50));
+        let failed = |said| status(500).set_body_string(said);
+        let view = || vec![press('r'), Step::Until("✓ 200  a")];
+        #[rustfmt::skip]
+        let table = [
+            // what a and b answer second, the keys, stopped, what the file has then
+            (status(200),    status(200),    vec![keys("r")],                       false, Some(["200", "200", "2 requests, 2 passed, 0 failed"])),
+            (status(200),    failed("two!"), vec![keys("r"), keys("q")],            false, Some(["200", "two!", "2 requests, 1 passed, 1 failed"])),
+            (slow(),         slow(),         vec![keys("r"), keys("q")],            true,  Some(["500", "one!", "2 requests, 0 passed, 2 failed"])),
+            (status(200),    slow(),         vec![keys("\n"), steps(view(), "q"), keys("q")], false, Some(["200", "one!", "2 requests, 1 passed, 1 failed"])),
+            (slow(),         slow(),         vec![keys("\n"), keys("^"), keys("q")], false, None),
+        ];
+        for (a, b, showings, stopped, want) in table {
+            let server = MockServer::start().await;
+            answer(&server, "a", &[failed("one!"), a]).await;
+            answer(&server, "b", &[failed("one!"), b]).await;
+            let dir = project(&server.uri());
+            let file = dir.path().join("report.txt");
+            // Wide enough for the file's path to stay on one line.
+            let ran = ran_on((250, 24), dir.path(), vec![], None, Some(file.clone())).await;
+            let first = file_text(&file);
+            assert!(first.contains("2 requests, 0 passed, 2 failed"), "{first}");
+            std::fs::write(&file, format!("{first}\nuntouched")).unwrap();
+            let mut term = Fake::new(showings);
+            term.cancels.push_back(stopped);
+            at(ran, &mut term).await;
+            let now = file_text(&file);
+            let Some([of_a, of_b, totals]) = want else {
+                assert!(now.ends_with("untouched"), "{now}");
+                continue;
+            };
+            assert!(!now.contains("untouched") && now.contains(totals), "{now}");
+            let rows: Vec<&str> = now.lines().skip(1).collect();
+            assert!(rows[0].starts_with(&format!("{of_a} _ ms GET main/a ")), "{now}");
+            assert!(now.contains(of_b), "{now}");
+            let shown = term.below(&server);
+            assert_eq!(*shown.last().unwrap(), format!("written to {}", file.display()));
+        }
+    }
+
+    /// Triage spec F1, T6: a request that is gone is in the file as it is in
+    /// the table, even if the resend that found it gone was stopped before it
+    /// had another result.
+    #[tokio::test]
+    async fn the_file_agrees_with_the_table_on_a_deleted_request() {
+        let server = MockServer::start().await;
+        let slow = status(200).set_delay(Duration::from_secs(50));
+        answer(&server, "a", &[status(500)]).await;
+        answer(&server, "b", &[status(500), slow]).await;
+        let dir = project(&server.uri());
+        let file = dir.path().join("report.txt");
+        let ran = ran_on((80, 24), dir.path(), vec![], None, Some(file.clone())).await;
+        std::fs::remove_file(dir.path().join("requests/main/a.toml")).unwrap();
+        let mut term = Fake::new([keys("r"), keys("q")]);
+        term.cancels.push_back(true);
+        at(ran, &mut term).await;
+        let gone = "no request \"main/a\"";
+        for text in [term.below(&server).join("\n"), file_text(&file)] {
+            assert_eq!(text.matches(gone).count(), 1, "{text}");
+        }
+    }
+
+    /// Triage spec F2, K5: the last write is the one that counts.
+    #[tokio::test]
+    async fn the_status_goes_by_the_last_write() {
+        let server = MockServer::start().await;
+        answer(&server, "a", &[status(500), status(500), status(500), status(200)]).await;
+        answer(&server, "b", &[status(200)]).await;
+        let dir = project(&server.uri());
+        let folder = dir.path().join("reports");
+        let file = folder.join("report.txt");
+
+        // There is no such folder; then there is.
+        let ran = ran_on((80, 24), dir.path(), vec![], None, Some(file.clone())).await;
+        let mut term = Fake::new([keys("r"), keys("q")]);
+        at(ran, &mut term).await;
+        let shown = term.below(&server);
+        let why = shown.iter().filter(|l| l.starts_with("could not write")).count();
+        assert_eq!((why, shown.iter().filter(|l| *l == "warnings").count()), (1, 1), "{shown:#?}");
+
+        let mut ran = ran_on((80, 24), dir.path(), vec![], None, Some(file.clone())).await;
+        std::fs::create_dir(&folder).unwrap();
+        async fn send_a(triage: &mut Triage) {
+            let ready = triage.start(&["main/a".into()]).unwrap();
+            let done = ready.send(&mut Quiet, std::future::pending()).await;
+            assert!(done.report.results[0].passed());
+            triage.landed(done);
+        }
+        send_a(&mut ran.triage).await;
+        assert_eq!(ran.triage.status(), ExitCode::from(FAILED));
+        let (report, _) = ran.triage.whole();
+        assert!(report.warnings.is_empty());
+        assert_eq!(ran.triage.status(), ExitCode::SUCCESS);
+        assert!(file_text(&file).contains("2 requests, 2 passed, 0 failed"));
+
+        // A good one, then a failed one.
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        send_a(&mut ran.triage).await;
+        let (report, _) = ran.triage.whole();
+        assert_eq!(report.warnings.len(), 1);
+        assert_eq!(report.status(), ExitCode::from(FAILED));
+        assert_eq!(ran.triage.status(), ExitCode::from(FAILED));
+    }
+
+    /// Triage spec T8: a warning is in the new table and the file once, and
+    /// gone once what it is about was dealt with: one of a request, whose
+    /// param overrides the URL's, and one of the project, which has a request
+    /// outside every space.
+    #[tokio::test]
+    async fn a_resend_replaces_the_warnings() {
+        let twice = "method = \"GET\"\nurl = \"{{base}}/a?q=1\"\n\n[params]\nq = \"2\"\n";
+        let once = "method = \"GET\"\nurl = \"{{base}}/a\"\n";
+        let (of_a, loose) = ("requests/main/a.toml", "requests/loose.toml");
+        #[rustfmt::skip]
+        let table = [
+            // the file, what it has when a is sent again, what its warning says, how many there are then
+            (of_a,  Some(twice), "main/a: ", 1),
+            (of_a,  Some(once),  "main/a: ", 0),
+            (loose, Some(twice), loose,      1),
+            (loose, None,        loose,      0),
+        ];
+        for (file, now, says, left) in table {
+            for viewed in [true, false] {
+                let server = MockServer::start().await;
+                answer(&server, "a", &[status(500), status(200)]).await;
+                answer(&server, "b", &[status(200)]).await;
+                let dir = project(&server.uri());
+                put_file(dir.path(), file, twice);
+                let report = dir.path().join("report.txt");
+                let ran = ran_on((80, 24), dir.path(), vec![], None, Some(report.clone())).await;
+                let warned = file_text(&report);
+                let (_, warnings) = warned.split_once("\nwarnings\n").expect(&warned);
+                assert!(warnings.contains(says), "{warned}");
+
+                match now {
+                    Some(now) => put_file(dir.path(), file, now),
+                    None => std::fs::remove_file(dir.path().join(file)).unwrap(),
+                }
+                let view = steps(vec![press('r'), Step::Until("✓ 200")], "^");
+                let shown = if viewed { vec![keys("\n"), view] } else { vec![keys("r")] };
+                let mut term = Fake::new(shown);
+                at(ran, &mut term).await;
+                for text in [term.below(&server).join("\n"), file_text(&report)] {
+                    assert!(text.contains("2 passed"), "{text}");
+                    assert_eq!(text.matches("\nwarnings\n").count(), left, "{text}");
+                    assert_eq!(text.matches(says).count(), left, "{text}");
+                }
+            }
+        }
+    }
+
+    /// Triage spec F4: a pipe or a device has the first report and no other:
+    /// nobody may be reading the pipe any more.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_pipe_is_written_once() {
+        for device in [true, false] {
+            let server = MockServer::start().await;
+            answer(&server, "a", &[status(500).set_body_string("one!"), status(200)]).await;
+            answer(&server, "b", &[status(200)]).await;
+            let dir = project(&server.uri());
+            let pipe = dir.path().join("pipe");
+            let (send, reports) = std::sync::mpsc::channel();
+            let file = if device {
+                PathBuf::from("/dev/null")
+            } else {
+                let made = std::process::Command::new("mkfifo").arg(&pipe).status().unwrap();
+                assert!(made.success());
+                let from = pipe.clone();
+                // It reads on, so a second write shows up here and doesn't
+                // hang the test.
+                std::thread::spawn(move || {
+                    while send.send(std::fs::read_to_string(&from).unwrap()).is_ok() {}
+                });
+                pipe
+            };
+            let ran = ran_on((80, 24), dir.path(), vec![], None, Some(file)).await;
+            if !device {
+                let first = reports.recv_timeout(Duration::from_secs(20)).unwrap();
+                assert!(first.contains("2 requests, 1 passed, 1 failed"), "{first}");
+            }
+            let mut term = Fake::new([keys("r")]);
+            assert_eq!(at(ran, &mut term).await.0, ExitCode::SUCCESS);
+            assert!(reports.try_recv().is_err());
+            // The new results went nowhere, so it doesn't say they did.
+            assert_eq!(term.below(&server), ALL_PASS);
+        }
     }
 
     #[tokio::test]
@@ -1032,8 +1457,8 @@ mod tests {
         assert_eq!(sent(&server).await, 5);
     }
 
-    /// Triage spec K4: a request the stopped resend didn't finish keeps its
-    /// earlier result, and the keys come back.
+    /// Triage spec K4, T5: a request the stopped resend didn't finish keeps
+    /// its earlier result, in the new table too, and the keys come back.
     #[tokio::test]
     async fn ctrl_c_stops_a_resend_and_keeps_the_earlier_results() {
         let server = MockServer::start().await;
@@ -1047,23 +1472,27 @@ mod tests {
         term.cancels.push_back(true);
         let (code, copied) = at(ran(dir.path()).await, &mut term).await;
         assert_eq!(code, ExitCode::from(FAILED));
-        assert!(term.shown().contains(" CANCELLED "), "{:?}", term.shown());
+        assert_eq!(term.below(&server)[1..], term.terminal(&server, b""));
         let copied = std::fs::read_to_string(copied.path()).unwrap();
         assert!(copied.contains("\n\nfirst a\n") && copied.contains("\n\nfirst b\n"), "{copied}");
     }
 
-    /// Triage spec K5: `-o` holds the first run, so a resend doesn't mend it.
+    /// Triage spec K5: a file that still can't be written fails the run,
+    /// whatever the resends do.
     #[tokio::test]
     async fn an_unwritten_file_fails_the_run_whatever_the_resends_do() {
         let server = MockServer::start().await;
         answer(&server, "a", &[status(500), status(500), status(200)]).await;
         answer(&server, "b", &[status(200)]).await;
         let dir = project(&server.uri());
-        let mut triage = ran(dir.path()).await;
-        triage.write_failed = true;
+        let file = Some(dir.path().join("no/such/report.txt"));
+        let ran = ran_on((80, 24), dir.path(), vec![], None, file).await;
         let mut term = Fake::new([keys("r"), keys("r")]);
-        assert_eq!(at(triage, &mut term).await.0, ExitCode::from(FAILED));
+        assert_eq!(at(ran, &mut term).await.0, ExitCode::from(FAILED));
         assert_eq!(sent(&server).await, 4);
+        let shown = term.below(&server);
+        let end = "FAIL 2 requests · 2 passed · 0 failed · _ ms".to_string();
+        assert!(shown.contains(&end), "{shown:#?}");
     }
 
     /// Review focus 2 of the plan: a request that is gone stays, with that as
@@ -1080,8 +1509,12 @@ mod tests {
         let (code, copied) = at(triage, &mut term).await;
         assert_eq!(code, ExitCode::from(FAILED));
         assert_eq!(sent(&server).await, 3);
+        // It keeps its row (T6).
+        let gone = "! GET a no request \"main/a\"";
+        let end = "FAIL 2 requests · 1 passed · 1 failed · _ ms";
+        let want = ["", HEAD, "", "main", gone, PASS_B, "", "total of 1 _ ms", "", end];
+        assert_eq!(term.below(&server), want);
         let shown = term.shown();
-        assert!(shown.contains("1 requests · 1 passed · 0 failed"), "{shown:?}");
         // Why the keys are still there.
         assert!(
             shown.contains("\r\x1b[2Kcould not resend: no request \"main/a\"\r\n"),
@@ -1107,6 +1540,7 @@ mod tests {
         assert_eq!(at(triage, &mut term).await.0, ExitCode::from(FAILED));
         assert_eq!(sent(&server).await, 2);
         assert!(term.shown().contains("could not resend: no request \"main/a\"\r\n"));
+        assert!(term.below(&server).is_empty(), "{:#?}", term.below(&server));
     }
 
     /// The copied command names the requests that are left, as a resend
@@ -1187,8 +1621,9 @@ mod tests {
     }
 
     /// The anti-goal: with a secret changed between the run and a resend,
-    /// neither value is shown or copied, whether the result is the resend's
-    /// or, as when it was stopped, still the run's.
+    /// neither value is shown, copied or in the file, whether the result is
+    /// the resend's or, as when it was stopped, still the run's. The body
+    /// held the new value before anything knew it for a secret.
     #[tokio::test]
     async fn a_secret_changed_before_a_resend_stays_hidden() {
         for stopped in [false, true] {
@@ -1201,16 +1636,159 @@ mod tests {
             }
             let dir = project(&server.uri());
             let vars = vec![("auth".to_string(), "Bearer oldsecret".to_string())];
-            let triage = ran_with(dir.path(), vars, None).await;
+            let file = dir.path().join("report.txt");
+            let ran = ran_on((80, 24), dir.path(), vars, None, Some(file.clone())).await;
             put_file(dir.path(), ".postui/secrets.toml", "[dev]\ntoken = \"newsecret\"\n");
             let mut term = Fake::new([keys("r"), keys("cq")]);
             term.cancels.push_back(stopped);
-            let (_, copied) = at(triage, &mut term).await;
+            let (_, copied) = at(ran, &mut term).await;
             let copied = std::fs::read_to_string(copied.path()).unwrap();
             assert!(copied.contains(if stopped { "first: ●" } else { "second: ●" }), "{copied}");
-            for text in [copied, term.shown()] {
+            for text in [copied, term.shown(), std::fs::read_to_string(&file).unwrap()] {
                 assert!(!text.contains("oldsecret") && !text.contains("newsecret"), "{text}");
             }
+        }
+    }
+
+    /// Triage spec T9: a row that wasn't sent again hides a secret the resend
+    /// brought, in the new table and in the file.
+    #[tokio::test]
+    async fn a_row_not_sent_again_hides_the_new_secret() {
+        let server = MockServer::start().await;
+        answer(&server, "a", &[status(500), status(200)]).await;
+        answer(&server, "b", &[status(500).set_body_string("is newsecret now")]).await;
+        let dir = project(&server.uri());
+        let file = dir.path().join("report.txt");
+        let ran = ran_on((80, 24), dir.path(), vec![], None, Some(file.clone())).await;
+        assert!(std::fs::read_to_string(&file).unwrap().contains("newsecret"));
+        put_file(dir.path(), ".postui/secrets.toml", "[dev]\ntoken = \"newsecret\"\n");
+        let view = steps(vec![press('r'), Step::Until("✓ 200  a")], "!");
+        let mut term = Fake::new([keys("\n"), view]);
+        at(ran, &mut term).await;
+        for text in [term.below(&server).join("\n"), std::fs::read_to_string(&file).unwrap()] {
+            assert!(text.contains(&format!("is {SECRET_MASK} now")), "{text}");
+            assert!(!text.contains("newsecret"), "{text}");
+        }
+    }
+
+    /// Triage spec T9: so does a failed check there, though what it gave was
+    /// cut in the middle of the secret when it came, or had an older secret in
+    /// it hidden.
+    #[tokio::test]
+    async fn a_check_not_sent_again_hides_the_whole_new_secret() {
+        let new = "newsecretvalue";
+        let (value, error) = ("x".repeat(50), "x".repeat(35));
+        #[rustfmt::skip]
+        let table = [
+            // the check, the new secret, what the server says, what the run shows of it, what the new table does
+            (".msg",            new,              format!("{value}{new}"),         "newsecre…",   format!("gave \"{value}{SECRET_MASK}\"")),
+            (".msg | fromjson", new,              format!("{error}{new}"),         "newsecre…",   format!("{error}{SECRET_MASK}")),
+            (".msg",            "oldsecret-prod", "is oldsecret-prod now".into(),  "●●●●●●-prod", format!("gave \"is {SECRET_MASK} now\"")),
+        ];
+        for (filter, secret, says, part, line) in table {
+            let server = MockServer::start().await;
+            answer(&server, "a", &[status(500), status(200)]).await;
+            let body = format!("{{\"msg\": \"{says}\"}}");
+            answer(&server, "b", &[status(200).set_body_string(body)]).await;
+            let dir = project(&server.uri());
+            let url = format!("{{{{base}}}}/b?key={secret}");
+            let b = format!("method = \"GET\"\nurl = \"{url}\"\n\n[checks]\njq = [\"{filter}\"]\n");
+            put_file(dir.path(), "requests/main/b.toml", &b);
+            let file = dir.path().join("report.txt");
+            let ran = ran_on((250, 24), dir.path(), vec![], None, Some(file.clone())).await;
+            let first = std::fs::read_to_string(&file).unwrap();
+            assert!(first.contains(part), "{part}: {first}");
+            let secrets = format!("[dev]\ntoken = \"{secret}\"\n");
+            put_file(dir.path(), ".postui/secrets.toml", &secrets);
+            let view = steps(vec![press('r'), Step::Until("✓ 200  a")], "!");
+            let mut term = Fake::new([keys("\n"), view]);
+            at(ran, &mut term).await;
+            for text in [term.below(&server).join("\n"), std::fs::read_to_string(&file).unwrap()] {
+                assert!(text.contains(&line), "{line}: {text}");
+                assert!(!text.contains(part) && !text.contains(secret), "{part}: {text}");
+            }
+        }
+    }
+
+    /// Triage spec T9: a new secret is nowhere in the new table, as in the
+    /// file: not in the URL of the row that was sent, while it is and after,
+    /// and not in one above it that wasn't.
+    #[tokio::test]
+    async fn no_row_of_the_table_shows_a_new_secret() {
+        for (viewed, a) in [(false, 500), (true, 500), (false, 200), (true, 200)] {
+            let server = MockServer::start().await;
+            answer(&server, "a", &[status(a).set_body_string("is newsecret now")]).await;
+            // Slow enough for its row to show that it is sent.
+            let slow = status(200).set_delay(Duration::from_millis(200));
+            answer(&server, "b", &[status(500), slow]).await;
+            let dir = project(&server.uri());
+            for name in ["a", "b"] {
+                let url = format!("{{{{base}}}}/{name}?key=newsecret");
+                let request = format!("method = \"GET\"\nurl = \"{url}\"\n");
+                put_file(dir.path(), &format!("requests/main/{name}.toml"), &request);
+            }
+            let file = dir.path().join("report.txt");
+            let ran = ran_on((80, 24), dir.path(), vec![], None, Some(file.clone())).await;
+            put_file(dir.path(), ".postui/secrets.toml", "[dev]\ntoken = \"newsecret\"\n");
+            let to_b = if a == 500 { vec![press('j')] } else { vec![] };
+            let view = [to_b, vec![press('r'), Step::Until("✓ 200  b")]].concat();
+            let first = if viewed { vec![keys("\n"), steps(view, "^")] } else { vec![keys("r")] };
+            let mut term = Fake::new(first.into_iter().chain((a == 500).then(|| keys("q"))));
+            at(ran, &mut term).await;
+
+            let case = format!("viewed {viewed}, a gave {a}");
+            assert!(!term.shown().contains("newsecret"), "{case}: {}", term.shown());
+            for text in [term.below(&server).join("\n"), std::fs::read_to_string(&file).unwrap()] {
+                assert!(!text.contains("newsecret"), "{case}: {text}");
+                assert_eq!(text.matches(&format!("?key={SECRET_MASK}")).count(), 2, "{case}");
+            }
+        }
+    }
+
+    /// Triage spec T9, F1: a new secret alone has the table printed and the
+    /// file written: when the resend that found it was stopped, and when
+    /// there was only a deleted request to send, in the view or at the line of
+    /// keys, which still says why nothing was sent.
+    #[tokio::test]
+    async fn a_new_secret_is_hidden_though_nothing_landed() {
+        let gone = "could not resend: no request \"main/a\"";
+        let stopped =
+            vec![press('r'), Step::Until("esc stop"), press('^'), Step::Until("esc back")];
+        let refused = vec![press('r'), Step::Until("could not resend: no request \"main/a\"")];
+        #[rustfmt::skip]
+        let table = [
+            // whether a is deleted, the keys
+            (false, vec![keys("\n"), steps(stopped, "^"), keys("q")]),
+            (true,  vec![keys("\n"), steps(refused, "^"), keys("q")]),
+            (true,  vec![keys("r"), keys("q")]),
+        ];
+        for (at_case, (deleted, showings)) in table.into_iter().enumerate() {
+            let server = MockServer::start().await;
+            let slow = status(200).set_delay(Duration::from_secs(50));
+            let failed = status(500).set_body_string("is newsecret now");
+            answer(&server, "a", &[failed, slow]).await;
+            answer(&server, "b", &[status(200)]).await;
+            let dir = project(&server.uri());
+            let url = "method = \"GET\"\nurl = \"{{base}}/b?key=newsecret\"\n";
+            put_file(dir.path(), "requests/main/b.toml", url);
+            let file = dir.path().join("report.txt");
+            let ran = ran_on((80, 24), dir.path(), vec![], None, Some(file.clone())).await;
+            assert!(std::fs::read_to_string(&file).unwrap().contains("newsecret"));
+            put_file(dir.path(), ".postui/secrets.toml", "[dev]\ntoken = \"newsecret\"\n");
+            if deleted {
+                std::fs::remove_file(dir.path().join("requests/main/a.toml")).unwrap();
+            }
+            let mut term = Fake::new(showings);
+            at(ran, &mut term).await;
+
+            let row = if deleted { "no request \"main/a\"" } else { "is ●●●●●● now" };
+            for text in [term.below(&server).join("\n"), std::fs::read_to_string(&file).unwrap()] {
+                assert!(!text.contains("newsecret"), "case {at_case}: {text}");
+                assert!(text.contains(&format!("?key={SECRET_MASK}")), "case {at_case}: {text}");
+                assert_eq!(text.matches(row).count(), 1, "case {at_case}: {text}");
+            }
+            let says = term.shown().contains(&format!("{gone}\r\n"));
+            assert_eq!(says, at_case == 2, "{:?}", term.shown());
         }
     }
 
@@ -1260,8 +1838,10 @@ mod tests {
         let (code, _) = at(ran(dir.path()).await, &mut term).await;
         assert_eq!(code, ExitCode::SUCCESS);
         assert_eq!(sent(&server).await, 5);
-        // The scrollback has nothing but the lines of keys, each wiped.
-        assert_eq!(term.shown(), format!("\r\x1b[2K{LINE}\r\n{}", wiped()).repeat(3));
+        // A table each time it was left, and nothing of the lines of keys.
+        let below = term.below(&server);
+        assert_eq!(below.iter().filter(|line| *line == HEAD).count(), 3, "{below:#?}");
+        assert_eq!(below[below.len() - ALL_PASS.len()..], ALL_PASS);
         // The last view had only what still failed.
         assert!(!term.view.borrow().contains("  b "), "{}", term.view.borrow());
     }
@@ -1405,8 +1985,8 @@ mod tests {
         let response = start.outcome.as_ref().unwrap();
         assert_eq!((response.status, response.body.as_str()), (502, body));
         assert_eq!(sent(&server).await, 3);
-        // Nothing but the lines of keys, each wiped.
-        assert_eq!(term.shown(), format!("\r\x1b[2K{LINE}\r\n{}", wiped()).repeat(2));
+        let below = term.below(&server);
+        assert!(below.len() == 11 && below.contains(&PASS_B.to_string()), "{below:#?}");
     }
 
     /// One nothing came back for has the reason, masked like all of the
@@ -1639,7 +2219,7 @@ mod tests {
             (Clipboard::new_for_test(None, 8), too_large),
         ] {
             let mut term = Fake::new([keys("cq")]);
-            at_keys(ran(dir.path()).await, &mut term, clipboard, open_app).await;
+            at_keys(ran(dir.path()).await.triage, &mut term, clipboard, open_app).await;
             let shown = term.shown();
             assert!(shown.contains(&format!("\x1b[1Fcould not copy: {why}\r\n")), "{shown:?}");
         }

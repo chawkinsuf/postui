@@ -90,6 +90,13 @@ impl<W: Write> Live<W> {
         }
     }
 
+    /// After [`Watch::begin`]: only the requests that `results`, by request
+    /// index, has nothing for are sent, and the others are done with what it
+    /// has (triage spec 2026-12-30 T3).
+    pub(super) fn already(&mut self, results: Vec<Option<SuiteResult>>) {
+        self.board.already(results);
+    }
+
     /// The lines the band may use: the terminal's height less the progress
     /// line, the blank line over it, and the one line the cursor sits on
     /// after the band.
@@ -100,11 +107,15 @@ impl<W: Write> Live<W> {
     /// Ends the view: a cancelled run's unfinished rows are skipped, every
     /// line still in the band prints for good, then the total row
     /// ([`total_row`]), the totals line, what became of `-o`'s file, the
-    /// warnings, and the cursor comes back (spec §5.3, §5.4).
+    /// warnings, and the cursor comes back (spec §5.3, §5.4). After a resend
+    /// `report` is the whole run's, and a request that wasn't finished has its
+    /// result there (triage spec 2026-12-30 T5).
     pub(in crate::cli) fn finish(&mut self, report: &SuiteReport, file: FileNote) {
         let cancelled = report.cancelled();
         if cancelled {
             self.board.skip_unfinished();
+        } else {
+            self.board.settle(&report.results);
         }
         let counts = self.board.counts();
         // The badge agrees with the exit status (R16): a failed `-o` write
@@ -209,8 +220,9 @@ impl<W: Write> Live<W> {
             fit(&mut segs, cols);
             paint(&segs, self.color)
         };
-        let (range, more) = self.board.band(rows.saturating_sub(3));
-        let mut lines: Vec<String> = range.map(|at| fitted(self.row(at, now, band_row))).collect();
+        let (band, more) = self.board.band(rows.saturating_sub(3));
+        let row = |at: usize| fitted(self.row(at, now, band_row));
+        let mut lines: Vec<String> = band.into_iter().map(row).collect();
         let mut more = (more > 0)
             .then(|| fitted(vec![Seg::new(format!("… {more} more"), Some(Tone::Dim), 0)]));
         let mut blank = true;
@@ -358,6 +370,7 @@ impl<W: Write> Drop for Live<W> {
 mod tests {
     use super::*;
     use crate::cli::suite::Totals;
+    use crate::cli::suite::screen::Screen;
     use postui_core::model::Method;
     use std::collections::VecDeque;
 
@@ -404,6 +417,7 @@ mod tests {
             failure: None,
             checks: Vec::new(),
             error_text: None,
+            warnings: Vec::new(),
         }
     }
 
@@ -817,6 +831,85 @@ mod tests {
             assert!(code.starts_with("?25") || rest.starts_with(['F', 'E', 'K']), "{code:?}");
         }
         assert!(run(true).contains("\x1b[32m✓\x1b[0m"));
+    }
+
+    /// Request `index` failing with a body of `lines` lines.
+    fn failing(index: usize, lines: usize) -> SuiteResult {
+        let error_text = Some((0..lines).map(|n| format!("line {n}")).collect());
+        SuiteResult { status: Some(500), error_text, ..ok(index) }
+    }
+
+    /// The lines of a run of `results`, on a terminal of any height.
+    fn table_text(cols: u16, results: &[SuiteResult]) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut live = live(&mut out, false, cols, 500);
+        live.begin(&plan(results.len(), 1));
+        live.finish(&report(results.to_vec(), false, Vec::new()), FileNote::None);
+        drop(live);
+        Screen::after(cols, 500, &out).text()
+    }
+
+    /// Triage spec T2, T3, T5: whatever the terminal's height, a resend's
+    /// table reads as that of a run which gave the same results: rows that
+    /// wrap, those with lines under them and those a stopped resend didn't
+    /// finish included.
+    #[test]
+    fn a_resend_prints_one_whole_table() {
+        let long = |index: usize, status: u16| SuiteResult {
+            url: Some(format!("http://x/{}", "a-long-path/".repeat(6))),
+            status: Some(status),
+            ..failing(index, 1)
+        };
+        let mut old: Vec<SuiteResult> = (0..9).map(ok).collect();
+        old[1] = SuiteResult { url: long(1, 0).url, ..ok(1) };
+        (old[2], old[5], old[7]) = (long(2, 500), failing(5, 3), failing(7, 0));
+        let mut new = old.clone();
+        (new[2], new[5], new[7]) = (ok(2), failing(5, 1), long(7, 404));
+
+        for sent in [&[2, 5, 7][..], &[5]] {
+            for (rows, stopped) in (4..30).flat_map(|rows| [(rows, false), (rows, true)]) {
+                let mut now = old.clone();
+                let mut live = Live::new(Vec::new(), false, Box::new(move || (60, rows)), None);
+                live.begin(&plan(old.len(), 1));
+                let kept = |i: usize| (!sent.contains(&i)).then(|| old[i].clone());
+                live.already((0..old.len()).map(kept).collect());
+                for &index in sent {
+                    live.started(index, new[index].url.as_deref());
+                    live.tick();
+                    assert!(live.drawn < usize::from(rows), "{} of {rows}", live.drawn);
+                    if !stopped {
+                        live.finished(index, &new[index]);
+                        now[index] = new[index].clone();
+                    }
+                }
+                live.finish(&report(now.clone(), false, Vec::new()), FileNote::None);
+                let text = Screen::after(60, rows, &live.out).text();
+                assert_eq!(text, table_text(60, &now), "{sent:?} on {rows}, stopped {stopped}");
+            }
+        }
+    }
+
+    /// Triage spec T3: failures far apart in a table too tall for the screen
+    /// go out together, up to `jobs`, and each shows its progress, whatever
+    /// passed between them.
+    #[test]
+    fn failures_far_apart_are_sent_together() {
+        let (n, sent) = (121, [2, 40, 80, 120]);
+        let mut out = Vec::new();
+        let mut live = live(&mut out, false, 80, 24);
+        live.begin(&plan(n, 4));
+        live.already((0..n).map(|i| (!sent.contains(&i)).then(|| ok(i))).collect());
+        for index in sent {
+            assert!(live.may_start(index), "{index}");
+            live.started(index, Some("http://x"));
+            live.tick();
+        }
+        assert!(live.drawn < 24, "{}", live.drawn);
+        let text = Screen::after(80, 24, live.out).text();
+        let band = &text[text.len() - live.drawn..];
+        for index in sent {
+            assert!(band.iter().any(|line| line.contains(&name(index))), "{index}: {band:#?}");
+        }
     }
 
     /// Spec 2026-11-13 §5.5: the cursor comes back however the view ends.

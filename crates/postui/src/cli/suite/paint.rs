@@ -565,6 +565,7 @@ mod tests {
             failure: None,
             checks: Vec::new(),
             error_text: None,
+            warnings: Vec::new(),
         }
     }
 

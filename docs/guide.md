@@ -248,6 +248,13 @@ mouse wheel scroll its details. `c` and `r` copy and resend the selected
 request; one that passes now gets a ✓ and stays until you leave. `Esc` goes
 back to the line of keys.
 
+A resend prints a new table below the old one, with the latest result of
+every request in the run, ready to copy. From the line of keys it prints as
+the requests are sent; from the results it prints once, when you leave them.
+The time on its last line stays that of the first run. A file from `-o` is
+written again with the same results. A pipe or a device, such as
+`/dev/stdout`, gets the first report only.
+
 `o` opens the selected request in postui, the failed response already there.
 Nothing is sent. postui switches to the run's environment and selector
 options and stays on them the next time you open it. A variable you gave with
@@ -257,8 +264,8 @@ another postui window, or while an agent is editing it.
 
 Secrets are masked in the results and in what you copy, unless the run had
 `--show-secrets`. After `o`, postui shows the response as it came, secrets
-included. A file from `-o` keeps the first run's report, whatever you
-resend, and if it couldn't be written the exit status stays 1.
+included. A send in postui changes neither the table nor the file from `-o`.
+If that file couldn't be written the last time, the exit status is 1.
 There are no keys after a compare run, a run you stopped, or one with
 `--plain` or `--json`, or when the input or output isn't a terminal.
 

@@ -137,6 +137,7 @@ mod tests {
             },
             jobs: 1,
             error_lines: None,
+            output: None,
             color: false,
         }
     }
@@ -165,9 +166,14 @@ mod tests {
             failure: None,
             checks: vec![],
             error_text: None,
+            warnings: Vec::new(),
         };
-        let exchange =
-            Exchange { sent_headers: vec![], request_body: None, response: Some(response) };
+        let exchange = Exchange {
+            sent_headers: vec![],
+            request_body: None,
+            response: Some(response),
+            outcomes: vec![],
+        };
         Failed { name: "A request".into(), result, exchange: Some(exchange) }
     }
 
