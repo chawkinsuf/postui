@@ -430,7 +430,7 @@ impl JqReport {
 
 /// `404 Not Found`: the code and its reason, or the code alone when it has
 /// none.
-fn status_line(status: u16) -> String {
+pub(super) fn status_line(status: u16) -> String {
     match reqwest::StatusCode::from_u16(status).ok().and_then(|s| s.canonical_reason()) {
         Some(reason) => format!("{status} {reason}"),
         None => status.to_string(),

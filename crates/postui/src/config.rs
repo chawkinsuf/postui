@@ -1201,6 +1201,10 @@ pub enum CliParse {
     /// itself pushes", so a plain `--keydump` reproduces the app's exact
     /// input conditions.
     Keydump { flags: Option<u8> },
+    /// [`HOLD_ARG`](crate::clipboard::HOLD_ARG), alone on the line: what
+    /// postui starts itself with to keep a copy after it exits. Not in any
+    /// usage.
+    HoldClipboard,
     /// A command (`postui show`, ...): run it, print its report, and exit
     /// with its status.
     Command(crate::cli::Command),
@@ -1215,7 +1219,8 @@ pub enum CliParse {
 
 /// What `--help` prints to stdout, and a usage error to stderr after its
 /// reason. Every flag [`parse_cli`] reads and every command is listed (a
-/// test checks each).
+/// test checks each), but for postui's own
+/// [`HOLD_ARG`](crate::clipboard::HOLD_ARG).
 pub const USAGE: &str = "\
 usage: postui [--debug-ai] [directory]
        postui <command> [options]
@@ -1260,6 +1265,11 @@ A directory named like a command opens as ./name.
 /// A first argument that is one of [`crate::cli::SUBCOMMANDS`] makes the
 /// line a command, which [`crate::cli::parse`] reads whole (R18).
 pub fn parse_cli(args: Vec<OsString>) -> CliParse {
+    // Only alone, so every other line parses as if there were no such
+    // argument.
+    if args == [crate::clipboard::HOLD_ARG] {
+        return CliParse::HoldClipboard;
+    }
     if let Some(first) = args.first()
         && crate::cli::SUBCOMMANDS.contains(&&*first.to_string_lossy())
     {
@@ -2222,6 +2232,24 @@ osc52_limit = 1024
         // It runs alone.
         assert_eq!(mistake(&["--setup", "/abs/x"]), "--setup takes no other arguments");
         assert_eq!(mistake(&["--debug-ai", "--setup"]), "--setup takes no other arguments");
+    }
+
+    /// The clipboard helper's argument is postui's own: alone it starts the
+    /// helper, on any other line it is as unknown as before, and no usage
+    /// names it.
+    #[test]
+    fn parse_cli_hold_clipboard_is_hidden() {
+        assert_eq!(cli(&["--hold-clipboard"]), CliParse::HoldClipboard);
+        let unknown = "unknown option '--hold-clipboard'";
+        assert_eq!(mistake(&["--hold-clipboard", "/abs/x"]), unknown);
+        assert_eq!(mistake(&["/abs/x", "--hold-clipboard"]), unknown);
+        assert_eq!(mistake(&["--hold-clipboard", "--help"]), unknown);
+        assert_eq!(mistake(&["--hold-clipboard=x"]), "unknown option '--hold-clipboard=x'");
+        assert!(matches!(cli(&["show", "--hold-clipboard"]), CliParse::CommandUsage { .. }));
+        let commands = crate::cli::SUBCOMMANDS.iter().map(|command| crate::cli::usage(command));
+        for usage in commands.chain([USAGE]) {
+            assert!(!usage.contains("hold-clipboard"), "{usage}");
+        }
     }
 
     #[test]

@@ -6,6 +6,8 @@
 //! run tells a [`Watch`] what happens as it happens; the report keeps the
 //! rows in sidebar order whatever order they finished in.
 
+#[cfg_attr(not(test), expect(dead_code, reason = "the keys after a run use it, task 6"))]
+mod after;
 mod board;
 pub(super) mod compare;
 mod excerpt;
@@ -426,7 +428,7 @@ pub struct Finished {
     /// run.
     pub mask: Mask,
     /// What the run stood on when it started (triage spec K6).
-    #[cfg_attr(not(test), expect(dead_code, reason = "the copied command has them, task 5"))]
+    #[cfg_attr(not(test), expect(dead_code, reason = "the keys after a run have them, task 6"))]
     pub(super) settings: Settings,
     /// The results that failed, in sidebar order.
     #[cfg_attr(not(test), expect(dead_code, reason = "the keys after a run have them, task 6"))]
@@ -434,9 +436,9 @@ pub struct Finished {
 }
 
 /// A request that failed.
-#[cfg_attr(not(test), expect(dead_code, reason = "copied from here, task 5"))]
 pub(super) struct Failed {
     /// Its display name, as the listing has it.
+    #[cfg_attr(not(test), expect(dead_code, reason = "the results view lists it, task 7"))]
     pub name: String,
     pub result: SuiteResult,
     /// `None` when the run didn't keep it ([`Keep`]), or the request

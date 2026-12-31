@@ -26,12 +26,15 @@ pub(in crate::cli) enum Keep {
     Responses,
 }
 
-/// A request as it went out and the response as it came, whole and unmasked:
-/// whatever shows or copies them masks them.
-#[cfg_attr(not(test), expect(dead_code, reason = "copied from here, task 5"))]
+/// A request as it was prepared and the response as it came, whole and
+/// unmasked: whatever shows or copies them masks them. One that couldn't be
+/// sent ([`Failure::NotSent`], such as an `ftp://` URL) has one too, though
+/// nothing went out.
 pub(in crate::cli) struct Exchange {
-    /// Every header the send puts on the wire.
+    /// Every header a send puts on the wire.
+    #[cfg_attr(not(test), expect(dead_code, reason = "the results view shows them, task 7"))]
     pub sent_headers: Vec<SentHeader>,
+    #[cfg_attr(not(test), expect(dead_code, reason = "the results view shows it, task 7"))]
     pub request_body: Option<String>,
     /// `None` when nothing came back.
     pub response: Option<RawResponse>,

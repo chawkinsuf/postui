@@ -32,6 +32,11 @@ fn main() -> anyhow::Result<ExitCode> {
             return Ok(print_out(&version).unwrap_or(ExitCode::SUCCESS));
         }
         postui::config::CliParse::Keydump { flags } => return postui::keydump::run(flags),
+        // Started by `Clipboard::copy_and_leave`, which gives it the text.
+        postui::config::CliParse::HoldClipboard => {
+            let text = std::io::read_to_string(std::io::stdin());
+            return Ok(text.map_or(ExitCode::FAILURE, postui::clipboard::hold));
+        }
         postui::config::CliParse::Setup => {
             let setup = postui::setup::setup_text(
                 cfg!(target_os = "macos"),

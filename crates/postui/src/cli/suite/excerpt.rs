@@ -21,14 +21,10 @@ pub(super) const PLAIN_CHARS: usize = 1_000;
 /// mask goes on before the text is changed in any other way, so no cut or
 /// join of the lines leaves part of a secret.
 pub(super) fn error_text(body: &[u8], mask: &Mask) -> Vec<String> {
-    // A NUL is UTF-8, but no text has one.
-    let text = match std::str::from_utf8(body) {
-        Ok(text) if !text.contains('\0') => text,
-        _ => return vec!["(not text)".to_string()],
+    let text = match readable(body) {
+        Ok(text) => text,
+        Err(says) => return vec![says.to_string()],
     };
-    if text.trim().is_empty() {
-        return vec!["(empty body)".to_string()];
-    }
     // Asked of the body as it came: a masked number is not JSON.
     let json = is_json(text);
     let text = mask.apply(text);
@@ -39,6 +35,18 @@ pub(super) fn error_text(body: &[u8], mask: &Mask) -> Vec<String> {
         vec![shown(&lines.map(str::trim).collect::<Vec<_>>().join(" "))]
     } else {
         lines.map(shown).collect()
+    }
+}
+
+/// `body` as the text it is, or what to say in its place when there is none
+/// to read (triage spec E4).
+pub(super) fn readable(body: &[u8]) -> Result<&str, &'static str> {
+    match std::str::from_utf8(body) {
+        // A NUL is UTF-8, but no text has one.
+        Ok(text) if text.contains('\0') => Err("(not text)"),
+        Ok(text) if text.trim().is_empty() => Err("(empty body)"),
+        Ok(text) => Ok(text),
+        Err(_) => Err("(not text)"),
     }
 }
 
