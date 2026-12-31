@@ -140,13 +140,56 @@ enter look · c copy failures · r resend failures · q quit
 | K1 | The line of keys shows after an ordinary live run that finished with a failure, when stdin is a terminal too. Otherwise the command exits as today: all passed, cancelled, `--plain`, `--json`, a pipe, a compare run | mine (approved) |
 | K2 | `enter` opens the results view. `c` copies every failure. `r` resends the failures. `q`, `esc` and ctrl+c quit | mine (approved); `esc` and ctrl+c: mine |
 | K3 | Quitting erases the line of keys, so the scrollback is as today | mine |
-| K4 | `r` reads the project's files again and runs only the failures with the same settings, as a new live run below the first. The keys then stand for what still fails; if nothing does, the command exits. Ctrl+C stops the resend: a request it didn't finish keeps its earlier result, and the keys come back | mine |
-| K5 | The exit status says how things stand at the end: 1 if any request still fails, else 0. `-o` holds the first run; if it couldn't be written the status is 1 whatever the resends did, as today | mine |
+| K4 | `r` reads the project's files again and runs only the failures with the same settings. The table shows how they go (T1 to T8). The keys then stand for what still fails; if nothing does, the command exits. Ctrl+C stops the resend: a request it didn't finish keeps its earlier result, and the keys come back | mine; the table: task #375, below |
+| K5 | The exit status says how things stand at the end: 1 if any request still fails, else 0. `-o`'s file is written again after a resend (F1 to F4), and if the last write failed the status is 1 whatever the resends did | mine; that a resend updates the file: you, task #375, below |
 | K6 | The environment and every selector's pick are fixed when the run starts, those that came from what the app had saved included. Resends, `o` and the copied command all use them, so switching environment in the app in between changes none of them | mine |
+
+### The table after a resend
+
+*2026-12-31, task #375.* Until now `r` printed a small table of the failures
+below the first one, leaving the results view put the terminal back as it
+was, and `-o` kept the first run. The user, after trying it: "i hit resend
+from the tui that changed a 400 to a 200. but when it exited, the row didnt
+update. couldnt we do that?", and "if i hit resend without opening the tui,
+it would update the row right?" So a resend brings the table up to date.
+
+A table too tall for the screen can't be rewritten where it has scrolled
+off: "maybe it should print a new table entirely", "because when i would
+really care would be if i want to copy it and send it somewhere. so not
+updating rows off the screen doesnt help much" (you). So the goal is that
+after any resend, one that was stopped included, the terminal and its
+scrollback hold **one whole table in one piece**, header to totals, with
+every request's latest result, to select and copy. Nothing that isn't part
+of it stands inside it.
+
+| # | Rule | From |
+|---|------|------|
+| T1 | A resend with `r`, and leaving the results view (`esc`, `q`, ctrl+c) after a resend there that landed, brings the row and the lines under it up to date | you |
+| T2 | With it go the total row, the counts and the ` OK ` or ` FAIL ` | mine |
+| T3 | Every row to redraw is still on the screen, whole, and the terminal's size hasn't changed since the table was printed: the table is redrawn in place from the first of them down. What is above isn't touched | mine |
+| T4 | Otherwise the whole table prints again below, its header included, and what was there stays in the scrollback as it was. Never some in place and some below | printing the whole table: you; the rest: mine |
+| T5 | While `r` runs, either way, the rows being sent show their progress as in any live run, and the others have the results they had. From the view the table is printed once, finished | mine |
+| T6 | A request a stopped resend didn't finish has its earlier result in the table, and the badge is ` OK ` or ` FAIL `, not ` CANCELLED ` | mine |
+| T7 | Nothing landed in the view: the screen stays as it was | mine |
+| T8 | A request deleted since the run keeps its row, with `no request "…"`. With only such requests to send nothing is sent, so the table stays and the note says why | mine |
+| T9 | The counts and the total row are of all the rows shown. The time on the totals line stays the first run's, how long the whole run took: a resend of a few requests says nothing of that | mine |
+| T10 | A warning the resend gives joins the table's. All that is printed again goes through the mask of the run and its resends together | mine |
+| T11 | Whether a row is on the screen is counted from the cursor back, in lines as they wrapped, the line of keys among them. What can't be counted for sure (text that terminals give different widths) counts as gone | mine |
+
+`-o`'s file: "yes, update the -o file too" (you, asked with the first run's
+results then gone from it named as the cost).
+
+| # | Rule | From |
+|---|------|------|
+| F1 | The file is written again after each resend with `r` that landed a result, a stopped one included, and when the view is left after one that did. With nothing landed it isn't touched | that it is updated: you; when: mine |
+| F2 | It holds the whole run with every request's latest result, by the code that wrote it first, so it agrees with the table | mine |
+| F3 | A write that fails is a warning, as the first one is. The status and the badge go by the last write: a good one clears an earlier failure | mine |
+| F4 | A send made in the app after `o` changes neither the table nor the file (O4) | mine |
 
 ### The results view
 
-Full screen, on the alternate screen, so leaving it puts the terminal back.
+Full screen, on the alternate screen, so leaving it puts the terminal back;
+then the table is brought up to date (T1).
 
 ```
  2 failures                │ GET http://127.0.0.1:8080/v1/customers/42/invoices/7
@@ -227,6 +270,13 @@ postui suite customer/invoices/get-invoice-by-id -p /home/me/billing --env dev -
   starting a second process, so the response stays in memory.
 - **Files:** `clipboard` settings come from `Config`, project files through
   `Project`. No new file access.
+- **The table after a resend** (task #375): the live view's `finish` gives
+  back a `Table`: the run's list, and how many lines of the screen each line
+  of it took. `Live::again` takes it up for a resend, every other row
+  already final, to draw over it or below. `Triage` has the whole run's
+  report, without the error bodies: those are read again from the kept
+  responses when the table or the file needs them, so a large one isn't
+  held twice and the newest mask is on all of it.
 
 ## 7. Costs to know about
 
@@ -254,6 +304,12 @@ postui suite customer/invoices/get-invoice-by-id -p /home/me/billing --env dev -
   resend, and the resend still goes to the first one.
 - App start: request, environment, selections and response in place;
   refused while locked or flagged.
+- The table after a resend (#375): the whole screen and its scrollback as
+  text, on a stand-in terminal that wraps and scrolls. Left by each key; `r`
+  that passes, fails again, is stopped; wrapped rows; error lines that come
+  and go; a row on the screen's top line and one line above it; one of two
+  rows scrolled off; a new size. The file after each kind of resend, and
+  after a failed write and then a good one.
 - By hand in tmux before merge: the run, the view, `o` and back, and
   pasting after quitting.
 
