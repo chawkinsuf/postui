@@ -208,8 +208,9 @@ const REQUESTS_USAGE: &str = concat!(
     "\
 usage: postui requests [-p <dir|name>] [--space <space>] [--json]
 
-The project's requests in sidebar order: each one's slug, method, URL as
-written, name, and file (relative to the root).
+The project's requests as the sidebar groups them: spaces, folders and
+requests, each with what to type for it on the right. --json has each
+one's slug, method, URL as written, name and file.
 
 ",
     project_flag!(),

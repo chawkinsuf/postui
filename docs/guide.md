@@ -216,19 +216,40 @@ app has open, and a run without `-i` neither reads nor writes them. Esc or
 `q` cancels the picker with exit status 1, Ctrl+C with 130, and nothing is
 sent or kept. A pipe, `--plain` or `TERM=dumb` gives plain text instead.
 
-Name requests to send only those, for example the ones that failed:
+`postui requests` lists the requests grouped like the sidebar, with what to
+type for each on the right:
 
-```sh
-postui suite main/users/list main/users/get --env v1 --against v2
+```
+Customer API                 customer
+  invoices/
+    GET  Get invoice by ID   invoices/get-invoice-by-id
+    GET  List invoices       invoices/list-invoices
+
+Admin API                    admin
+  GET  Health                health
 ```
 
-A name is a request's slug, as `postui requests` lists it. The requests go
-out in the sidebar's order whatever order you name them in, each once. A
-name that isn't in the project stops the run before anything is sent. Names
-work in an ordinary run and a compare run, and with `-i`, where a Requests
-row takes the Space row's place; `--space` can't go with them. The report's
-heading says `requests (named)` in place of the space, so it isn't taken for
-a full run.
+A folder has a path there too when its directory's name differs from its
+own. `--json` lists each request's full slug, URL and file.
+
+Name requests, folders or spaces to send only those, for example the ones
+that failed:
+
+```sh
+postui suite invoices/list-invoices "Get invoice by ID" --env v1 --against v2
+```
+
+A name is a path from that list, with or without the space in front
+(`customer/invoices`), or a display name. A folder sends everything in it,
+and a `/` after its path tells it from a request with the same path. A name
+that matches more than one thing is an error that lists them. `--space`
+takes a space's slug or display name, and looks names up in that space
+only. The requests go out in the sidebar's order whatever order you name
+them in, each once. A name that matches nothing stops the run before
+anything is sent. Names work in an ordinary run and a compare run, and with
+`-i`, where a Requests row takes the Space row's place. The report's heading
+says `requests (named)` in place of the space, so it isn't taken for a full
+run. `postui run` takes a request's name the same way.
 
 A run started from the picker begins with the command that does the same
 again, to copy and paste:

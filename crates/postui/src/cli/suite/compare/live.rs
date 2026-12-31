@@ -461,7 +461,9 @@ mod tests {
             differing: Vec::new(),
             one_side_vars: Vec::new(),
             changed: Vec::new(),
-            lines: std::iter::once(Line::Space { name: "main".into() }).chain(requests).collect(),
+            lines: std::iter::once(Line::Space { slug: "main".into(), name: "main".into() })
+                .chain(requests)
+                .collect(),
             total: n,
             details: Details::Summary,
         }
@@ -1194,11 +1196,11 @@ mod tests {
         };
         let mut plan = plan(3, 3);
         plan.lines = vec![
-            Line::Space { name: "main".into() },
+            Line::Space { slug: "main".into(), name: "main".into() },
             request(1, 0),
-            Line::Folder { depth: 1, name: "accounts".into() },
+            Line::Folder { depth: 1, path: "main/accounts".into(), name: "accounts".into() },
             request(2, 1),
-            Line::Folder { depth: 2, name: "deep".into() },
+            Line::Folder { depth: 2, path: "main/accounts/deep".into(), name: "deep".into() },
             request(3, 2),
         ];
         live.begin(&plan);
@@ -2033,12 +2035,12 @@ mod tests {
             name: name(index),
         };
         let lines = vec![
-            Line::Space { name: "main".into() },
+            Line::Space { slug: "main".into(), name: "main".into() },
             request(1, 0, Method::Get),
-            Line::Folder { depth: 1, name: "accounts".into() },
+            Line::Folder { depth: 1, path: "main/accounts".into(), name: "accounts".into() },
             request(2, 1, Method::Options),
             request(2, 2, Method::Get),
-            Line::Folder { depth: 2, name: "admin".into() },
+            Line::Folder { depth: 2, path: "main/accounts/admin".into(), name: "admin".into() },
             request(3, 3, Method::Get),
         ];
         let plan = ComparePlan { lines, details: Details::None, speed, ..plan(4, 1) };

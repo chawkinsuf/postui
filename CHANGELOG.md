@@ -58,12 +58,17 @@ change the project file format.
   that creates or deletes something does it on both sides. postui 0.5.1
   and older can't read a request file or `project.toml` that holds a
   `[compare]` table; a file without one reads as before.
-- `postui suite <request>...` sends only the requests named, by their slugs
-  as `postui requests` lists them, in an ordinary run or a compare run:
-  `postui suite main/users/list main/users/get --against v2` checks two
-  that failed without sending the rest again. The report's heading says
-  `requests (named)`, and its JSON has `"named": true`. A name that isn't in
-  the project stops the run before anything is sent.
+- `postui suite <name>...` sends only what is named, in an ordinary run or a
+  compare run: `postui suite users/list users/get --against v2` checks two
+  that failed without sending the rest again. A name is a request, a folder
+  or a space, by its path as `postui requests` lists it or by its display
+  name, and `--space` looks names up in that space only. The report's
+  heading says `requests (named)`, and its JSON has `"named": true`. A name
+  that matches nothing, or more than one thing, stops the run before
+  anything is sent.
+- `postui run` takes a request's path inside its space or its display name,
+  as well as its full slug, and `--space` takes a space's display name as
+  well as its slug.
 - `postui suite` ends its table with a total row: the response times of the
   requests that passed, added up. It says `total of 5` when only five of
   them did. The time on the last line is still how long the whole run took.
@@ -79,6 +84,9 @@ change the project file format.
 
 ### Changed
 
+- `postui requests` is grouped like the sidebar: spaces, folders and
+  requests, each with what to type for it on the right. The text no longer
+  has the root, URLs or files; `--json` has them, as before.
 - `postui suite -i` now starts from what its last run on the project used:
   Compare, the space, each side's environment and selector options, how
   many go at once, and the Details row. An option given on the command line wins over that. The

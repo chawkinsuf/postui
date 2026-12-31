@@ -363,7 +363,9 @@ mod tests {
             method: Some(Method::Get),
             name: name(index),
         });
-        std::iter::once(Line::Space { name: "main".into() }).chain(requests).collect()
+        std::iter::once(Line::Space { slug: "main".into(), name: "main".into() })
+            .chain(requests)
+            .collect()
     }
 
     fn plan(n: usize, jobs: usize) -> Plan {

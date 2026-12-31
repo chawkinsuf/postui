@@ -181,7 +181,7 @@ mod tests {
     #[test]
     fn rows_above_the_first_unfinished_are_final() {
         let mut board = Board::new(vec![
-            Line::Space { name: "main".into() },
+            Line::Space { slug: "main".into(), name: "main".into() },
             request(0),
             request(1),
             request(2),
@@ -242,8 +242,11 @@ mod tests {
     /// Trailing headers with no request after them are not "more".
     #[test]
     fn a_trailing_empty_space_is_not_more() {
-        let mut board =
-            Board::new(vec![request(0), request(1), Line::Space { name: "empty".into() }]);
+        let mut board = Board::new(vec![
+            request(0),
+            request(1),
+            Line::Space { slug: "empty".into(), name: "empty".into() },
+        ]);
         run(&mut board, 0);
         assert_eq!(board.band(3), (0..3, 0));
         // Too tight for the second request: it is the one "more".
@@ -251,8 +254,8 @@ mod tests {
         // Only headers beyond the band: no line is kept back for "more".
         let mut board = Board::new(vec![
             request(0),
-            Line::Space { name: "a".into() },
-            Line::Space { name: "b".into() },
+            Line::Space { slug: "a".into(), name: "a".into() },
+            Line::Space { slug: "b".into(), name: "b".into() },
         ]);
         run(&mut board, 0);
         assert_eq!(board.band(2), (0..2, 0));
@@ -290,8 +293,11 @@ mod tests {
     /// whole list is final.
     #[test]
     fn skip_with_nothing_started() {
-        let mut board =
-            Board::new(vec![Line::Space { name: "main".into() }, request(0), request(1)]);
+        let mut board = Board::new(vec![
+            Line::Space { slug: "main".into(), name: "main".into() },
+            request(0),
+            request(1),
+        ]);
         board.skip_unfinished();
         assert!(matches!(board.state(0), RowState::Skipped));
         assert_eq!(board.take_final(), 0..3);

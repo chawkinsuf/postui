@@ -166,22 +166,69 @@ fn requests_in_sidebar_order_with_paths() {
     assert_eq!(out.status.code(), Some(2));
     assert!(json(&out)["error"].as_str().unwrap().contains("nope"));
 
-    // R13, R20: each request's file, relative to the root named once.
+    // Suite triage spec 2026-12-30 L1, L2: the text is the sidebar's
+    // nesting, and beside each line what to type for it; no root, URL or
+    // file.
     let out = home.run(&["requests", "-p", s(&root)]);
     assert_ok(&out, "requests");
     assert_eq!(
         String::from_utf8_lossy(&out.stdout),
-        format!(
-            "root  {}\n\
-             \x20 main/list            POST    {{{{base}}}}/list   List      requests/main/list.toml\n\
-             \x20 main/alpha           GET     {{{{base}}}}/a      Alpha     requests/main/alpha.toml\n\
-             \x20 main/users/get-user  GET     {{{{base}}}}/users  Get user  requests/main/users/get-user.toml\n\
-             \x20 admin/x              DELETE  {{{{base}}}}/x      X         requests/admin/x.toml\n",
-            s(&root)
-        )
+        "main                   main\n\
+         \x20 POST    List         list\n\
+         \x20 GET     Alpha        alpha\n\
+         \x20 users/\n\
+         \x20   GET     Get user   users/get-user\n\
+         \n\
+         Admin                  admin\n\
+         \x20 DELETE  X            x\n"
     );
 
     assert_eq!(tree(&root), before, "requests writes nothing");
+}
+
+/// Suite triage spec 2026-12-30 L3: a folder shown by another name than its
+/// directory's has its path beside it, nested ones too. Names keep their
+/// control characters off the terminal.
+#[test]
+fn requests_give_a_renamed_folders_path() {
+    let home = Home::new();
+    let root = write_project(&home, "api");
+    let put = |rel: &str, text: &str| {
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    put("requests/main/users/.folder.toml", "name = \"Our users\"\n");
+    put("requests/main/users/admins/.folder.toml", "name = \"Bosses\"\n");
+    put(
+        "requests/main/users/admins/a.toml",
+        "name = \"A\\u001b[2J\"\nmethod = \"GET\"\nurl = \"u\"\n",
+    );
+
+    let out = home.run(&["requests", "-p", s(&root), "--space", "main"]);
+    assert_ok(&out, "requests");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "main                 main\n\
+         \x20 POST  List         list\n\
+         \x20 Our users/         users/\n\
+         \x20   GET   Get user   users/get-user\n\
+         \x20   Bosses/          users/admins/\n\
+         \x20     GET   A?[2J    users/admins/a\n"
+    );
+}
+
+/// Suite triage spec 2026-12-30 §3: a project with no requests says so.
+#[test]
+fn requests_of_an_empty_project_says_none() {
+    let home = Home::new();
+    let root = home.path().join("empty");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("project.toml"), "spaces = [\"main\"]\n").unwrap();
+
+    let out = home.run(&["requests", "-p", s(&root)]);
+    assert_ok(&out, "requests");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "(none)\n\nwarnings\n  no environments\n");
 }
 
 /// Spec 2026-11-01 reorder folders R11: the listing (and so `suite`, which
@@ -228,26 +275,17 @@ fn requests_reports_a_broken_file() {
     assert!(broken["error"].as_str().is_some_and(|e| !e.is_empty()), "{broken}");
     assert_eq!(broken["file"], s(&root.join("requests/main/list.toml")));
 
-    // R21: the error goes under its row, whole, and the columns stay
-    // as wide as the other rows need.
+    // Suite triage spec 2026-12-30 L4: it keeps its place, says `broken`
+    // where the method is, goes by its file's name, and has its error under
+    // it, whole and 4 further in than the row (R21).
     let error = broken["error"].as_str().unwrap();
     let out = home.run(&["requests", "-p", s(&root)]);
     assert_ok(&out, "requests");
     let text = String::from_utf8_lossy(&out.stdout);
     let under: String =
-        error.lines().map(|l| format!("    {l}").trim_end().to_string() + "\n").collect();
-    assert!(
-        text.contains(&format!(
-            "  main/list            broken                            requests/main/list.toml\n{under}"
-        )),
-        "{text}"
-    );
-    assert!(
-        text.contains(
-            "  admin/x              DELETE  {{base}}/x      X         requests/admin/x.toml\n"
-        ),
-        "{text}"
-    );
+        error.lines().map(|l| format!("      {l}").trim_end().to_string() + "\n").collect();
+    assert!(text.contains(&format!("\n  broken  list         list\n{under}  users/\n")), "{text}");
+    assert!(text.ends_with("\n  DELETE  X            x\n"), "{text}");
 }
 
 /// The `variables` entry named `name`.

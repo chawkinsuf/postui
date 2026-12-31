@@ -28,9 +28,12 @@ a `project.toml`.
 
 ## Look around
 
-- `postui requests [--space S]`: every request in sidebar order, as
-  `slug  method  url-as-written  name  file`. The slug (`main/orders/list`)
-  is how `run` names a request: `requests/<slug>.toml`.
+- `postui requests [--space S]`: every request, grouped by space and folder
+  as the sidebar is. The right column is what `run` and `suite` take: a
+  space's slug, then each request's path inside it (`orders/list`); with the
+  space in front it is the full slug (`main/orders/list`), the file
+  `requests/<slug>.toml`. The text has no URLs or files: `--json` has each
+  request's slug, URL as written and file.
 - `postui vars [--env E]`: every variable's value in an environment and
   where it comes from (`env`, `default`, `secret`, `selector <name>`,
   `missing_secret`, `needs_selection <selector>`, `unset`), and every
@@ -44,18 +47,24 @@ a `project.toml`.
   its file, and so is a missing secret or selection, since those live in the
   user's untracked `.postui/`. Exits 1 on an error.
 
-Paths in the output are relative to the `root` line at the top. Output is
+Where the output has paths, they are relative to its `root` line. Output is
 text; add `--json` only when a script needs to parse it.
 
 ## Send requests
 
 ```
-postui run <slug> [--env E] [--select SELECTOR=OPTION]... [--var NAME=VALUE]...
-                  [--jq F | --view[=NAME]] [-o FILE] [-i | -v] [--dry-run] [--timeout SECS]
-postui suite [<slug>... | --space S] [--env E] [--select SELECTOR=OPTION]... [--var NAME=VALUE]...
+postui run <request> [--env E] [--select SELECTOR=OPTION]... [--var NAME=VALUE]...
+                     [--jq F | --view[=NAME]] [-o FILE] [-i | -v] [--dry-run] [--timeout SECS]
+postui suite [<name>...] [--space S] [--env E] [--select SELECTOR=OPTION]... [--var NAME=VALUE]...
              [-j N] [--plain] [-o FILE] [--timeout SECS]
 ```
 
+- A name is a full slug (`main/orders/list`), a path inside a space
+  (`orders/list`) or a display name (`"List orders"`). `suite` takes folders
+  and spaces too (`orders/` is the folder), `run` one request only. A name
+  that matches more than one thing is an error that lists them: give one of
+  those, or `--space`, which takes a space's slug or display name and looks
+  names up in that space only.
 - `run` prints the response body and nothing else, as curl does. A status
   of 400 or more (`postui: 404 Not Found`), a failed check
   (`postui: check failed: …`), an error and any warning go to stderr, one
@@ -97,7 +106,7 @@ postui suite [<slug>... | --space S] [--env E] [--select SELECTOR=OPTION]... [--
   order and prints each one's status, time and size, then a total row (the
   times of the requests that passed, summed; `totals.passed_ms` in the
   JSON) and the counts with how long the run took (`totals.elapsed_ms`). Name
-  requests (`postui suite main/users/list main/users/get`) to send only
+  requests or folders (`postui suite users/list users/get`) to send only
   those: after a fix, check the ones that failed, not all of them. A request
   that can't be prepared is reported and skipped. The output is plain text
   when there's no terminal; pass `--plain` if your shell runs under a

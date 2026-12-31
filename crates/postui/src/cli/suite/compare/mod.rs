@@ -278,11 +278,15 @@ fn picks(s: &Session) -> Vec<(String, Option<String>)> {
     selectors.iter().map(|(name, decl)| (name.clone(), pick(name, decl.shared))).collect()
 }
 
-/// `line` with its name through `mask`.
+/// `line` with its names and paths through `mask`.
 fn masked(line: Line, mask: &Mask) -> Line {
     match line {
-        Line::Space { name } => Line::Space { name: mask.apply(&name) },
-        Line::Folder { depth, name } => Line::Folder { depth, name: mask.apply(&name) },
+        Line::Space { slug, name } => {
+            Line::Space { slug: mask.apply(&slug), name: mask.apply(&name) }
+        }
+        Line::Folder { depth, path, name } => {
+            Line::Folder { depth, path: mask.apply(&path), name: mask.apply(&name) }
+        }
         Line::Request { depth, index, method, name } => {
             Line::Request { depth, index, method, name: mask.apply(&name) }
         }

@@ -41,6 +41,8 @@ use tokio::time::MissedTickBehavior;
 pub(super) use compare::{CompareLive, QuietCompare, compare_suite};
 pub(super) use last::Typed;
 pub(super) use live::{FileNote, Live};
+pub(super) use outline::Line;
+pub(super) use paint::printable;
 pub(super) use picker::{Picked, pick};
 pub(super) use rerun::Rerun;
 
@@ -288,7 +290,10 @@ fn listed(project: &Project, slug: String) -> Listed {
 
 /// The requests of `space` (every space when `None`), space by space, in
 /// the order `postui requests` lists them.
-fn listing(project: &Project, space: Option<&str>) -> Result<Vec<SpaceRequests>, CliError> {
+pub(super) fn listing(
+    project: &Project,
+    space: Option<&str>,
+) -> Result<Vec<SpaceRequests>, CliError> {
     Ok(spaces_of(project, space)?
         .into_iter()
         .map(|space| SpaceRequests {
@@ -308,7 +313,7 @@ fn slugs_of(spaces: &[SpaceRequests]) -> Vec<String> {
 }
 
 /// `spaces` as the sidebar nests them, each folder by its display name.
-fn nested(project: &Project, spaces: &[SpaceRequests]) -> Vec<outline::Line> {
+pub(super) fn nested(project: &Project, spaces: &[SpaceRequests]) -> Vec<Line> {
     let folder_name = |path: &str| match project.folders().iter().find(|f| f.path == path) {
         Some(folder) => folder.display_name().to_string(),
         None => path.rsplit('/').next().unwrap_or(path).to_string(),
@@ -742,9 +747,9 @@ mod tests {
                 changed: vec![("region".into(), "west".into())],
                 jobs: 2,
                 lines: vec![
-                    Line::Space { name: "main".into() },
+                    Line::Space { slug: "main".into(), name: "main".into() },
                     Line::Request { depth: 1, index: 0, method: None, name: "list".into() },
-                    Line::Folder { depth: 1, name: "Users".into() },
+                    Line::Folder { depth: 1, path: "main/users".into(), name: "Users".into() },
                     Line::Request {
                         depth: 2,
                         index: 1,
