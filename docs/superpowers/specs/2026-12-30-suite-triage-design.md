@@ -3,7 +3,8 @@
 Task #373. Written 2026-12-30 from a brainstorm with the user. Labels on
 decisions: **you** is the user's own words, **mine (approved)** something
 proposed in the conversation that the user agreed to, **mine** a call made
-in this document, open to veto.
+in this document, open to veto. Approved by the user 2026-12-30, after going
+through the three pieces one by one ("good, lets go").
 
 ## 1. Intent
 
@@ -103,7 +104,7 @@ Admin API                    admin
 | # | Rule | From |
 |---|------|------|
 | L1 | Spaces, folders and requests nest in sidebar order. The right column is what to type: the space's slug, then each request's path inside it | mine (approved) |
-| L2 | The root, the URL and the file leave the text. `--json` keeps every field and doesn't change | mine: the approved sketch had none of them |
+| L2 | The root, the URL and the file leave the text. `--json` keeps every field and doesn't change | URL: you, "the url path makes it look messy and usually the name encodes the url path somehow"; the root and file: mine (approved) |
 | L3 | A folder whose directory differs from its display name shows its path in the right column too | mine |
 | L4 | A broken request keeps its place, says `broken`, and has its error under it | as today |
 
@@ -118,7 +119,8 @@ Admin API                    admin
 |---|------|------|
 | E1 | A row failed by its status shows the start of its response body under it, in the live view and in plain text | mine (approved) |
 | E2 | A row failed only by another check keeps its `check failed:` line and shows no body: the body is not an error message | mine |
-| E3 | JSON is put on one line; other text keeps its lines, blank ones dropped. The live view shows at most 3 lines at the terminal's width; plain text at most 10 lines and 1,000 characters. A cut ends in `…` | mine |
+| E3 | JSON is put on one line; other text keeps its lines, blank ones dropped. The live view shows at most 3 lines at the terminal's width; plain text at most 10 lines and 1,000 characters. A cut ends in `…` | 3 lines: you, "3 lines is fine"; the rest: mine |
+| E7 | `--error-lines <n>` sets how many lines, in the live view and in plain text, which then has no character limit; `0` shows the whole error. `--json` ignores it. With a compare run it is a usage error | an option: you, "maybe make it an option"; its name and details: mine |
 | E4 | An empty body says `(empty body)`. A body that isn't text says `(not text)` | mine |
 | E5 | The body is masked before it is cut, so no part of a secret survives the cut, and control characters are not printed | mine |
 | E6 | `--json` gives each result a new `error_body`: the same text as plain, `null` where E1 shows none | mine |
@@ -202,7 +204,7 @@ postui suite customer/invoices/get-invoice-by-id -p /home/me/billing --env dev -
 | # | Rule | From |
 |---|------|------|
 | O1 | `o` opens the full app in the same terminal, on the selected request, with the failed response already in the response pane. Nothing is sent | mine (approved) |
-| O2 | The app switches to the run's environment and selector options, and remembers them as if picked there | mine (approved) |
+| O2 | The app switches to the run's environment and selector options, and remembers them as if picked there, so it is still on them the next time it opens | mine (approved) |
 | O3 | A `--var` has no place in the app. If the run had any, a toast names them, since a resend there won't have them | mine |
 | O4 | Quitting the app comes back to the results view, on the same row. Its results stand until resent | mine (approved) |
 | O5 | If the project is open in another window, or an agent is editing it, `o` says so in the bottom line and opens nothing | mine (approved: "fine for now"); the agent case: mine |
@@ -240,7 +242,8 @@ postui suite customer/invoices/get-invoice-by-id -p /home/me/billing --env dev -
   with `--space`, a request and folder of one path, `run` with a folder.
 - Listing: the text for a project with two spaces, nested folders, a folder
   with a display name, and a broken request. JSON unchanged.
-- Errors: JSON, HTML, empty, binary, long; a secret across the cut; a row
+- Errors: JSON, HTML, empty, binary, long; `--error-lines` at 0, 1 and
+  unset, and refused with `--compare`; a secret across the cut; a row
   failed only by a jq check; `error_body` in JSON.
 - Keys line: when it shows, as a table over K1's cases; exit status after a
   resend that passes and one that doesn't.
