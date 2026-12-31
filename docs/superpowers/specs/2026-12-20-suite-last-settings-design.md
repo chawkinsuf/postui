@@ -92,6 +92,12 @@ defaulted to `exact`). `--env`, `--space` and `--against` are still
 such a run leaves the remembered Space as it was. The command it prints (§6)
 names them, as typed, right after `suite`.
 
+*2026-12-31, task #379 (mine):* an ordinary run's Columns row is remembered
+too, as `columns = "all"` or the list, left out at `method,time,size`; a
+typed `--columns` wins over it. The command it prints (§6) has `--columns`
+when it isn't that default. A compare run has no such row, and keeps and
+prints nothing for it.
+
 A remembered selector pick acts as a `--select` typed first: it applies
 where its option exists in the side's environment (also after the
 environment is stepped in the form), and a typed `--select` for the same
@@ -148,6 +154,7 @@ space = "admin"     # left out for all
 jobs = 3
 speed = "diff"      # a compare run's Speed row, left out at factor (task #355)
 brief = true        # a compare run's Details row at hidden (task #353)
+columns = "all"     # an ordinary run's Columns row, left out at method,time,size (task #379)
 
 [a]
 environment = "v1"

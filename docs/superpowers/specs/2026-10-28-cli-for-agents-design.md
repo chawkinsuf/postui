@@ -484,6 +484,9 @@ suite  environment dev  space (all)
 
 3 requests, 1 passed, 2 failed, 155 ms
 ```
+  *2026-12-31, #379:* the URL shows only with `--columns all` or a list
+  that has `url` ("by default not show the URL", you; live view spec
+  2026-11-13 §5.1).
 - Errors go to stderr as `postui: <file>: <message>` (R22), exit 2.
   The file is absolute: an error has no `root` line to be relative to.
   `check`'s findings are part of its report, which has a `root` line,

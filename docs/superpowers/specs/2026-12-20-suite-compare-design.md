@@ -1080,6 +1080,9 @@ v1 14290 ms, v2 36150 ms over the 36 requests that passed their checks on both s
 
 No URL or size columns (they are in the JSON).
 
+*2026-12-31, #379 (mine):* `--columns`, which picks the columns of an
+ordinary run's table, is refused with a compare run, as `--error-lines` is.
+
 *2026-12-20, #354 (mine):* the rows are headed by one line with each
 side's label (§5) over that side's status and time, so the text's columns
 are named as the live view's are:

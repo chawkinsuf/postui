@@ -171,6 +171,29 @@ admin
   it. From 100 s (`123.4 s`) its space is a column further right, and
   another for each digit more, since the status keeps one blank after
   it; the size and the URL still stay in their columns.)
+- *2026-12-31, task #379.* The URL is no longer shown unless asked for:
+  "by default not show the URL", since "a lot of times I am testing
+  multiple requests on the same URL, so it is very repetitive. And it
+  takes up space I would rather use showing more of the request name"
+  (you). The rest is mine:
+  - **`--columns <list>`** says which columns show: any of `method`,
+    `time`, `size` and `url`, with commas between, or `all`, or `none`.
+    The default is `method,time,size`. The icon, the name and the status
+    always show; the plain text has no icon, so without the status nothing
+    in it would say what passed. The columns keep their places whatever
+    order they are typed in. Any other word is a usage error that lists
+    these.
+  - **Name width:** without the URL the name column is as wide as the
+    widest name, up to what leaves the deepest row on one line of the
+    terminal the run starts on, and never under 16. With the URL it is at
+    most 32, as before.
+  - A row in the band whose check failed still shows the failure after its
+    last column. A `!` row never had the URL; its message stands where the
+    status would.
+  - With `time` left out there is no total row (#369), and a running row
+    shows only its spinner.
+  - The URL of a failed request is still in the results view and in what
+    `c` copies, and of any request in `--json`.
 - **A row that never went out** (prepare refused, broken file, send error)
   shows `!` and the message in place of status/time/size; a broken file
   has no method or URL, as today.
@@ -312,6 +335,10 @@ keys typed during the run echo as in any command. (mine)
   the table's last row, after a blank line: the sum in ms under the times,
   the label where the rows have the slug. The JSON has the sum as
   `totals.passed_ms`, beside `totals.passed`.
+- *2026-12-31, task #379 (mine):* the plain text, also in a pipe or in
+  `-o`'s file, has the columns of the terminal's table: no URL unless
+  `--columns` has it (§5.1), and no total row without `time`. The JSON has
+  every field whatever `--columns` says.
 - The CLI-for-agents spec (§4 piece 2, decision 7 "Suite runs one at a
   time") gets an amendment pointing here: one at a time stays the default;
   `--jobs` lifts it on request.
@@ -355,6 +382,9 @@ postui suite  my-api
   a Requests row with the one value `2 named` stands in the Space row's
   place, and the cursor starts below it. An unknown name is the run's error
   before the form shows.
+- *2026-12-31, task #379 (mine):* a Columns row under At once, while Compare
+  is off: `method,time,size`, `all`, and what the form started with if that
+  is another list. Any other list is typed as `--columns`.
 - **Keys:** ↑/↓ (and `k`/`j`, mine: shared single letters) move between
   rows; ←/→ (and `h`/`l`) step the value, wrapping at the ends; Enter
   runs; Esc, `q` or Ctrl+C cancels: the form is cleared, nothing is sent,
