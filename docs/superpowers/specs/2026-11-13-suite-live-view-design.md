@@ -38,7 +38,10 @@ The user wants it to be good to run by hand at a terminal (you):
 - Saving anything the picker chose: **"don't save the picks"** (you). The
   CLI never writes into the project, and still doesn't.
 - A full-screen view, scrolling inside the view, or opening a response
-  from the suite.
+  from the suite. *(2026-12-31: the user asked for it since. Task #373 adds
+  a full-screen results view after a run with failures, and opens a failure
+  in the app: spec `2026-12-30-suite-triage-design.md`. The live view itself
+  is unchanged.)*
 - Mouse support in the picker or the live view (mine: the live view is not
   in raw mode, and the picker is short enough for keys).
 - Changing `run` or any other command's output.

@@ -224,6 +224,43 @@ body. `--json` has the same text as plain text does, in each result's
 `error_body`, whatever `--error-lines` says. A compare run has none of this:
 it has `--details`.
 
+When something failed, a run at a terminal ends with a line of keys and
+waits:
+
+```
+enter look · c copy failures · r resend failures · q quit
+```
+
+- `enter` opens the results: the failed requests in a list, and beside it (or
+  under it, in a terminal narrower than 80 columns) the whole response, its
+  headers, and what was sent.
+- `c` copies every failure as text: the request, its status or why there is
+  no response, the checks that failed, its file and the start of the response
+  body, then a command that runs them again. You can paste it to a coding
+  agent.
+- `r` sends the failed requests again, to the environment and options the run
+  used. It reads the project's files again, so what you fixed in them counts.
+- `q`, `Esc` or Ctrl+C quits. The exit status is 1 if anything still fails,
+  and 0 once nothing does.
+
+In the results, `↑`/`↓` or a click select a request, and `PgUp`/`PgDn` or the
+mouse wheel scroll its details. `c` and `r` copy and resend the selected
+request; one that passes now gets a ✓ and stays until you leave. `Esc` goes
+back to the line of keys.
+
+`o` opens the selected request in postui, the failed response already there.
+Nothing is sent. postui switches to the run's environment and selector
+options and stays on them the next time you open it. A variable you gave with
+`--var` isn't set there, and a message names it. Quit postui and you are back
+in the results. `o` says so and opens nothing while the project is open in
+another postui window, or while an agent is editing it.
+
+Secrets are masked in the results and in what you copy, unless the run had
+`--show-secrets`. A file from `-o` keeps the first run's report, whatever you
+resend, and if it couldn't be written the exit status stays 1.
+There are no keys after a compare run, a run you stopped, or one with
+`--plain` or `--json`, or when the input or output isn't a terminal.
+
 `--jobs N` (or `-j N`) runs N requests at
 once; the default is one at a time. Requests that depend on each other
 (create, then delete) may race when more than one runs at once. `-i` opens

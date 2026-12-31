@@ -191,7 +191,8 @@ requests and folders you name (`postui suite users/list users/get`), and at a
 terminal shows each one as it runs: a ✓ or ✗, its status, time and size, and
 any check that failed. `-j 4` sends four at a time, and `-i` opens a picker
 for the environment, space, selector options and jobs, starting from what
-you picked last time.
+you picked last time. When something failed, you can look through the
+responses, copy the failures, send them again, or open one in postui.
 
 <a href="docs/guide.md#command-line"><img src="docs/images/suite.gif" alt="postui suite -i --env default: four requests at a time, each shown with its status, time and size as it finishes" width="900"></a>
 

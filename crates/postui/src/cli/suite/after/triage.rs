@@ -1,22 +1,28 @@
 //! What the line of keys and the results view do with a run's failures:
-//! copy them and send them again (triage spec 2026-12-30 §5). No terminal in
-//! it.
+//! copy them, send them again, and say what the app starts on to show one
+//! (triage spec 2026-12-30 §5). No terminal in it.
 
 use super::failures::Failures;
 use super::{Again, copy, still_there};
+use crate::app::start_at::{BEING_EDITED, IN_USE, StartAt};
 use crate::cli::CliError;
 use crate::cli::mask::Mask;
 use crate::cli::out::rel;
-use crate::cli::run::{FAILED, Session, session};
+use crate::cli::read::open;
+use crate::cli::run::{FAILED, Session, Settings, session};
 use crate::cli::suite::{
     Chosen, Failed, Finished, Keep, SuiteReport, SuiteResult, Watch, Which, chosen_to_send,
     send_chosen,
 };
 use crate::clipboard::{Clipboard, CopyResult};
 use crate::config::Loaded;
-use crate::http::Failure;
+use crate::http::{Failure, ResponseData};
+use postui_core::project::Project;
 use std::future::Future;
 use std::process::ExitCode;
+
+/// What the notes call opening the app.
+const OPEN: &str = "open postui";
 
 /// A run's failures, and what copying them and sending them again takes.
 pub(super) struct Triage {
@@ -99,11 +105,64 @@ impl Triage {
         match self.opened(slugs) {
             Ok(ready) => ready,
             Err(e) => {
-                let at = e.file.map(|file| format!("{}: ", rel(&self.again.settings.root, &file)));
-                self.could_not("resend", &format!("{}{}", at.unwrap_or_default(), e.message));
+                self.could_not("resend", &self.with_file(e));
                 None
             }
         }
+    }
+
+    /// What the app starts on to show item `at`, with the run's settings
+    /// (triage spec O1 to O3). `None` when it can't be opened, and the note
+    /// says why (O5).
+    pub(super) fn open_at(&mut self, at: usize) -> Option<StartAt> {
+        match self.openable(at) {
+            Ok(start) => Some(start),
+            Err(why) => {
+                self.failures.note = Some(self.first_line(&why));
+                None
+            }
+        }
+    }
+
+    fn openable(&self, at: usize) -> Result<StartAt, String> {
+        let Failed { result, exchange, .. } = &self.failures.items()[at];
+        if result.passed() {
+            return Err("this request passed: it has no failed response to open".into());
+        }
+        let Settings { root, env, selects } = &self.again.settings;
+        let could_not = |why: String| format!("could not {OPEN}: {why}");
+        if Project::tui_open(root).map_err(|e| could_not(e.to_string()))? {
+            return Err(IN_USE.into());
+        }
+        if Project::edit_flag_up(root) {
+            return Err(BEING_EDITED.into());
+        }
+        let (project, _) = open(root).map_err(|e| could_not(self.with_file(e)))?;
+        if !project.lists_request(&result.request) {
+            return Err(format!("no request \"{}\"", result.request));
+        }
+        // The response as it came: the app masks what it shows, as a send's.
+        let response = exchange.as_ref().and_then(|exchange| exchange.response.clone());
+        let why = || self.mask.apply(result.error.as_deref().unwrap_or_default());
+        Ok(StartAt {
+            root: root.clone(),
+            request: result.request.clone(),
+            env: env.clone(),
+            selects: selects.clone(),
+            outcome: response.map(ResponseData::from).ok_or_else(why),
+            vars: self.again.opts.vars.iter().map(|(name, _)| name.clone()).collect(),
+        })
+    }
+
+    /// Notes why the app didn't start.
+    pub(super) fn did_not_open(&mut self, why: &str) {
+        self.could_not(OPEN, why);
+    }
+
+    /// `e`'s message after the file it is about, when it is about one.
+    fn with_file(&self, e: CliError) -> String {
+        let at = e.file.map(|file| format!("{}: ", rel(&self.again.settings.root, &file)));
+        format!("{}{}", at.unwrap_or_default(), e.message)
     }
 
     /// [`Self::start`], its error one that leaves every result as it was.

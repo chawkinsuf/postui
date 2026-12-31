@@ -17,10 +17,13 @@ mod skill;
 mod suite;
 pub mod target;
 
+use crate::app::start_at::StartAt;
 use mask::Mask;
 use postui_core::compare::Strictness;
 use std::ffi::{OsStr, OsString};
+use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -347,6 +350,11 @@ to the project, except that -i keeps its picks for the next -i. Each
 secret's exact value is masked in everything printed; a value the server
 transforms is not. Exits 1 when any request failed.
 
+At a terminal a run with failures ends with keys to look at them, copy them
+or send them again, and waits for one; the status is 0 once nothing fails.
+The results can open a request in postui, which then saves the environment
+and options the run used as its own. --plain and --json never wait.
+
 With --against or --compare it is a compare run: every request is sent on
 two sides, A (--env) and B (--against, else A's environment), and fails
 when the two responses differ as well. --jobs counts the requests in flight
@@ -406,7 +414,8 @@ failed again, name them:
                             given here wins over that, and what is named
                             here is what is sent. The run then starts with
                             the command that does the same again without -i
-  --plain                   plain text even at a terminal
+  --plain                   plain text even at a terminal, and no keys after
+                            a run with failures
   --error-lines <n>         how many lines of the response body to show under
                             a request whose status failed (default: 3 at a
                             terminal; in plain text 10, and at most 1,000
@@ -1108,13 +1117,20 @@ fn scan(spec: &Spec, args: &[&OsString]) -> Result<Options, String> {
     Ok(o)
 }
 
+/// Runs the app until the user quits it, on a terminal nothing else is
+/// using, and gives the terminal back. The error is why it didn't start, or
+/// why it stopped.
+pub type OpenApp = fn(StartAt) -> Pin<Box<dyn Future<Output = anyhow::Result<()>>>>;
+
 /// What a command needs of the program it runs in.
-pub struct Host {}
+pub struct Host {
+    pub open_app: OpenApp,
+}
 
 /// Runs `cmd`, printing its report (or the error envelope), and gives the
 /// status to exit with: 0 on success, 1 when `check` finds an error or a
 /// `run` fails, 2 on an error.
-pub async fn run(cmd: Command) -> ExitCode {
+pub async fn run(cmd: Command, host: Host) -> ExitCode {
     match cmd {
         Command::Projects { json } => finish(read::projects(), json, read::ProjectsReport::text),
         Command::Show(g) => finish(read::show(&g), g.json, read::ShowReport::text),
@@ -1214,7 +1230,8 @@ pub async fn run(cmd: Command) -> ExitCode {
             }
             if let suite::Mode::Live { color } = mode {
                 let output = output.as_deref();
-                return live_suite(&g, &which, &opts, output, jobs, error_lines, color).await;
+                return live_suite(&g, &which, &opts, output, jobs, error_lines, color, &host)
+                    .await;
             }
             // JSON, or the plain text: printed once at the end, as before
             // the live view (spec 2026-11-13 §4).
@@ -1309,6 +1326,7 @@ fn print_report<R: suite::Reported>(
 /// command's; the view has printed nothing by then. After a run with
 /// failures come the keys for them, when stdin is a terminal too, and the
 /// status is theirs (triage spec 2026-12-30 K1, K5).
+#[allow(clippy::too_many_arguments)]
 async fn live_suite(
     g: &Global,
     which: &Which,
@@ -1317,6 +1335,7 @@ async fn live_suite(
     jobs: usize,
     error_lines: Option<usize>,
     color: bool,
+    host: &Host,
 ) -> ExitCode {
     let mut live = suite::Live::new(std::io::stdout(), color, terminal_size(), error_lines);
     let cancel = ctrl_c_cancels().await;
@@ -1335,7 +1354,7 @@ async fn live_suite(
     }
     let (settings, opts) = (done.settings.clone(), opts.clone());
     let again = suite::Again { settings, opts, jobs, error_lines, color };
-    suite::follow(done, again, &Host {}).await
+    suite::follow(done, again, host).await
 }
 
 /// `postui suite` comparing two sides at a terminal: the compare live view

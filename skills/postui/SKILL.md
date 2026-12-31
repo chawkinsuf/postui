@@ -110,8 +110,9 @@ postui suite [<name>...] [--space S] [--env E] [--select SELECTOR=OPTION]... [--
   requests or folders (`postui suite users/list users/get`) to send only
   those: after a fix, check the ones that failed, not all of them. A request
   that can't be prepared is reported and skipped. The output is plain text
-  when there's no terminal; pass `--plain` if your shell runs under a
-  pseudo-terminal. Don't use `-i` (it opens a picker for a person). Use
+  when there's no terminal. If your shell runs under a pseudo-terminal,
+  always pass `--plain`: without it a run with a failure waits for a key
+  and never ends. Don't use `-i` (it opens a picker for a person). Use
   `--jobs N` (N at once) only when the requests don't depend on each other.
 - When a request's status is what failed, `suite` prints the start of the
   response body under its row, secrets masked: at most 10 lines and 1,000
@@ -148,8 +149,9 @@ postui suite [<name>...] [--space S] [--env E] [--select SELECTOR=OPTION]... [--
   in the command or the project.
 - Sends time out after 30 s by default (`--timeout 0` for none).
 
-`run` and `suite` write nothing into the project. (Only `suite -i`, the
-person's picker, keeps its last picks in `.postui/`.)
+`run` and `suite` write nothing into the project. (Only what a person does at
+a terminal does: `suite -i` keeps its last picks in `.postui/`, and postui,
+opened on a failed request, saves what it always does.)
 
 ## Edit the project
 

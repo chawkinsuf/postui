@@ -47,13 +47,16 @@ pub(super) enum Did {
     Copy,
     /// To send the selected failure again.
     Resend,
+    /// To open the selected failure in the app.
+    Open,
 }
 
 /// The keys on the bottom line, what each does, and what a click on it asks.
-const KEYS: [(&str, &str, Did); 4] = [
+const KEYS: [(&str, &str, Did); 5] = [
     ("↑↓", "select", Did::Nothing),
     ("c", "copy", Did::Copy),
     ("r", "resend", Did::Resend),
+    ("o", "open in postui", Did::Open),
     ("esc", "back", Did::Back),
 ];
 
@@ -355,6 +358,7 @@ impl View {
             KeyCode::PageDown => return self.scroll_to(self.scroll + page),
             KeyCode::Char('c') => return Did::Copy,
             KeyCode::Char('r') => return Did::Resend,
+            KeyCode::Char('o') => return Did::Open,
             KeyCode::Esc | KeyCode::Char('q') => return Did::Back,
             _ => {}
         }
@@ -574,7 +578,7 @@ mod tests {
 
     const URL: &str = "http://127.0.0.1:8080/v1/customers/42/invoices/7";
     const BODY: &str = r#"{"error": "relation \"invoices_v2\" does not exist", "trace": "abc123"}"#;
-    const KEY_LINE: &str = " ↑↓ select · c copy · r resend · esc back";
+    const KEY_LINE: &str = " ↑↓ select · c copy · r resend · o open in postui · esc back";
 
     fn header(name: &str, value: &str) -> SentHeader {
         SentHeader {
@@ -938,6 +942,9 @@ mod tests {
                 (at("c copy") + 5, Did::Copy),
                 (at("c copy") + 7, Did::Nothing),
                 (at("r resend"), Did::Resend),
+                (at("o open in"), Did::Open),
+                (at("o open in") + 15, Did::Open),
+                (at("o open in") + 16, Did::Nothing),
                 (at("esc") + 2, Did::Back),
                 (at("esc") + 8, Did::Nothing),
             ] {
@@ -961,6 +968,7 @@ mod tests {
             (ctrl('c'), Did::Quit),
             (typed('c'), Did::Copy),
             (typed('r'), Did::Resend),
+            (typed('o'), Did::Open),
             // They take a note off the bottom line.
             (typed('x'), Did::Redraw),
             (ctrl('r'), Did::Redraw),

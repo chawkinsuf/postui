@@ -1,7 +1,8 @@
 //! What can be done with a run's failures once it is over (triage spec
-//! 2026-12-30 §5): looked through, copied as text, and sent again.
-//! [`Triage`] does the last two, whatever shows it; [`follow`] is the line
-//! of keys under the totals, and [`look`] the results view.
+//! 2026-12-30 §5): looked through, copied as text, sent again, and opened in
+//! the app. [`Triage`] does the copying and the sending, whatever shows it;
+//! [`follow`] is the line of keys under the totals, and [`look`] the results
+//! view.
 
 mod copy;
 mod failures;
@@ -12,9 +13,10 @@ use super::live::{FileNote, Live, put, wipe};
 use super::paint::{Seg, Tone, fit, paint, plain, toned};
 use super::picker::RawGuard;
 use super::{Finished, Keep, Quiet, Rerun, SuiteReport, Which, printable};
+use crate::app::start_at::StartAt;
 use crate::cli::mask::Mask;
 use crate::cli::run::{RunOpts, Session, Settings, session};
-use crate::cli::{CliError, Global, Host, ctrl_c_cancels, terminal_size};
+use crate::cli::{CliError, Global, Host, OpenApp, ctrl_c_cancels, terminal_size};
 use crate::clipboard::Clipboard;
 use crate::config::Config;
 use crate::theme::osc::{QUERY_DEADLINE, RawStdin, discard_waiting, drain_until_da1_fence};
@@ -315,13 +317,13 @@ fn key_line(note: Option<&str>, keys: &[(&str, &str)], cols: usize) -> Vec<Seg> 
 }
 
 /// Shows the keys until the user quits or nothing fails; the status to exit
-/// with. `_host` opens the app once a key asks for it.
-pub(in crate::cli) async fn follow(done: Finished, again: Again, _host: &Host) -> ExitCode {
+/// with. `host` opens the app when a key asks for it.
+pub(in crate::cli) async fn follow(done: Finished, again: Again, host: &Host) -> ExitCode {
     let (_, config, warnings) = Config::load(cfg!(target_os = "macos"));
     let clipboard = Clipboard::new(&config.ui);
     let mut triage = Triage::new(done, again);
     triage.warn(&config, &warnings);
-    at_keys(triage, &mut Tty { out: io::stdout() }, clipboard).await
+    at_keys(triage, &mut Tty { out: io::stdout() }, clipboard, host.open_app).await
 }
 
 /// What the line of keys gives way to.
@@ -339,6 +341,7 @@ async fn at_keys<T: Terminal>(
     mut triage: Triage,
     term: &mut T,
     mut clipboard: Clipboard,
+    open_app: OpenApp,
 ) -> ExitCode {
     let color = triage.again.color;
     while !triage.failing().is_empty() {
@@ -389,12 +392,28 @@ async fn at_keys<T: Terminal>(
                 write(term.out(), &buf);
                 drop(events);
                 drop(raw);
-                let left = look(&mut triage, term, &mut clipboard, 0).await;
+                let mut row = 0;
+                let back = loop {
+                    match look(&mut triage, term, &mut clipboard, row).await {
+                        // The app has the terminal to itself, and the view
+                        // is there again after it (triage spec O4).
+                        Ok(Left::Open(at, start)) => {
+                            row = at;
+                            if let Err(e) = open_app(*start).await {
+                                triage.did_not_open(&e.to_string());
+                            }
+                        }
+                        Ok(Left::Back) => break true,
+                        Ok(Left::Quit) => break false,
+                        Err(e) => {
+                            crate::cli_out::print_err(&format!("postui: {}\n", e.message));
+                            break false;
+                        }
+                    }
+                };
                 triage.failures.drop_passed();
-                match left {
-                    Ok(Left::Back) => continue,
-                    Ok(Left::Quit) => {}
-                    Err(e) => crate::cli_out::print_err(&format!("postui: {}\n", e.message)),
+                if back {
+                    continue;
                 }
                 break;
             }
@@ -419,6 +438,8 @@ async fn at_keys<T: Terminal>(
 enum Left {
     Back,
     Quit,
+    /// For the app, to start on this; the item it is of. Boxed as `Send` is.
+    Open(usize, Box<StartAt>),
 }
 
 /// Shows the results view on `term`, item `row` selected, until the user
@@ -495,6 +516,14 @@ async fn look<T: Terminal>(
                     view.resending(Some(at));
                 }
             }
+            Did::Open if sending.is_some() => {
+                triage.failures.note = Some("stop the resend first: esc".to_string());
+            }
+            Did::Open => {
+                if let Some(start) = triage.open_at(at) {
+                    break Left::Open(at, Box::new(start));
+                }
+            }
         }
     };
     // In this order: the events aren't read any more while the last of the
@@ -502,6 +531,10 @@ async fn look<T: Terminal>(
     drop(events);
     drop(screen);
     drop(full);
+    // What was typed after the `o` was for the view.
+    if matches!(left, Left::Open(..)) {
+        term.discard_typed();
+    }
     drop(raw);
     Ok(left)
 }
@@ -517,12 +550,15 @@ fn write(out: &mut impl Write, buf: &[u8]) {
 mod tests {
     use super::*;
     use crate::cli::run::FAILED;
-    use crate::cli::suite::{SuiteResult, Totals, suite};
+    use crate::cli::suite::{Failed, SuiteResult, Totals, suite};
+    use postui_core::prepare::SECRET_MASK;
+    use postui_core::project::{EditFlag, Project, ProjectLock};
     use ratatui::backend::{ClearType, TestBackend, WindowSize};
     use ratatui::layout::{Position, Size};
     use std::cell::{Cell, RefCell};
     use std::collections::VecDeque;
     use std::convert::Infallible;
+    use std::pin::Pin;
     use std::rc::Rc;
     use wiremock::matchers::path;
     use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -698,6 +734,10 @@ mod tests {
         showings: VecDeque<Showing>,
         /// Whether a Ctrl+C stops each resend; one past the end isn't.
         cancels: VecDeque<bool>,
+        /// What goes wrong when the app is opened.
+        app_fails: Option<&'static str>,
+        /// Whether keys may be waiting to be read.
+        typed: Rc<Cell<bool>>,
         raw: Rc<Cell<bool>>,
         /// Whether the results view is on, and what it shows, or last did.
         full: Rc<Cell<bool>>,
@@ -710,6 +750,8 @@ mod tests {
                 out: Vec::new(),
                 showings: showings.into_iter().collect(),
                 cancels: VecDeque::new(),
+                app_fails: None,
+                typed: Rc::default(),
                 raw: Rc::default(),
                 full: Rc::default(),
                 view: Rc::default(),
@@ -774,10 +816,12 @@ mod tests {
 
         fn discard_typed(&mut self) {
             assert!(self.raw.get());
+            self.typed.set(false);
             self.showings[0].early.clear();
         }
 
         fn events(&mut self) -> Self::Events {
+            self.typed.set(true);
             let Showing { early, keys } = self.showings.pop_front().unwrap();
             let view = self.view.clone();
             let typed = futures::stream::iter(early.into_iter().chain(keys));
@@ -810,11 +854,51 @@ mod tests {
         }
     }
 
+    /// The app that `o` opens: it takes note of what it was started on.
+    #[derive(Default)]
+    struct FakeApp {
+        started: Vec<StartAt>,
+        fails: Option<&'static str>,
+        /// The [`Fake`]'s, all of which must be off when it starts.
+        raw: Rc<Cell<bool>>,
+        full: Rc<Cell<bool>>,
+        typed: Rc<Cell<bool>>,
+    }
+
+    thread_local! {
+        /// The one of the test on this thread: [`OpenApp`] can hold nothing.
+        static APP: RefCell<FakeApp> = RefCell::default();
+    }
+
+    fn open_app(start: StartAt) -> Pin<Box<dyn Future<Output = anyhow::Result<()>>>> {
+        Box::pin(async {
+            APP.with_borrow_mut(|app| {
+                assert!(!app.raw.get() && !app.full.get(), "the terminal was still the view's");
+                assert!(!app.typed.get(), "the app would read what was typed for the view");
+                app.started.push(start);
+                app.fails.map_or(Ok(()), |why| Err(anyhow::anyhow!(why)))
+            })
+        })
+    }
+
+    /// What the app was started on since the last [`at`] began.
+    fn started() -> Vec<StartAt> {
+        APP.with_borrow_mut(|app| std::mem::take(&mut app.started))
+    }
+
     /// Runs the keys, with a clipboard that writes to the file it gives back.
     async fn at(triage: Triage, term: &mut Fake) -> (ExitCode, tempfile::NamedTempFile) {
         let copied = tempfile::NamedTempFile::new().unwrap();
         let cmd = format!("cat > '{}'", copied.path().display());
-        let code = at_keys(triage, term, Clipboard::new_for_test(Some(cmd), 65536)).await;
+        APP.set(FakeApp {
+            started: Vec::new(),
+            fails: term.app_fails,
+            raw: term.raw.clone(),
+            full: term.full.clone(),
+            typed: term.typed.clone(),
+        });
+        let clipboard = Clipboard::new_for_test(Some(cmd), 65536);
+        let code = at_keys(triage, term, clipboard, open_app).await;
         assert!(!term.raw.get(), "raw mode is off however it ends");
         assert!(!term.full.get(), "the view is gone however it ends");
         assert!(term.showings.is_empty(), "the keys didn't show again:\n{}", term.shown());
@@ -1257,6 +1341,144 @@ mod tests {
         assert!(!term.view.borrow().contains("newsecret"), "{}", term.view.borrow());
     }
 
+    /// Triage spec O1, O2, O4, K6: `o` hands the app the selected request,
+    /// what came back for it as it came, and the run's settings. The view is
+    /// there again after it, on the same row, and a resend still goes where
+    /// the run went.
+    #[tokio::test]
+    async fn the_view_opens_the_selected_one_in_the_app() {
+        let server = MockServer::start().await;
+        answer(&server, "a", &[status(500)]).await;
+        let body = r#"{"echo": "oldsecret"}"#;
+        answer(&server, "b", &[status(502).set_body_string(body), status(200)]).await;
+        let dir = project(&server.uri());
+        let vars = vec![("auth".to_string(), "Bearer oldsecret".to_string())];
+        let triage = ran_with(dir.path(), vars, None).await;
+        // As the app would, had the user picked the other one there.
+        put_file(dir.path(), ".postui/state.toml", "environment = \"other\"\n");
+        let mut term = Fake::new([
+            keys("\n"),
+            keys("jo"),
+            steps(vec![Step::Until("▌  502  b"), press('r'), Step::Until("▌✓ 200  b")], "q"),
+            keys("q"),
+        ]);
+        at(triage, &mut term).await;
+        let started = started();
+        let [start] = &started[..] else { panic!("{}", started.len()) };
+        assert_eq!(start.root, dir.path().canonicalize().unwrap());
+        assert_eq!(start.request, "main/b");
+        assert_eq!(start.env.as_deref(), Some("dev"));
+        assert_eq!(start.vars, ["auth"]);
+        let response = start.outcome.as_ref().unwrap();
+        assert_eq!((response.status, response.body.as_str()), (502, body));
+        assert_eq!(sent(&server).await, 3);
+        // Nothing but the lines of keys, each wiped.
+        assert_eq!(term.shown(), format!("\r\x1b[2K{LINE}\r\n{}", wiped()).repeat(2));
+    }
+
+    /// One nothing came back for has the reason, masked like all of the
+    /// run's own text.
+    #[tokio::test]
+    async fn the_app_gets_the_reason_when_nothing_came_back() {
+        let dir = project("http://127.0.0.1:9");
+        let mut triage = ran(dir.path()).await;
+        let mut result = triage.failures.items()[0].result.clone();
+        assert!(result.error.is_some());
+        result.error = Some("oldsecret refused\nthe connection".into());
+        triage.failures.update(vec![Failed { name: "a".into(), result, exchange: None }]);
+        at(triage, &mut Fake::new([keys("\n"), keys("o"), keys("!")])).await;
+        let started = started();
+        assert_eq!(started[0].request, "main/a");
+        let why = started[0].outcome.as_ref().unwrap_err();
+        assert_eq!(*why, format!("{SECRET_MASK} refused\nthe connection"));
+    }
+
+    /// Triage spec O5: the view says why it doesn't open the app.
+    #[tokio::test]
+    async fn the_view_says_why_the_app_does_not_open() {
+        let server = MockServer::start().await;
+        answer(&server, "a", &[status(500), status(200)]).await;
+        answer(&server, "b", &[status(500)]).await;
+        let dir = project(&server.uri());
+        let refused = |first: Vec<Step>, why| {
+            let asked = [press('o'), Step::Until(why), press('x'), Step::Until("esc back")];
+            Fake::new([keys("\n"), steps([first, asked.to_vec()].concat(), "!")])
+        };
+
+        let held = ProjectLock::take(dir.path()).unwrap().unwrap();
+        let mut term = refused(vec![], " the project is open in another postui window ");
+        at(ran(dir.path()).await, &mut term).await;
+        drop(held);
+
+        let triage = ran(dir.path()).await;
+        Project::raise_edit_flag(dir.path(), &EditFlag::new(None)).unwrap();
+        at(triage, &mut refused(vec![], " an agent is editing this project ")).await;
+        Project::lower_edit_flag(dir.path()).unwrap();
+        assert!(started().is_empty());
+
+        // a passed when the second run sent it.
+        let server = MockServer::start().await;
+        answer(&server, "a", &[status(500), status(200)]).await;
+        answer(&server, "b", &[status(500)]).await;
+        put_file(dir.path(), "environments/dev.toml", &format!("base = \"{}\"\n", server.uri()));
+        let passed = vec![press('r'), Step::Until("▌✓ 200  a")];
+        let why = " this request passed: it has no failed response to open ";
+        at(ran(dir.path()).await, &mut refused(passed, why)).await;
+        assert!(started().is_empty());
+
+        let triage = ran(dir.path()).await;
+        std::fs::remove_file(dir.path().join("requests/main/b.toml")).unwrap();
+        at(triage, &mut refused(vec![], " no request \"main/b\" ")).await;
+        assert!(started().is_empty());
+
+        put_file(dir.path(), "requests/main/b.toml", "method = \"GET\"\nurl = \"{{base}}/b\"\n");
+        let triage = ran(dir.path()).await;
+        put_file(dir.path(), "project.toml", "nope = [");
+        at(triage, &mut refused(vec![], " could not open postui: project.toml: ")).await;
+        assert!(started().is_empty());
+    }
+
+    /// The app can't be opened over a resend, whose result would land in a
+    /// view that isn't there.
+    #[tokio::test]
+    async fn the_app_waits_for_a_resend() {
+        let server = MockServer::start().await;
+        let slow = status(200).set_delay(Duration::from_secs(50));
+        answer(&server, "a", &[status(500), slow]).await;
+        answer(&server, "b", &[status(500)]).await;
+        let dir = project(&server.uri());
+        let asked = vec![
+            press('r'),
+            Step::Until("esc stop"),
+            press('o'),
+            Step::Until(" stop the resend first: esc "),
+            press('^'),
+            Step::Until("esc back"),
+        ];
+        let mut term = Fake::new([keys("\n"), steps(asked, "o"), keys("!")]);
+        at(ran(dir.path()).await, &mut term).await;
+        assert_eq!(started().len(), 1);
+    }
+
+    /// An app that couldn't start is a note, in the view that is there
+    /// again.
+    #[tokio::test]
+    async fn the_view_says_why_the_app_did_not_start() {
+        let server = MockServer::start().await;
+        for name in ["a", "b"] {
+            answer(&server, name, &[status(500)]).await;
+        }
+        let dir = project(&server.uri());
+        let said =
+            vec![Step::Until(" could not open postui: no ●●●●●● "), Step::Until("▌  500  b")];
+        let mut term = Fake::new([keys("\n"), keys("jo"), steps(said, "^"), keys("q")]);
+        term.app_fails = Some("no oldsecret\nat all");
+        assert_eq!(at(ran(dir.path()).await, &mut term).await.0, ExitCode::from(FAILED));
+        assert_eq!(started().len(), 1);
+        assert!(!term.view.borrow().contains("oldsecret"), "{}", term.view.borrow());
+        assert!(!term.shown().contains("could not"), "{:?}", term.shown());
+    }
+
     /// A config warning is the first note when a copy goes somewhere else for
     /// it, whatever other warnings come before; any other leaves the line of
     /// keys showing, on which nothing it is about matters.
@@ -1314,7 +1536,7 @@ mod tests {
             (Clipboard::new_for_test(None, 8), too_large),
         ] {
             let mut term = Fake::new([keys("cq")]);
-            at_keys(ran(dir.path()).await, &mut term, clipboard).await;
+            at_keys(ran(dir.path()).await, &mut term, clipboard, open_app).await;
             let shown = term.shown();
             assert!(shown.contains(&format!("\x1b[1Fcould not copy: {why}\r\n")), "{shown:?}");
         }

@@ -79,6 +79,14 @@ change the project file format.
   failed: the start of the response body, secrets masked. `--error-lines N`
   sets how many lines, 0 for all of it. The JSON has the text as each
   result's `error_body`. A compare run doesn't change.
+- `postui suite` at a terminal no longer ends at once when something failed:
+  it waits for a key. `enter` opens the results, with each failed request's
+  whole response, headers and what was sent. `c` copies the failures as text,
+  with a command that runs them again. `r` sends them again, and the exit
+  status is 0 once nothing fails. `o`, in the results, opens the request in
+  postui with the failed response already there. `q` quits. A script that
+  runs the suite under a terminal needs `--plain`, which never waits; a pipe
+  and `--json` don't either.
 - The agent skill has a recipe for working through the failures of a
   compare run, from a report you saved with `-o` to a last full run. It has
   the agent ask you before it leaves anything out of the comparison,
