@@ -1833,8 +1833,54 @@ fn suite_output_file_matches_stdout() {
     assert!(!printed.contains(SECRET) && printed.contains(MASK), "{printed}");
 }
 
-/// R19, R21: a row a request with its method, URL and size, and an error
-/// whole under its row; a broken file's error names it first, absolute.
+/// #379: the text and `-o`'s file have the URL only when `--columns` asks
+/// for it, a request that never went out included; the JSON always has it.
+#[test]
+fn suite_columns_choose_what_the_text_shows() {
+    let home = Home::new();
+    let server = Server::start();
+    let base = server.base();
+    let root = suite_project(&home, &base);
+    let file = home.path().join("r.txt");
+    let row = |more: &[&str], slug: &str| -> Vec<String> {
+        let out = home.run(&[&["suite", "-p", s(&root), "-o", s(&file)], more].concat());
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        assert_eq!(std::fs::read(&file).unwrap(), out.stdout);
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert_eq!(text.contains("total of 3"), more != ["--columns=none"], "{text}");
+        let row = text.lines().find(|l| l.split_whitespace().any(|w| w == slug)).expect(&text);
+        // The time is whatever it took.
+        let words: Vec<String> = row.split_whitespace().map(str::to_string).collect();
+        match words.iter().position(|w| w == "ms") {
+            Some(ms) => [&words[..ms - 1], &words[ms..]].concat(),
+            None => words,
+        }
+    };
+    let url = format!("{base}/ok");
+    let usual = ["200", "ms", "GET", "main/a-ok", "9", "bytes"];
+    assert_eq!(row(&[], "main/a-ok"), usual);
+    assert_eq!(row(&["--columns", "size,time,method"], "main/a-ok"), usual);
+    assert_eq!(
+        row(&["--columns", "all"], "main/a-ok"),
+        ["200", "ms", "GET", "main/a-ok", &url, "9", "bytes"]
+    );
+    assert_eq!(row(&["--columns=none"], "main/a-ok"), ["200", "main/a-ok"]);
+    assert_eq!(row(&[], "main/c-unresolved"), ["error", "GET", "main/c-unresolved"]);
+    assert_eq!(
+        row(&["--columns", "url,time"], "main/c-unresolved"),
+        ["error", "main/c-unresolved", "{{bsae}}/x"]
+    );
+
+    for more in [&[][..], &["--columns", "none"]] {
+        let v = json(&home.run_json(&[&["suite", "-p", s(&root)], more].concat()));
+        let result = v["results"].as_array().unwrap().iter().find(|r| r["request"] == "main/a-ok");
+        assert_eq!(result.unwrap()["url"], url, "{v}");
+        assert!(v.get("columns").is_none(), "{v}");
+    }
+}
+
+/// R19, R21: a row a request with its method and size, and an error whole
+/// under its row; a broken file's error names it first, absolute.
 #[test]
 fn suite_text_puts_each_error_under_its_row() {
     let home = Home::new();
@@ -1857,9 +1903,9 @@ fn suite_text_puts_each_error_under_its_row() {
     let under: String =
         broken.lines().map(|l| format!("    {l}").trim_end().to_string() + "\n").collect();
     assert!(text.contains(&format!("main/d-broken\n{under}")), "{text}");
-    let base = server.base();
-    assert!(text.contains(&format!("GET  main/a-ok          {base}/ok       9 bytes\n")), "{text}");
-    assert!(text.contains("main/c-unresolved  {{bsae}}/x\n    unresolved: bsae\n"), "{text}");
+    assert!(text.contains("GET  main/a-ok          9 bytes\n"), "{text}");
+    assert!(text.contains("main/c-unresolved\n    unresolved: bsae\n"), "{text}");
+    assert!(!text.contains(&server.base()), "{text}");
 }
 
 /// Triage spec E1 to E7: a row its status failed has the start of the body

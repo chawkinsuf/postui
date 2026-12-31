@@ -92,9 +92,21 @@ defaulted to `exact`). `--env`, `--space` and `--against` are still
 such a run leaves the remembered Space as it was. The command it prints (§6)
 names them, as typed, right after `suite`.
 
+*2026-12-31, task #379 (mine):* an ordinary run's Columns row is remembered
+too, as `columns = "all"` or the list, left out at `method,time,size`; a
+typed `--columns` wins over it. The command it prints (§6) has `--columns`
+when it isn't that default. A compare run has no such row, and keeps and
+prints nothing for it.
+
 *2026-12-31, task #376 (mine):* an ordinary run's Inspect row is remembered
 too, as `inspect = true` when on. `--inspect` typed after a compare run
 starts the form with Compare off (triage spec 2026-12-30, I11).
+
+*2026-12-31, task #379, review round 1 (mine):* that holds for every option
+a compare run refuses: `--inspect`, `--columns` and `--error-lines`. Typed
+after a compare run, each starts the form with Compare off, since the run
+would drop it without a word (L2). Turning Compare on in the form still
+drops it.
 
 A remembered selector pick acts as a `--select` typed first: it applies
 where its option exists in the side's environment (also after the
@@ -152,6 +164,7 @@ space = "admin"     # left out for all
 jobs = 3
 speed = "diff"      # a compare run's Speed row, left out at factor (task #355)
 brief = true        # a compare run's Details row at hidden (task #353)
+columns = "all"     # an ordinary run's Columns row, left out at method,time,size (task #379)
 
 [a]
 environment = "v1"

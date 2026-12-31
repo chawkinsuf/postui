@@ -15,7 +15,7 @@ use super::live::{Live, put, wipe};
 use super::paint::{Seg, Tone, fit, paint, plain, toned};
 use super::picker::RawGuard;
 use super::{
-    Finished, Keep, Plan, Quiet, Rerun, SuiteReport, SuiteResult, Watch, Which, printable,
+    Columns, Finished, Keep, Plan, Quiet, Rerun, SuiteReport, SuiteResult, Watch, Which, printable,
 };
 use crate::app::start_at::StartAt;
 use crate::cli::mask::Mask;
@@ -54,6 +54,8 @@ pub(in crate::cli) struct Again {
     pub jobs: usize,
     /// `--error-lines`, when given.
     pub error_lines: Option<usize>,
+    /// `--columns`: a new table has the same.
+    pub columns: Columns,
     /// `-o`'s file, when given.
     pub output: Option<PathBuf>,
     /// Whether its live view is colored.
@@ -99,6 +101,7 @@ impl Again {
             plain: true,
             inspect: false,
             error_lines: self.error_lines,
+            columns: self.columns,
         };
         let program = program(std::env::args_os().next(), std::env::current_exe());
         rerun.command_hiding(&program, mask)
@@ -411,7 +414,7 @@ fn print_table<T: Terminal>(triage: &mut Triage, term: &mut T) {
 fn new_table<'a, T: Terminal>(triage: &Triage, term: &'a mut T) -> Live<&'a mut T::Out> {
     write(term.out(), b"\r\n");
     let (size, again) = (term.size(), &triage.again);
-    let mut live = Live::new(term.out(), again.color, size, again.error_lines);
+    let mut live = Live::new(term.out(), again.color, size, again.error_lines, again.columns);
     live.begin(&triage.plan);
     live
 }
@@ -740,7 +743,8 @@ mod tests {
         ran_on((80, 24), root, vars, error_lines, None).await
     }
 
-    /// A run, as `live_suite` does one, on a terminal of `size`.
+    /// A run on a terminal of `size`. It has the URL column, which could show
+    /// a secret.
     async fn ran_on(
         size: (u16, u16),
         root: &Path,
@@ -764,19 +768,35 @@ mod tests {
         error_lines: Option<usize>,
         output: Option<PathBuf>,
     ) -> Ran {
+        ran_showing(Columns::ALL, keep, size, root, vars, error_lines, output).await
+    }
+
+    /// A run, as `live_suite` does one.
+    async fn ran_showing(
+        columns: Columns,
+        keep: Keep,
+        size: (u16, u16),
+        root: &Path,
+        vars: Vec<(String, String)>,
+        error_lines: Option<usize>,
+        output: Option<PathBuf>,
+    ) -> Ran {
         let g = Global { project: Some(root.to_str().unwrap().into()), json: false };
         let timeout = Some(Duration::from_secs(60));
         let opts = RunOpts { env: None, selects: vec![], vars, show_secrets: false, timeout };
         let (which, cancel) = (Which::default(), std::future::pending());
         let mut printed = Vec::new();
-        let mut live = Live::new(&mut printed, false, Box::new(move || size), error_lines);
+        let term_size = Box::new(move || size);
+        let mut live = Live::new(&mut printed, false, term_size, error_lines, columns);
         let mut done = suite(&g, &which, &opts, 2, keep, &mut live, cancel).await.unwrap();
         done.report.set_error_lines(error_lines);
+        done.report.set_columns(columns);
         let note = live_output(&mut done.report, &done.mask, output.as_deref());
         live.finish(&done.report, note);
         drop(live);
         let settings = done.settings.clone();
-        let again = Again { settings, opts, jobs: 2, error_lines, output, color: false, keep };
+        let (jobs, color) = (2, false);
+        let again = Again { settings, opts, jobs, error_lines, columns, output, color, keep };
         Ran { triage: Triage::new(done, again), printed, size }
     }
 
@@ -1132,6 +1152,7 @@ mod tests {
                 write_failed: false,
                 cancelled,
                 error_lines: None,
+                columns: Columns::default(),
             }
         };
         #[rustfmt::skip]
@@ -1991,6 +2012,35 @@ mod tests {
             let shown = term.shown();
             let body = shown.lines().rfind(|l| l.starts_with("      ")).unwrap();
             assert_eq!(body.trim(), last, "{shown:?}");
+        }
+    }
+
+    /// #379: a resend's new table, and `-o`'s file written again, have the
+    /// run's columns, with `--inspect` (`q` ends that one) or without.
+    #[tokio::test]
+    async fn a_resend_keeps_the_columns() {
+        let usual = (Columns::default(), "✓ GET a 200 _ ms 0 B", "GET main/a 0 bytes");
+        let url = (Columns::parse("url").unwrap(), "✓ a 200 http://x/a", "200 main/a http://x/a");
+        for (inspect, (columns, row, written)) in
+            [(false, usual), (false, url), (true, usual), (true, url)]
+        {
+            let server = MockServer::start().await;
+            answer(&server, "a", &[status(500), status(200)]).await;
+            answer(&server, "b", &[status(200)]).await;
+            let dir = project(&server.uri());
+            let file = dir.path().join("report.txt");
+            let (keep, output) = (keeps(true, inspect), Some(file.clone()));
+            let ran = ran_showing(columns, keep, (80, 24), dir.path(), vec![], None, output).await;
+            let quit = inspect.then(|| keys("q"));
+            let mut term = Fake::new([keys("r")].into_iter().chain(quit));
+            at(ran, &mut term).await;
+            let below = term.below(&server);
+            assert!(below.iter().any(|line| line == row), "{below:#?}");
+            assert_eq!(below.iter().any(|line| line.contains("total")), columns.time);
+            let text = std::fs::read_to_string(&file).unwrap().replace(&server.uri(), "http://x");
+            let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            assert!(words.contains(written), "{text}");
+            assert_eq!(text.contains("http://x"), columns.url, "{text}");
         }
     }
 

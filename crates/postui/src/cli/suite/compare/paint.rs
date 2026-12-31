@@ -518,7 +518,7 @@ pub(super) fn row(
     frame: usize,
 ) -> Vec<Seg> {
     let Line::Request { depth, method, name, .. } = line else {
-        return line_row(line, None, 0, now, frame);
+        return line_row(line, None, Default::default(), now, frame);
     };
     let method_text = method_text(*method);
     let name_col = layout.lead.saturating_sub(depth * 2 + crate::ui::cells(&method_text));

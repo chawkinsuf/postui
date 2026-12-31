@@ -56,7 +56,7 @@ text; add `--json` only when a script needs to parse it.
 postui run <request> [--env E] [--select SELECTOR=OPTION]... [--var NAME=VALUE]...
                      [--jq F | --view[=NAME]] [-o FILE] [-i | -v] [--dry-run] [--timeout SECS]
 postui suite [<name>...] [--space S] [--env E] [--select SELECTOR=OPTION]... [--var NAME=VALUE]...
-             [-j N] [--plain] [--error-lines N] [-o FILE] [--timeout SECS]
+             [-j N] [--plain] [--error-lines N] [--columns LIST] [-o FILE] [--timeout SECS]
 ```
 
 - A name is a full slug (`main/orders/list`), a path inside a space
@@ -106,7 +106,8 @@ postui suite [<name>...] [--space S] [--env E] [--select SELECTOR=OPTION]... [--
 - `suite` sends every request (or one space's) one at a time in sidebar
   order and prints each one's status, time and size, then a total row (the
   times of the requests that passed, summed; `totals.passed_ms` in the
-  JSON) and the counts with how long the run took (`totals.elapsed_ms`). Name
+  JSON) and the counts with how long the run took (`totals.elapsed_ms`).
+  `--columns all` adds each request's URL, which the JSON always has. Name
   requests or folders (`postui suite users/list users/get`) to send only
   those: after a fix, check the ones that failed, not all of them. A request
   that can't be prepared is reported and skipped. The output is plain text

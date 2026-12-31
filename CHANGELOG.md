@@ -103,6 +103,13 @@ change the project file format.
 
 ### Changed
 
+- `postui suite` no longer shows each request's URL, in the table, the plain
+  text and the file from `-o`. Long request names get the room instead.
+  `--columns` picks what shows: `method`, `time`, `size` and `url` with
+  commas between, or `all`, or `none`; `--columns all` is the table as it
+  was. `-i` has it as the Columns row. `--json` still has the URL, and a
+  compare run, which never showed it, doesn't take `--columns`. An error
+  that doesn't fit at the end of its row in the table is on the line under it.
 - `postui requests` is grouped like the sidebar: spaces, folders and
   requests, each with what to type for it on the right. The text no longer
   has the root, URLs or files; `--json` has them, as before.

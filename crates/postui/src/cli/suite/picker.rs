@@ -14,7 +14,8 @@
 //! side's options as `--against`, `--compare` and the one-side flags would
 //! give them. A Speed row is then `--speed` (task #355), and a Details
 //! row, the last, `--details` (task #370). At `off` the form is the one
-//! above, with an Inspect row last, `--inspect` (task #376).
+//! above, with a Columns row, `--columns` (task #379), and an Inspect row
+//! last, `--inspect` (task #376).
 //!
 //! With requests named on the command line, the Space row is one that says
 //! how many ([`Form::only`], task #366).
@@ -23,7 +24,7 @@ use super::compare::{CompareOpts, DETAILS_LIMIT, Details, Speed, on_side};
 use super::last::{self, Start, Typed};
 use super::live::{put, wipe};
 use super::paint::{Seg, Tone, fit, pad_right, paint, printable, width};
-use super::{Which, chosen, space_named};
+use super::{Columns, Which, chosen, space_named};
 use crate::cli::read::{displayed, match_env, no_such_space};
 use crate::cli::run::{RunOpts, Session, session};
 use crate::cli::{CliError, Global};
@@ -169,6 +170,8 @@ enum Kind {
     Speed,
     /// The last row, there only while Compare is on.
     Details,
+    /// There only while Compare is off.
+    Columns,
     /// The last row, there only while Compare is off.
     Inspect,
 }
@@ -303,6 +306,18 @@ impl Row {
         Row::plain("Details", Kind::Details, values, at)
     }
 
+    /// The Columns row, at `columns`: the usual ones and all, then `columns`
+    /// if they are others (#379).
+    fn columns(columns: Columns) -> Row {
+        let mut values = vec![Columns::default(), Columns::ALL];
+        if !values.contains(&columns) {
+            values.push(columns);
+        }
+        let at = values.iter().position(|c| *c == columns).unwrap_or(0);
+        let values = values.iter().map(Columns::to_string).collect();
+        Row::plain("Columns", Kind::Columns, values, at)
+    }
+
     /// The Inspect row, at `on` or `off` (triage spec I10).
     fn inspect(on: bool) -> Row {
         let values = ["off", "on"].map(str::to_string).to_vec();
@@ -328,6 +343,9 @@ pub(super) struct Form {
     /// The `--details` the form was given: where the Details row starts,
     /// also when Compare is turned on.
     details: Details,
+    /// Where the Columns row starts, also when Compare is turned off; none
+    /// before [`Form::offer_columns`].
+    columns: Option<Columns>,
     /// Where the Inspect row starts, also when Compare is turned off; none
     /// when the run can't have it.
     inspect: Option<bool>,
@@ -424,6 +442,7 @@ impl Form {
             against,
             speed,
             details,
+            columns: None,
             inspect: None,
             named: None,
             rows,
@@ -441,6 +460,21 @@ impl Form {
         self.named = Some(n);
         self.rows[SPACE_ROW] = Row::plain("Requests", Kind::Space, vec![format!("{n} named")], 0);
         self.cursor = SPACE_ROW + 1;
+    }
+
+    /// Offers `--columns`, starting at `columns`.
+    fn offer_columns(&mut self, columns: Columns) {
+        self.columns = Some(columns);
+        if !self.on() {
+            self.rows.push(Row::columns(columns));
+        }
+    }
+
+    /// The Columns row's value, or without the row what it would start at.
+    fn columns(&self) -> Columns {
+        let row = self.rows.iter().find(|row| row.kind == Kind::Columns);
+        let shown = row.and_then(|row| Columns::parse(row.cells[0].as_ref()?.value()));
+        shown.or(self.columns).unwrap_or_default()
     }
 
     /// Offers `--inspect`, starting at `on`.
@@ -549,7 +583,7 @@ impl Form {
         self.rows.splice(first..last, rows);
     }
 
-    /// The At once row: the one above Inspect, or with Compare on above Speed.
+    /// The At once row: the one above Columns, or with Compare on above Speed.
     fn jobs_row(&self) -> usize {
         let last = self.rows.len() - 1;
         self.rows.iter().position(|row| row.kind == Kind::Jobs).unwrap_or(last)
@@ -647,18 +681,21 @@ impl Form {
     /// side A's environment, or `--against`'s, with side A's picks and the
     /// `--select-b`s over them (spec §13), and the Speed and Details rows
     /// are listed, last, where the form started them (#355, task #353).
-    /// Off, side B and those two rows are dropped, and the Inspect row, which
-    /// a compare run can't have, is back where the form started it. Either
-    /// way the side goes back to both, where the form opens.
+    /// Off, side B and those two rows are dropped, and the Columns and
+    /// Inspect rows, which a compare run can't have, are back where the form
+    /// started them. Either way the side goes back to both, where the form
+    /// opens.
     fn turn(&mut self, on: bool) {
         self.focus = Focus::Both;
-        let one_kind = |row: &Row| matches!(row.kind, Kind::Speed | Kind::Details | Kind::Inspect);
-        self.rows.retain(|row| !one_kind(row));
+        let compares = |kind| matches!(kind, Kind::Speed | Kind::Details);
+        let one_side = |kind| matches!(kind, Kind::Columns | Kind::Inspect);
+        self.rows.retain(|row| !compares(row.kind) && !one_side(row.kind));
         if let Some(strictness) = self.strictness() {
             self.rows.push(Row::speed(self.speed));
             self.rows.push(Row::details(self.details, strictness));
-        } else if let Some(inspect) = self.inspect {
-            self.rows.push(Row::inspect(inspect));
+        } else {
+            self.rows.extend(self.columns.map(Row::columns));
+            self.rows.extend(self.inspect.map(Row::inspect));
         }
         if let Some(env) = self.env_row() {
             let against = self.against;
@@ -884,6 +921,7 @@ pub(in crate::cli) enum Picked {
         opts: RunOpts,
         jobs: usize,
         compare: Option<Box<CompareOpts>>,
+        columns: Columns,
         inspect: bool,
     },
     /// Nothing is sent: the exit status (1 for Esc or `q`, 130 for Ctrl+C).
@@ -991,6 +1029,7 @@ fn form_of(
     }
     let (space, compare) = (start.space.as_deref(), start.compare.as_ref());
     let mut form = Form::new(catalog, space, &start.opts, compare, start.jobs)?;
+    form.offer_columns(start.columns);
     if let Some(inspect) = start.inspect {
         form.offer_inspect(inspect);
     }
@@ -1054,9 +1093,10 @@ fn keep(
     opts: &RunOpts,
     jobs: usize,
     compare: Option<&CompareOpts>,
+    columns: Columns,
     inspect: bool,
 ) -> Option<String> {
-    let picks = last::remembered(space, opts, jobs, compare, inspect);
+    let picks = last::remembered(space, opts, jobs, compare, columns, inspect);
     let written = Project::write_suite_picks(root, &picks);
     written.err().map(|e| format!("the settings were not kept for the next -i: {e}"))
 }
@@ -1121,12 +1161,12 @@ pub(in crate::cli) async fn pick(
         Done::Run => {
             let (space, opts, jobs, compare) = form.picks(&start.opts, start.compare.as_ref());
             let (which, space) = sent(which, space, &start);
-            let inspect = form.inspecting();
-            let warning = keep(&root, space.as_deref(), &opts, jobs, compare.as_ref(), inspect);
-            if let Some(warning) = warning {
+            let (columns, inspect) = (form.columns(), form.inspecting());
+            let (kept, side_b) = (space.as_deref(), compare.as_ref());
+            if let Some(warning) = keep(&root, kept, &opts, jobs, side_b, columns, inspect) {
                 crate::cli_out::print_err(&format!("postui: warning: {warning}\n"));
             }
-            Picked::Run { which, opts, jobs, compare: compare.map(Box::new), inspect }
+            Picked::Run { which, opts, jobs, compare: compare.map(Box::new), columns, inspect }
         }
         Done::Cancel => Picked::Cancelled(1),
         Done::Interrupt => Picked::Cancelled(super::INTERRUPTED),
@@ -2685,6 +2725,7 @@ mod tests {
             jobs: Some(3),
             speed: Some("diff".into()),
             details: None,
+            columns: None,
             inspect: false,
             a: side_of("dev", &[("customer", "acme"), ("locale", "fr")]),
             b: Some(side_of("prod", &[("region", "eu"), ("locale", "en")])),
@@ -2874,6 +2915,7 @@ mod tests {
             jobs: Some(1),
             speed: None,
             details: None,
+            columns: None,
             inspect: false,
             a: side_of("v1", &[("region", "west")]),
             b: Some(side_of("v2", &[("region", "south")])),
@@ -2936,7 +2978,9 @@ mod tests {
         to(&mut form, "Details");
         form.press(Key::Left);
         let (space, a, jobs, compare) = form.picks(&start.opts, start.compare.as_ref());
-        assert_eq!(keep(&root, space.as_deref(), &a, jobs, compare.as_ref(), false), None);
+        let columns = form.columns();
+        let kept = keep(&root, space.as_deref(), &a, jobs, compare.as_ref(), columns, false);
+        assert_eq!(kept, None);
         assert_eq!(
             std::fs::read_to_string(dir.path().join(".postui/suite.toml")).unwrap(),
             "compare = \"shape\"\nspace = \"admin\"\njobs = 2\ndetails = \"none\"\n\n[a]\n\
@@ -2953,9 +2997,56 @@ mod tests {
         assert_eq!(value(&next, "Details"), "none");
     }
 
-    /// Triage spec I10, I11: the Inspect row is below At once while Compare
-    /// is off, and starts where the last run had it. A compare run can't have
-    /// it: the row goes, and is back where it started when Compare goes off.
+    /// Task #379: the Columns row is below At once while Compare is off. It
+    /// steps through the usual columns and all, and what it started at if
+    /// that is another list; what it had is where the next form starts it. A
+    /// compare run can't have it: the row goes, and is back where it started
+    /// when Compare goes off.
+    #[test]
+    fn the_columns_row_is_there_while_compare_is_off() {
+        let dir = tempfile::tempdir().unwrap();
+        shop(dir.path());
+        let g = Global { project: Some(dir.path().to_str().unwrap().into()), json: false };
+        let given = opts(None, &[]);
+        let open = |columns: Option<&str>| {
+            let columns = columns.map(|columns| Columns::parse(columns).unwrap());
+            form_of(&g, None, &given, None, 1, Typed { columns, ..Typed::default() }).unwrap()
+        };
+        let last_rows = |form: &Form| -> Vec<String> {
+            form.rows.iter().rev().take(2).map(|row| row.label.clone()).collect()
+        };
+
+        let Opened { mut form, start, root, .. } = open(None);
+        assert_eq!(last_rows(&form), ["Columns", "At once"]);
+        assert_eq!(value(&form, "Columns"), "method,time,size");
+        to(&mut form, "Columns");
+        form.press(Key::Right);
+        assert_eq!((value(&form, "Columns").as_str(), form.columns()), ("all", Columns::ALL));
+        let (space, a, jobs, compare) = form.picks(&start.opts, start.compare.as_ref());
+        let columns = form.columns();
+        let kept = keep(&root, space.as_deref(), &a, jobs, compare.as_ref(), columns, false);
+        assert_eq!(kept, None);
+        assert_eq!(value(&open(None).form, "Columns"), "all");
+
+        let mut form = open(Some("url,time")).form;
+        let mut stepped = Vec::new();
+        to(&mut form, "Columns");
+        for _ in 0..4 {
+            stepped.push(value(&form, "Columns"));
+            form.press(Key::Right);
+        }
+        assert_eq!(stepped, ["time,url", "method,time,size", "all", "time,url"]);
+        to(&mut form, "Compare");
+        form.press(Key::Right);
+        assert_eq!(last_rows(&form), ["Details", "Speed"]);
+        form.press(Key::Left);
+        assert_eq!(last_rows(&form), ["Columns", "At once"]);
+        assert_eq!(value(&form, "Columns"), "time,url");
+    }
+
+    /// Triage spec I10, I11: the Inspect row is last while Compare is off,
+    /// and starts where the last run had it. A compare run can't have it:
+    /// the row goes, and is back where it started when Compare goes off.
     #[test]
     fn the_inspect_row_is_there_while_compare_is_off() {
         let dir = tempfile::tempdir().unwrap();
@@ -2969,13 +3060,14 @@ mod tests {
         };
 
         let Opened { mut form, start, root, .. } = open(Some(false));
-        assert_eq!(labels(&form), ["Inspect", "At once"]);
+        assert_eq!(labels(&form), ["Inspect", "Columns"]);
         assert_eq!((value(&form, "Inspect").as_str(), form.inspecting()), ("off", false));
         to(&mut form, "Inspect");
         form.press(Key::Right);
         assert_eq!((value(&form, "Inspect").as_str(), form.inspecting()), ("on", true));
         let (space, a, jobs, compare) = form.picks(&start.opts, start.compare.as_ref());
-        let kept = keep(&root, space.as_deref(), &a, jobs, compare.as_ref(), form.inspecting());
+        let (columns, inspect) = (form.columns(), form.inspecting());
+        let kept = keep(&root, space.as_deref(), &a, jobs, compare.as_ref(), columns, inspect);
         assert_eq!(kept, None);
 
         let mut form = open(Some(false)).form;
@@ -2985,14 +3077,14 @@ mod tests {
         assert_eq!(labels(&form), ["Details", "Speed"]);
         assert!(!form.inspecting());
         form.press(Key::Left);
-        assert_eq!(labels(&form), ["Inspect", "At once"]);
+        assert_eq!(labels(&form), ["Inspect", "Columns"]);
         assert!(form.inspecting());
         // With `--plain` or `--json` there is no such row.
         let mut form = open(None).form;
-        assert_eq!(labels(&form)[0], "At once");
+        assert_eq!(labels(&form)[0], "Columns");
         to(&mut form, "Compare");
         presses(&mut form, &[Key::Right, Key::Left]);
-        assert_eq!(labels(&form)[0], "At once");
+        assert_eq!(labels(&form)[0], "Columns");
         assert!(!form.inspecting());
     }
 
@@ -3037,6 +3129,7 @@ mod tests {
             plain: false,
             inspect: false,
             error_lines: None,
+            columns: Columns::default(),
         };
         let line = rerun.command("postui").unwrap();
         assert!(line.contains("suite main/a main/a -p "), "{line}");
@@ -3144,6 +3237,7 @@ mod tests {
                 plain: false,
                 inspect: false,
                 error_lines: None,
+                columns: Columns::default(),
             };
             let line = rerun.command("postui").unwrap();
             let Command::Suite {
@@ -3181,7 +3275,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         // The local folder's name is taken by a file.
         std::fs::write(dir.path().join(".postui"), "").unwrap();
-        let warning = keep(dir.path(), None, &opts(None, &[]), 1, None, false).unwrap();
+        let columns = Columns::default();
+        let warning = keep(dir.path(), None, &opts(None, &[]), 1, None, columns, false).unwrap();
         assert!(
             warning.starts_with("the settings were not kept for the next -i: ")
                 && warning.contains(".postui/suite.toml"),
