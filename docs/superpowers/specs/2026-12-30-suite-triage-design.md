@@ -1,0 +1,266 @@
+# From a suite's failures to what went wrong — Design
+
+Task #373. Written 2026-12-30 from a brainstorm with the user. Labels on
+decisions: **you** is the user's own words, **mine (approved)** something
+proposed in the conversation that the user agreed to, **mine** a call made
+in this document, open to veto.
+
+## 1. Intent
+
+"i need to be able to look at the results from a suite and pivot to
+investigating specific requests much easier than i can today" (you).
+
+What the user does with a failure (you):
+
+- "if i know what it was i might ignore it";
+- "or i might copy the message and tell an agent to investigate";
+- "or if there were multiple things, i might give it the whole suite
+  command";
+- "sometime i want to just take a look myself to see if its even [worth]
+  sending to an agent";
+- "it would be nice to be able to pop open a request in the main tui
+  easily too".
+
+So this is triage: look, then ignore, copy, or dig in. It is not editing.
+
+### What is wrong today (seen by running it, 2026-12-30)
+
+- The suite drops every response body once it has the status and checks
+  (`side.rs`: `keep` is false in an ordinary run). To see what a 500 said,
+  the request must be sent again.
+- `--space S` with a request named is refused, even when the request is in
+  `S`. The slug holds the space, so `--space` has to be deleted.
+- A folder can't be named: `no request "customer/invoices"`.
+- The results show display names (`Get invoice by ID`); the command line
+  takes only slugs (`customer/invoices/get-invoice-by-id`).
+- `postui requests` prints slug, method, URL, name and file on each row.
+  The file is the slug again, and nothing is grouped.
+
+### Goals
+
+- See why a request failed without sending it again.
+- Copy one failure, or all of them, as text an agent can start from.
+- Go from a failure to that request in the app, response included.
+- Name requests to the suite the way the results and the listing show them.
+
+### Non-goals
+
+- Editing requests in the results view. That is the app's job.
+- Suites run inside the app.
+- Compare runs: their report and `--details` stay as they are.
+- Looking through requests that passed.
+- Saving responses to disk, or looking at a run after leaving it.
+- Taking a project over from another window. That is task #372.
+
+### Anti-goals
+
+- A run in a pipe, with `--plain` or with `--json`, that waits for a key.
+- A printed or copied secret, unless `--show-secrets` was given.
+
+## 2. Approaches
+
+- **A. Errors in the output only.** Enough for a glance, but long errors
+  are cut and copying is by mouse.
+- **B. A, plus keys after a run with failures, and a small results view.**
+  Picked (mine (approved)), with `o` to open the app added by the user.
+- **C. Suites inside the app.** The most work, and mostly for editing,
+  which triage doesn't need.
+
+This reverses one non-goal of `2026-11-13-suite-live-view-design.md`: "A
+full-screen view, scrolling inside the view, or opening a response from the
+suite". The live view itself does not change.
+
+Three pieces, built in this order. Each is useful alone.
+
+## 3. Piece 1: naming requests
+
+`postui suite <name>...`, where a name is a request, a folder, or a space.
+
+| # | Rule | From |
+|---|------|------|
+| N1 | A folder sends every request in it and in its folders | mine (approved) |
+| N2 | `--space S` goes with names: they are looked up in `S` only | mine (approved) |
+| N3 | A name is tried as (1) a full slug, `customer/invoices`; (2) a path inside a space, `invoices/list-invoices` or `invoices`; (3) a display name of a request, folder or space, `Get invoice by ID`, exact, then ignoring case. The first of these that matches anything decides | order: mine |
+| N4 | A name that matches more than one thing at the step that decides is an error listing their full slugs. One exception: a request beats a folder of the same path, as today; a trailing `/` means the folder. A request and a folder that share only a display name are such an error | mine |
+| N5 | A name that matches nothing is an error, as today. Nothing is sent if any name fails | as today |
+| N6 | Each request is sent once, in sidebar order, however it was named | as today |
+| N7 | `postui run <request>` finds its request by the same rules; a folder or space there is an error | mine |
+| N8 | `suite -i`'s "same run again" command gives full slugs of what was named (a folder stays a folder) | mine |
+| N9 | `--space` takes the space's display name too, wherever it is an option | mine |
+
+`postui requests` as text is grouped like the sidebar:
+
+```
+Customer API                 customer
+  invoices/
+    GET  Get invoice by ID   invoices/get-invoice-by-id
+    GET  List invoices       invoices/list-invoices
+
+Admin API                    admin
+  GET  Health                health
+```
+
+| # | Rule | From |
+|---|------|------|
+| L1 | Spaces, folders and requests nest in sidebar order. The right column is what to type: the space's slug, then each request's path inside it | mine (approved) |
+| L2 | The root, the URL and the file leave the text. `--json` keeps every field and doesn't change | mine: the approved sketch had none of them |
+| L3 | A folder whose directory differs from its display name shows its path in the right column too | mine |
+| L4 | A broken request keeps its place, says `broken`, and has its error under it | as today |
+
+## 4. Piece 2: errors under failed rows
+
+```
+✗ GET  Get invoice by ID  500   2 ms   71 B
+       {"error": "relation \"invoices_v2\" does not exist", "trace": "abc123"}
+```
+
+| # | Rule | From |
+|---|------|------|
+| E1 | A row failed by its status shows the start of its response body under it, in the live view and in plain text | mine (approved) |
+| E2 | A row failed only by another check keeps its `check failed:` line and shows no body: the body is not an error message | mine |
+| E3 | JSON is put on one line; other text keeps its lines, blank ones dropped. The live view shows at most 3 lines at the terminal's width; plain text at most 10 lines and 1,000 characters. A cut ends in `…` | mine |
+| E4 | An empty body says `(empty body)`. A body that isn't text says `(not text)` | mine |
+| E5 | The body is masked before it is cut, so no part of a secret survives the cut, and control characters are not printed | mine |
+| E6 | `--json` gives each result a new `error_body`: the same text as plain, `null` where E1 shows none | mine |
+
+The extra lines go under a row as `check failed:` lines do today
+(`SuiteResult::under`).
+
+## 5. Piece 3: after a run with failures
+
+```
+FAIL  3 requests · 1 passed · 2 failed · 9 ms
+enter look · c copy failures · r resend failures · q quit
+```
+
+| # | Rule | From |
+|---|------|------|
+| K1 | The line of keys shows after an ordinary live run that finished with a failure, when stdin is a terminal too. Otherwise the command exits as today: all passed, cancelled, `--plain`, `--json`, a pipe, a compare run | mine (approved) |
+| K2 | `enter` opens the results view. `c` copies every failure. `r` resends the failures. `q`, `esc` and ctrl+c quit | mine (approved); `esc` and ctrl+c: mine |
+| K3 | Quitting erases the line of keys, so the scrollback is as today | mine |
+| K4 | `r` reads the project's files again and runs only the failures with the same settings, as a new live run below the first. The keys then stand for what still fails; if nothing does, the command exits. Ctrl+C stops the resend: a request it didn't finish keeps its earlier result, and the keys come back | mine |
+| K5 | The exit status says how things stand at the end: 1 if any request still fails, else 0. `-o` holds the first run; if it couldn't be written the status is 1 whatever the resends did, as today | mine |
+| K6 | The environment and every selector's pick are fixed when the run starts, those that came from what the app had saved included. Resends, `o` and the copied command all use them, so switching environment in the app in between changes none of them | mine |
+
+### The results view
+
+Full screen, on the alternate screen, so leaving it puts the terminal back.
+
+```
+ 2 failures                │ GET http://127.0.0.1:8080/v1/customers/42/invoices/7
+                           │ 500 Internal Server Error · 2 ms · 71 B
+ ▌500  Get invoice by ID   │
+  500  List invoices       │ Response
+                           │ {
+                           │   "error": "relation \"invoices_v2\" does not exist",
+                           │   "trace": "abc123"
+                           │ }
+                           │
+                           │ Response headers
+                           │ content-type: application/json
+                           │
+                           │ Request headers
+                           │ accept: application/json
+ ↑↓ select · c copy · r resend · o open in postui · esc back
+```
+
+| # | Rule | From |
+|---|------|------|
+| V1 | The list holds the failures only, in sidebar order, the first selected | mine (approved) |
+| V2 | The right side shows, in this order: the request line, the status or why nothing came back, failed checks, the response body, response headers, request headers, request body. JSON is indented. Secrets are masked | order: mine |
+| V3 | `↑` `↓` `j` `k` select; page up and down and the wheel scroll the right side; a click selects a row or presses a key in the bottom line | mine |
+| V4 | `c` copies the selected failure; `r` resends it and its row takes the new result. One that now passes stays, marked passed, until the view closes | mine (approved); staying: mine |
+| V5 | `esc` or `q` goes back to the line of keys, which counts what still fails | mine |
+| V6 | On a terminal under 80 columns the list goes above the detail | mine |
+
+### What copying gives
+
+One failure:
+
+```
+GET http://127.0.0.1:8080/v1/customers/42/invoices/7
+500 Internal Server Error
+request: customer/invoices/get-invoice-by-id
+file: /home/me/billing/requests/customer/invoices/get-invoice-by-id.toml
+
+{"error": "relation \"invoices_v2\" does not exist", "trace": "abc123"}
+
+Run it again:
+postui suite customer/invoices/get-invoice-by-id -p /home/me/billing --env dev --plain
+```
+
+| # | Rule | From |
+|---|------|------|
+| C1 | All failures: a block like that for each, then one command that reruns just those | mine (approved) |
+| C2 | The command is the one `suite/rerun.rs` builds, with these differences: the project's absolute path, the environment and the selector picks (K6) are always given, so it does the same thing from anywhere and at any time; `--plain` is always given, so an agent's run never waits for a key; `-o` and `--show-secrets` are left out, so it can't overwrite the user's report or print secrets | mine |
+| C3 | Failed checks are in the block. Bodies are masked, and cut at 20,000 characters for one failure and 4,000 each for all; a cut says so | mine |
+| C4 | Copying goes through the app's `Clipboard` and its settings. The bottom line says `copied`, or why it couldn't | mine |
+| C5 | What was copied must still paste after postui exits. On X11 and Wayland the clipboard belongs to a live process, so the builder must check this and handle it | mine |
+
+### Opening the app: `o`
+
+| # | Rule | From |
+|---|------|------|
+| O1 | `o` opens the full app in the same terminal, on the selected request, with the failed response already in the response pane. Nothing is sent | mine (approved) |
+| O2 | The app switches to the run's environment and selector options, and remembers them as if picked there | mine (approved) |
+| O3 | A `--var` has no place in the app. If the run had any, a toast names them, since a resend there won't have them | mine |
+| O4 | Quitting the app comes back to the results view, on the same row. Its results stand until resent | mine (approved) |
+| O5 | If the project is open in another window, or an agent is editing it, `o` says so in the bottom line and opens nothing | mine (approved: "fine for now"); the agent case: mine |
+
+## 6. How it is built
+
+- **Names:** one resolver, used by `suite`, `run` and the `-i` picker's
+  count, from the project's listings. `Which` becomes a scope (a space or
+  all) and the resolved targets (request or folder paths).
+- **Listing text:** from the same outline the live view uses
+  (`suite/outline.rs`).
+- **Keeping responses:** `SideRun` keeps a response only for a failed
+  result, and only when the keys can show; elsewhere only the cut text of
+  E3 is kept. Kept in memory with no cap, as compare runs are.
+- **Results view:** a new module under `cli/suite/`, the model apart from
+  the terminal as `picker.rs` has it, drawn with ratatui. It doesn't embed
+  the app's response pane, which works by `App`'s actions.
+- **Opening the app:** `app()` in `main.rs` gains a start: the request, the
+  environment, the selections, the response. The CLI reaches it without
+  starting a second process, so the response stays in memory.
+- **Files:** `clipboard` settings come from `Config`, project files through
+  `Project`. No new file access.
+
+## 7. Costs to know about
+
+- An agent that runs `suite` in a pseudo-terminal, without `--plain`, now
+  waits for a key when something fails. The skill already says to pass
+  `--plain`; it will say why.
+- An agent reading `postui requests` as text loses the URL and file. The
+  skill will point at `--json`.
+
+## 8. Tests
+
+- Names: each step of N3, each error of N4, folders inside folders, names
+  with `--space`, a request and folder of one path, `run` with a folder.
+- Listing: the text for a project with two spaces, nested folders, a folder
+  with a display name, and a broken request. JSON unchanged.
+- Errors: JSON, HTML, empty, binary, long; a secret across the cut; a row
+  failed only by a jq check; `error_body` in JSON.
+- Keys line: when it shows, as a table over K1's cases; exit status after a
+  resend that passes and one that doesn't.
+- Results view: the model's keys as text, both layouts, a resend landing.
+- Copy: the text for one and for all, masked and cut; its command after a
+  run with no flags names the environment and picks, and has no `-o`.
+- Fixed settings: the app's saved environment changes between the run and a
+  resend, and the resend still goes to the first one.
+- App start: request, environment, selections and response in place;
+  refused while locked or flagged.
+- By hand in tmux before merge: the run, the view, `o` and back, and
+  pasting after quitting.
+
+## 9. Docs
+
+`README.md`, `docs/guide.md`, the usage texts, `skills/postui/SKILL.md`,
+`CHANGELOG.md`; and a dated note in the 2026-11-13 spec on the non-goal
+reversed.
+
+## 10. Left to the builder
+
+Colors, spacing, the wording of messages, module layout, how the clipboard
+outlives the process (C5), and how the list and detail share the width.
