@@ -100,8 +100,18 @@ The GitHub Release itself needs no secret: `release.yml` asks for
    workflow run. To start over instead, delete the GitHub Release first,
    then move the tag.
 
+   If `build-local-artifacts` is *skipped* right after `plan`, cancel the
+   run at once (`gh run cancel <id>`): the later jobs take a skipped build
+   as fine and would publish a release without binaries. It happened on the
+   first try at 0.6.0. The plan holds the version's CHANGELOG section, and
+   GitHub drops a job's output when any of it looks like a secret. The
+   words `Bearer <token>` were enough. The `plan` job then has the warning
+   "Skip output 'val' since it may contain secret", and its log shows `***`
+   over the text. Reword that text, and move the tag as above.
+
 Before tagging, `dist plan` (run from the repository root) shows what the
-release will contain.
+release will contain. Also check that the version's CHANGELOG section has
+no text that looks like a credential, not even as an example.
 
 ### Prereleases
 
