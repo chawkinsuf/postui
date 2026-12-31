@@ -50,10 +50,10 @@ pub(super) enum Unnamed {
 /// means a folder or a space; without one a request beats the folder of its
 /// own path.
 pub(super) fn resolve(project: &Project, spaces: &[String], name: &str) -> Result<Target, Unnamed> {
-    let stem = name.strip_suffix('/').unwrap_or(name);
-    if stem.is_empty() {
+    if name.is_empty() {
         return Err(Unnamed::Nothing);
     }
+    let stem = name.strip_suffix('/').unwrap_or(name);
     let slashed = stem != name;
     let inside = |slug: &str| space_of(slug).is_some_and(|own| spaces.iter().any(|s| s == own));
     let requests = || project.requests().iter().filter(|r| inside(&r.slug));
@@ -230,6 +230,22 @@ mod tests {
             let spaces: Vec<String> = spaces.iter().map(|s| s.to_string()).collect();
             assert_eq!(resolve(&project, &spaces, name), want, "{name:?} in {spaces:?}");
         }
+    }
+
+    /// N3: a request may be called `/`, which the listing shows like any
+    /// other display name.
+    #[test]
+    fn a_request_called_slash_is_named_by_it() {
+        let dir = tempfile::tempdir().unwrap();
+        project(dir.path());
+        std::fs::write(
+            dir.path().join("requests/customer/root.toml"),
+            "name = \"/\"\nmethod = \"GET\"\nurl = \"http://x\"\n",
+        )
+        .unwrap();
+        let project = Project::open_read_only(dir.path().to_path_buf()).unwrap().0;
+        assert_eq!(resolve(&project, project.spaces(), "/"), request("customer/root"));
+        assert_eq!(resolve(&project, project.spaces(), ""), Err(Unnamed::Nothing));
     }
 
     /// N1: a folder is every request in it and in its folders, a space every

@@ -1584,6 +1584,62 @@ fn suite_name_that_matches_several_sends_nothing() {
     assert_eq!(server.seen(), ["GET /ok"]);
 }
 
+/// Triage spec N4: `--space` is offered only where it can tell the matches
+/// apart, not when they are all in one space.
+#[test]
+fn suite_name_that_matches_several_in_one_space_does_not_offer_space() {
+    let home = Home::new();
+    let server = Server::start();
+    let list = format!("name = \"List\"\n{}", get("/ok"));
+    let root = write_suite_project(
+        &home,
+        &server.base(),
+        &[("main/a/list", &list), ("main/b/list", &list), ("admin/x", &get("/ok"))],
+    );
+    let out = home.run_json(&["suite", "List", "-p", s(&root)]);
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(
+        json(&out)["error"],
+        "\"List\" names 2 things: main/a/list, main/b/list; give one of those"
+    );
+    assert!(server.seen().is_empty(), "{:?}", server.seen());
+}
+
+/// A secret's value typed as `--space` is masked in the error, whether no
+/// space or several have it as their name, in an ordinary run and a compare
+/// run. `--show-secrets` prints it.
+#[test]
+fn suite_masks_a_secret_typed_as_the_space() {
+    let home = Home::new();
+    let server = Server::start();
+    let root = write_suite_project(
+        &home,
+        &server.base(),
+        &[("main/get", &get("/ok")), ("admin/get", &get("/ok"))],
+    );
+    let error = |flags: &[&str]| {
+        let args = ["suite", "--space", SECRET, "--env", "dev", "-p", s(&root)];
+        let out = home.run_json(&[&args[..], flags].concat());
+        assert_eq!(out.status.code(), Some(2), "{flags:?}");
+        json(&out)["error"].as_str().unwrap().to_string()
+    };
+    let compare = &["--compare", "exact"][..];
+    for flags in [&[][..], compare] {
+        assert_eq!(error(flags), format!("no such space \"{MASK}\" in this project"));
+    }
+
+    let meta = std::fs::read_to_string(root.join("project.toml")).unwrap();
+    let named = format!("[space.main]\nname = \"{SECRET}\"\n\n[space.admin]\nname = \"{SECRET}\"");
+    std::fs::write(root.join("project.toml"), format!("{meta}\n{named}\n")).unwrap();
+    let several =
+        |shown: &str| format!("\"{shown}\" names 2 spaces: main, admin; give one of those");
+    for flags in [&[][..], compare] {
+        assert_eq!(error(flags), several(MASK));
+    }
+    assert_eq!(error(&["--show-secrets"]), several(SECRET));
+    assert!(server.seen().is_empty(), "{:?}", server.seen());
+}
+
 /// Triage spec N7: `run` finds its request by the same rules, and reports
 /// it by its slug; a folder or a space is an error, as is a name that
 /// matches several. `run` has no `--space` to suggest.

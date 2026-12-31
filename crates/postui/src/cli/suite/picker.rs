@@ -23,8 +23,7 @@ use super::compare::{CompareOpts, DETAILS_LIMIT, Details, Speed, on_side};
 use super::last::{self, Start, Typed};
 use super::live::{put, wipe};
 use super::paint::{Seg, Tone, fit, pad_right, paint, printable, width};
-use super::{Which, chosen};
-use crate::cli::names;
+use super::{Which, chosen, space_named};
 use crate::cli::read::{displayed, match_env, no_such_space};
 use crate::cli::run::{RunOpts, Session, session};
 use crate::cli::{CliError, Global};
@@ -933,7 +932,7 @@ fn form_of(
         postui_core::project::Error::Parse { file, error } => CliError::at(error, root.join(file)),
         other => CliError::at(other.to_string(), root.join(SUITE_TOML)),
     })?;
-    let space = space.map(|space| names::space(&s.project, space)).transpose()?;
+    let space = space_named(&s, space)?;
     let catalog = Catalog::of(&mut s.project);
     let start = last::start(last.as_ref(), typed, &catalog, space.as_deref(), opts, compare, jobs);
     // The run's check of `side`, as typed, in `env`, the environment it
@@ -2988,6 +2987,27 @@ mod tests {
         assert_eq!(value(&opened, "Space"), "Admin");
         assert_eq!(opened.picks(&start.opts, None).0.as_deref(), Some("admin"));
         assert_eq!(form("nope").err().unwrap().message, "no such space \"nope\" in this project");
+    }
+
+    /// A secret's value typed as `--space` is masked in the error, as in
+    /// everything else the run prints.
+    #[test]
+    fn a_secret_typed_as_the_space_is_masked_in_the_error() {
+        let dir = tempfile::tempdir().unwrap();
+        shop(dir.path());
+        let variables = dir.path().join("variables.toml");
+        let text = std::fs::read_to_string(&variables).unwrap();
+        std::fs::write(&variables, format!("[token]\nsecret = true\n\n{text}")).unwrap();
+        std::fs::write(dir.path().join(".postui/secrets.toml"), "[prod]\ntoken = \"hunter22\"\n")
+            .unwrap();
+        let g = Global { project: Some(dir.path().to_str().unwrap().into()), json: false };
+        let error = |show_secrets: bool| {
+            let given = RunOpts { show_secrets, ..opts(Some("prod"), &[]) };
+            let form = form_of(&g, Some("hunter22"), &given, None, 1, Typed::default());
+            form.err().unwrap().message
+        };
+        assert_eq!(error(false), "no such space \"●●●●●●\" in this project");
+        assert_eq!(error(true), "no such space \"hunter22\" in this project");
     }
 
     /// Task #359: the command printed for what the form chose, pasted into a

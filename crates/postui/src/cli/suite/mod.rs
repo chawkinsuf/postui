@@ -337,7 +337,7 @@ pub(super) struct Chosen {
 /// the error (triage spec N4, N5).
 pub(super) fn chosen(s: &Session, which: &Which) -> Result<Chosen, CliError> {
     let project = &s.project;
-    let space = which.space.as_deref().map(|space| names::space(project, space)).transpose()?;
+    let space = space_named(s, which.space.as_deref())?;
     let mut spaces = listing(project, space.as_deref())?;
     let scope = slugs_of(&spaces);
     let targets = named(s, space.as_deref(), &which.names)?;
@@ -348,6 +348,13 @@ pub(super) fn chosen(s: &Session, which: &Which) -> Result<Chosen, CliError> {
         spaces.retain(|space| !space.requests.is_empty());
     }
     Ok(Chosen { spaces, scope, space, targets })
+}
+
+/// The slug of the space `--space` names, when it is given. Its error is
+/// masked as everything the run prints is.
+fn space_named(s: &Session, typed: Option<&str>) -> Result<Option<String>, CliError> {
+    let space = typed.map(|space| names::space(&s.project, space)).transpose();
+    space.map_err(|e| CliError { message: s.mask.apply(&e.message), ..e })
 }
 
 /// What each of `names` names in `space` (in every space when `None`). The
@@ -369,7 +376,10 @@ fn named(s: &Session, space: Option<&str>, names: &[String]) -> Result<Vec<Targe
         return Err(CliError::new(s.mask.apply(&message)));
     }
     if let Some((name, slugs)) = several {
-        let or = if space.is_none() { ", or --space" } else { "" };
+        // `--space` tells them apart only when they are in different spaces.
+        let mut own = slugs.iter().map(|slug| slug.split('/').next());
+        let first = own.next();
+        let or = if own.any(|space| Some(space) != first) { ", or --space" } else { "" };
         return Err(names::names_several(&s.mask, name, &slugs, or));
     }
     Ok(targets)
