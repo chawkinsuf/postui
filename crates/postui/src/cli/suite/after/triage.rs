@@ -6,9 +6,10 @@ use super::failures::Failures;
 use super::{Again, copy, still_there};
 use crate::app::start_at::{BEING_EDITED, IN_USE, StartAt};
 use crate::cli::CliError;
+use crate::cli::check::reason;
 use crate::cli::mask::Mask;
 use crate::cli::out::rel;
-use crate::cli::read::open;
+use crate::cli::read::{open, pick_env};
 use crate::cli::run::{FAILED, Session, Settings, session};
 use crate::cli::suite::{
     Chosen, Failed, Finished, Keep, SuiteReport, SuiteResult, Watch, Which, chosen_to_send,
@@ -18,6 +19,7 @@ use crate::clipboard::{Clipboard, CopyResult};
 use crate::config::Loaded;
 use crate::http::{Failure, ResponseData};
 use postui_core::project::Project;
+use postui_core::storage;
 use std::future::Future;
 use std::process::ExitCode;
 
@@ -131,15 +133,23 @@ impl Triage {
         }
         let Settings { root, env, selects } = &self.again.settings;
         let could_not = |why: String| format!("could not {OPEN}: {why}");
+        let refused = |e: CliError| could_not(self.with_file(e));
         if Project::tui_open(root).map_err(|e| could_not(e.to_string()))? {
             return Err(IN_USE.into());
         }
         if Project::edit_flag_up(root) {
             return Err(BEING_EDITED.into());
         }
-        let (project, _) = open(root).map_err(|e| could_not(self.with_file(e)))?;
+        let (mut project, _) = open(root).map_err(refused)?;
+        // With either of these unreadable the app would stay on what it has
+        // saved, and a send there would go somewhere the run never did.
+        let env = pick_env(&mut project, env.as_deref()).map_err(refused)?;
         if !project.lists_request(&result.request) {
             return Err(format!("no request \"{}\"", result.request));
+        }
+        if let Err(e) = project.read_request(&result.request) {
+            let file = storage::request_path(root, &result.request);
+            return Err(refused(CliError::at(reason(e), file)));
         }
         // The response as it came: the app masks what it shows, as a send's.
         let response = exchange.as_ref().and_then(|exchange| exchange.response.clone());
@@ -147,7 +157,7 @@ impl Triage {
         Ok(StartAt {
             root: root.clone(),
             request: result.request.clone(),
-            env: env.clone(),
+            env,
             selects: selects.clone(),
             outcome: response.map(ResponseData::from).ok_or_else(why),
             vars: self.again.opts.vars.iter().map(|(name, _)| name.clone()).collect(),

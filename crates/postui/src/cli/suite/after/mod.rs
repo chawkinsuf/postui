@@ -817,7 +817,9 @@ mod tests {
         fn discard_typed(&mut self) {
             assert!(self.raw.get());
             self.typed.set(false);
-            self.showings[0].early.clear();
+            if let Some(next) = self.showings.front_mut() {
+                next.early.clear();
+            }
         }
 
         fn events(&mut self) -> Self::Events {
@@ -1436,6 +1438,68 @@ mod tests {
         put_file(dir.path(), "project.toml", "nope = [");
         at(triage, &mut refused(vec![], " could not open postui: project.toml: ")).await;
         assert!(started().is_empty());
+    }
+
+    /// `o` on main/a, which ran in `dev`, after `file` became `text`, or was
+    /// deleted, and the app was left in `other`: the view says `why`, the
+    /// app doesn't open, and what it has saved stays.
+    async fn not_opened(file: &str, text: Option<&str>, why: &'static str) {
+        let server = MockServer::start().await;
+        for name in ["a", "b"] {
+            answer(&server, name, &[status(500)]).await;
+        }
+        let dir = project(&server.uri());
+        let triage = ran(dir.path()).await;
+        let saved = "environment = \"other\"\n";
+        put_file(dir.path(), ".postui/state.toml", saved);
+        match text {
+            Some(text) => put_file(dir.path(), file, text),
+            None => std::fs::remove_file(dir.path().join(file)).unwrap(),
+        }
+        let asked = vec![press('o'), Step::Until(why), press('x'), Step::Until("esc back")];
+        at(triage, &mut Fake::new([keys("\n"), steps(asked, "!")])).await;
+        assert!(started().is_empty());
+        let state = std::fs::read_to_string(dir.path().join(".postui/state.toml")).unwrap();
+        assert_eq!(state, saved);
+    }
+
+    /// The app would show the failed response in the environment it has
+    /// saved, and the next send would go there.
+    #[tokio::test]
+    async fn the_app_does_not_open_when_the_environment_is_broken() {
+        let why =
+            " could not open postui: environments/dev.toml: environment \"dev\": could not parse";
+        not_opened("environments/dev.toml", Some("nope = ["), why).await;
+    }
+
+    #[tokio::test]
+    async fn the_app_does_not_open_when_the_environment_is_gone() {
+        let why =
+            " could not open postui: no such environment \"dev\"; the environments are other ";
+        not_opened("environments/dev.toml", None, why).await;
+    }
+
+    /// The app would open on another request.
+    #[tokio::test]
+    async fn the_app_does_not_open_when_the_request_is_broken() {
+        let why = " could not open postui: requests/main/a.toml: TOML parse error";
+        not_opened("requests/main/a.toml", Some("nope = ["), why).await;
+    }
+
+    #[tokio::test]
+    async fn a_run_without_an_environment_opens_in_the_app() {
+        let server = MockServer::start().await;
+        answer(&server, "a", &[status(500)]).await;
+        let dir = project("");
+        std::fs::remove_dir_all(dir.path().join("environments")).unwrap();
+        put_file(dir.path(), "project.toml", "spaces = [\"main\"]\n");
+        let request = format!("method = \"GET\"\nurl = \"{}/a\"\n", server.uri());
+        put_file(dir.path(), "requests/main/a.toml", &request);
+        let triage = ran(dir.path()).await;
+        assert_eq!(triage.again.settings.env, None);
+        at(triage, &mut Fake::new([keys("\n"), keys("o"), keys("!")])).await;
+        let started = started();
+        assert_eq!((started.len(), &started[0].env), (1, &None));
     }
 
     /// The app can't be opened over a resend, whose result would land in a
