@@ -899,23 +899,23 @@ fn run_var_for_a_secret_is_masked() {
     assert!(url.ends_with(&format!("/me?key={MASK}")), "{url}");
 }
 
-/// #374: a secret's value that is in the URL without the secret's own
-/// `{{token}}`, inside another variable or written out, is masked in every
-/// report that has the URL; `--show-secrets` shows it as sent.
+/// #374, #381: a secret's value that is in the URL or a request header
+/// without the secret's own `{{token}}`, inside another variable or written
+/// out, is masked in every report that has it; `--show-secrets` shows it as
+/// sent.
 #[test]
-fn a_secret_that_reached_the_url_another_way_is_masked() {
+fn a_secret_that_reached_the_request_another_way_is_masked() {
     let home = Home::new();
     let server = Server::start();
     let base = server.base();
-    let param = format!("{}\n[params]\nx = \"{{{{auth}}}}\"\n", get("/ok"));
+    let headers = format!("\n[headers]\nX-Auth = \"{{{{auth}}}}\"\nX-{SECRET} = \"{SECRET}\"\n");
+    let param = format!("{}{headers}\n[params]\nx = \"{{{{auth}}}}\"\n", get("/ok"));
+    let var = format!("{}{headers}", get("/ok?x={{auth}}"));
+    let written = format!("{}{headers}", get(&format!("/ok?key={SECRET}")));
     let root = write_suite_project(
         &home,
         &base,
-        &[
-            ("main/param", &param),
-            ("main/var", &get("/ok?x={{auth}}")),
-            ("main/written", &get(&format!("/ok?key={SECRET}"))),
-        ],
+        &[("main/param", &param), ("main/var", &var), ("main/written", &written)],
     );
     std::fs::write(root.join("variables.toml"), "[base]\n\n[auth]\n\n[token]\nsecret = true\n")
         .unwrap();
@@ -944,6 +944,13 @@ fn a_secret_that_reached_the_url_another_way_is_masked() {
             let v: serde_json::Value =
                 serde_json::from_str(&printed(&["run", slug, "--json"])).unwrap();
             assert_eq!(v["url"], url);
+            for (name, value) in [
+                ("x-auth".to_string(), format!("Bearer {shown}")),
+                (format!("x-{shown}"), shown.to_string()),
+            ] {
+                let header = serde_json::json!({"name": name, "value": value});
+                assert!(v["request_headers"].as_array().unwrap().contains(&header), "{v}");
+            }
         }
 
         let text = printed(&["suite", "--plain", "--columns", "url", "-o", s(&file)]);

@@ -165,9 +165,12 @@ change the project file format.
   "nowhere to insert" warning with no text field open, or could add the
   variable a second time at the text cursor.
 - `postui run` and `postui suite` now mask a secret's value in the URL they
-  print when it got there without the secret's own `{{token}}`: inside
-  another variable (`--var "auth=Bearer <token>"`) or written out in the
-  request's URL. It used to print. `--show-secrets` still shows it.
+  print, and `run` in the request headers, when it got there without the
+  secret's own `{{token}}`: inside another variable
+  (`--var "auth=Bearer <token>"`) or written out in the request. It used to
+  print. `--show-secrets` still shows it. The mask looks for the exact
+  value, so one with characters such as `+`, `/` or `=` can still show in
+  the URL of a request with `[params]`, which percent-encodes them.
 
 ## [0.5.1] - 2026-11-21
 

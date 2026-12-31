@@ -25,7 +25,6 @@ use crate::hostfs::is_pipe_or_device;
 use crate::http::{Failure, ResponseData};
 use postui_core::project::Project;
 use postui_core::storage;
-use std::collections::HashMap;
 use std::future::Future;
 use std::process::ExitCode;
 
@@ -44,23 +43,15 @@ pub(super) struct Triage {
     /// The run's, for each new table.
     pub plan: Plan,
     /// The whole run, a result for each request in sidebar order: the latest
-    /// one, without its error body, which `failures` has. Their URLs, here and
-    /// there, are unmasked: `mask` goes over all that is shown. Its warnings are
-    /// those of opening the project, as the last send that landed found it,
-    /// and its `write_failed` is of the last time `-o` was written.
+    /// one, as [`Finished::unmasked`] has it, without its error body, which
+    /// `failures` has. Its warnings are those of opening the project, as the
+    /// last send that landed found it, unmasked too, and its `write_failed` is
+    /// of the last time `-o` was written.
     report: SuiteReport,
     /// Whether the last table and `-o`'s file are out of date: a resend had a
     /// result since, or `mask` hides more (triage spec T4, T9). That a request
     /// is gone isn't reason enough (T6).
     pub due: bool,
-}
-
-/// Has `result`'s URL as it was before the mask, from a
-/// [`Finished::unmasked_urls`]: what the triage shows goes through its own.
-fn unmask_url(result: &mut SuiteResult, unmasked_urls: &HashMap<String, String>) {
-    if let Some(url) = unmasked_urls.get(&result.request) {
-        result.url = Some(url.clone());
-    }
 }
 
 /// A resend that can start.
@@ -93,15 +84,8 @@ impl Ready {
 
 impl Triage {
     pub(super) fn new(done: Finished, again: Again) -> Triage {
-        let Finished { plan, mut report, opened, mask, mut items, unmasked_urls, .. } = done;
-        report.warnings = opened;
-        for result in &mut report.results {
-            result.error_text = None;
-            unmask_url(result, &unmasked_urls);
-        }
-        for item in &mut items {
-            unmask_url(&mut item.result, &unmasked_urls);
-        }
+        let Finished { plan, mut report, opened, mask, items, unmasked, .. } = done;
+        (report.results, report.warnings) = (unmasked, opened);
         let mut failures = Failures::new(items);
         failures.all = again.keep == Keep::All;
         Triage { failures, again, mask, plan, report, due: false }
@@ -262,19 +246,16 @@ impl Triage {
     /// Takes in what a resend gave: each request that finished has its new
     /// result, one that passed included, with what it warns of now.
     pub(super) fn landed(&mut self, done: Finished) {
-        let Finished { report, opened, items: mut sent, unmasked_urls, .. } = done;
-        if !report.results.is_empty() {
+        let Finished { unmasked, opened, items: mut sent, .. } = done;
+        if !unmasked.is_empty() {
             self.due = true;
             self.report.warnings = opened;
         }
         // Those that passed aren't among the items when only failures are
         // kept.
         let kept: Vec<String> = sent.iter().map(|item| item.result.request.clone()).collect();
-        let others = report.results.into_iter().filter(|r| !kept.contains(&r.request));
+        let others = unmasked.into_iter().filter(|r| !kept.contains(&r.request));
         sent.extend(others.map(|result| self.without_exchange(result)));
-        for item in &mut sent {
-            unmask_url(&mut item.result, &unmasked_urls);
-        }
         self.take_in(sent);
     }
 

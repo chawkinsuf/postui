@@ -35,8 +35,7 @@ use postui_core::jq::JqDocument;
 use postui_core::model::{Checks, Method};
 use postui_core::project::Project;
 use serde::{Serialize, Serializer};
-use side::{Exchange, SideRun, Step};
-use std::collections::HashMap;
+use side::{Exchange, Landed, SideRun, Step};
 use std::future::Future;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -479,8 +478,8 @@ pub struct Finished {
     /// What the run was about to do, as its [`Watch`] was told.
     pub(super) plan: Plan,
     pub report: SuiteReport,
-    /// Those of the report's warnings that opening the project gave. The
-    /// others are of a request.
+    /// What opening the project warned of, unmasked. The report's other
+    /// warnings are of a request.
     pub(super) opened: Vec<String>,
     /// The session's, for what is shown or added to the report after the
     /// run.
@@ -490,8 +489,8 @@ pub struct Finished {
     /// The requests there are to look at, in sidebar order: those that
     /// failed, or with [`Keep::All`] every one.
     pub(super) items: Vec<Item>,
-    /// [`SideRun::unmasked_urls`].
-    pub(super) unmasked_urls: HashMap<String, String>,
+    /// The report's results, each as [`Landed::unmasked`] has it.
+    pub(super) unmasked: Vec<SuiteResult>,
 }
 
 /// A request to look at once the run is over. Its result says whether it
@@ -499,8 +498,8 @@ pub struct Finished {
 pub(super) struct Item {
     /// Its display name, as the listing has it.
     pub name: String,
-    /// Without its `error_text`: `exchange` has the body, and an item is
-    /// kept for as long as it is looked at.
+    /// As [`Landed::unmasked`] has it, so without its `error_text`: `exchange`
+    /// has the body, and an item is kept for as long as it is looked at.
     pub result: SuiteResult,
     /// `None` when the run didn't keep it ([`Keep`]), or the request
     /// couldn't be read or prepared.
@@ -554,7 +553,7 @@ async fn send_chosen(
 
     let mut side = SideRun::new(s, slugs.into(), show_secrets, keep);
     let began = Instant::now();
-    let mut results: Vec<Option<(SuiteResult, Option<Exchange>)>> = (0..n).map(|_| None).collect();
+    let mut done: Vec<Option<Landed>> = (0..n).map(|_| None).collect();
     let mut tick = tokio::time::interval(Duration::from_millis(100));
     // Prepares run inline between ticks: a late tick is one tick, not a
     // burst of them.
@@ -568,8 +567,9 @@ async fn send_chosen(
             match side.start_next() {
                 Step::Started { index, url } => watch.started(index, url.as_deref()),
                 Step::Landed(landed) => {
-                    watch.finished(landed.index, &landed.result);
-                    results[landed.index] = Some((landed.result, landed.exchange));
+                    let index = landed.index;
+                    watch.finished(index, &landed.result);
+                    done[index] = Some(*landed);
                 }
             }
         }
@@ -583,8 +583,9 @@ async fn send_chosen(
                     cancelled = true;
                     break;
                 };
-                watch.finished(landed.index, &landed.result);
-                results[landed.index] = Some((landed.result, landed.exchange));
+                let index = landed.index;
+                watch.finished(index, &landed.result);
+                done[index] = Some(landed);
             }
             _ = tick.tick(), if watch.ticks() => watch.tick(),
             () = &mut cancel => {
@@ -595,23 +596,19 @@ async fn send_chosen(
     }
     let wall = millis(began.elapsed());
     let listed = spaces.into_iter().flat_map(|space| space.requests);
-    let mut items = Vec::new();
-    let results: Vec<SuiteResult> = listed
-        .zip(results)
-        .filter_map(|(request, landed)| {
-            let (mut result, exchange) = landed?;
-            if keep == Keep::All || !result.passed() {
-                // Never cloned: it can be the whole of a large body.
-                let error_text = result.error_text.take();
-                items.push(Item { name: request.name, result: result.clone(), exchange });
-                result.error_text = error_text;
-            }
-            Some(result)
-        })
-        .collect();
+    let (mut results, mut unmasked, mut items) = (Vec::new(), Vec::new(), Vec::new());
+    for (request, landed) in listed.zip(done) {
+        let Some(landed) = landed else { continue };
+        if keep == Keep::All || !landed.result.passed() {
+            let (result, exchange) = (landed.unmasked.clone(), landed.exchange);
+            items.push(Item { name: request.name, result, exchange });
+        }
+        results.push(landed.result);
+        unmasked.push(landed.unmasked);
+    }
     let totals = Totals::of(&results, wall);
     let s = &side.s;
-    let opened: Vec<String> = s.warnings.iter().map(|w| s.mask.apply(w)).collect();
+    let opened = s.warnings.iter().map(|w| s.mask.apply(w));
     let report = SuiteReport {
         environment: s.env.clone(),
         space,
@@ -619,15 +616,15 @@ async fn send_chosen(
         jobs,
         results,
         totals,
-        warnings: opened.iter().chain(side.request_warnings()).cloned().collect(),
+        warnings: opened.chain(side.request_warnings().iter().cloned()).collect(),
         output_file: None,
         write_failed: false,
         cancelled,
         error_lines: None,
         columns: Columns::default(),
     };
-    let (mask, unmasked_urls) = (side.s.mask, side.unmasked_urls);
-    Finished { plan, report, opened, mask, settings, items, unmasked_urls }
+    let Session { warnings: opened, mask, .. } = side.s;
+    Finished { plan, report, opened, mask, settings, items, unmasked }
 }
 
 impl SuiteReport {
