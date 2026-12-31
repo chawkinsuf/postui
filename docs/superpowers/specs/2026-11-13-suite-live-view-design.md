@@ -286,14 +286,8 @@ file left there by an earlier run is left as it was.
 
 The cursor is hidden while the band is live and shown again at the finish,
 on Ctrl+C, and on any error path (a guard that restores it on drop, so a
-panic doesn't leave it hidden). The live view does not enter raw mode:
-Ctrl+C and Ctrl+Z are signals, as in any command. (mine)
-
-*2026-12-31, task #375.* An ordinary run no longer echoes what is typed while
-it goes, when stdin is a terminal: an Enter moved the list, which a resend
-then draws over (triage spec 2026-12-30, T12). What was typed is still there
-for the shell after a run that ends without the line of keys. After Ctrl+Z the
-shell has the echo back, until `fg`. A compare run echoes it as before. (mine)
+panic doesn't leave it hidden). The live view does not enter raw mode;
+keys typed during the run echo as in any command. (mine)
 
 ## 6. `--jobs`, and what plain and JSON gain
 
