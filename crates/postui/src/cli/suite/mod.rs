@@ -1,13 +1,15 @@
-//! `postui suite`: every request of a project, of one space, or named on
-//! the command line ([`Which`]), sent in sidebar order, one at a time
+//! `postui suite`: every request of a project, of one space, or of what
+//! the command line names ([`Which`]), sent in sidebar order, one at a time
 //! unless `--jobs` asks for more at once, with its status and timing (spec
 //! 2026-10-28 §4 "Piece 2 — run"; spec 2026-11-13 §6). A request that can't
 //! be read or prepared is that request's result, and the suite goes on. The
 //! run tells a [`Watch`] what happens as it happens; the report keeps the
 //! rows in sidebar order whatever order they finished in.
 
+mod after;
 mod board;
 pub(super) mod compare;
+mod excerpt;
 mod last;
 mod live;
 mod outline;
@@ -18,18 +20,19 @@ mod side;
 
 use super::checks::{self, ShownCheck, failure_lines};
 use super::mask::Mask;
+use super::names::{self, Target, Unnamed};
 use super::out::{count, table_under};
 use super::read::{displayed, spaces_of, warnings_text};
-use super::run::{FAILED, RunOpts, Session, no_such_requests, session};
+use super::run::{FAILED, RunOpts, Session, Settings, session};
 use super::{CliError, Global};
 use crate::http::{ChecksRun, Failure, run_checks};
-use outline::{Listed, SpaceRequests, outline};
+use outline::{SpaceRequests, outline};
 use postui_core::checks::{Outcome, Timing, millis};
 use postui_core::jq::JqDocument;
 use postui_core::model::{Checks, Method};
 use postui_core::project::Project;
 use serde::{Serialize, Serializer};
-use side::{SideRun, Step};
+use side::{Exchange, SideRun, Step};
 use std::future::Future;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -37,39 +40,31 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::time::MissedTickBehavior;
 
+pub(super) use after::{Again, follow, follows, keeps};
 pub(super) use compare::{CompareLive, QuietCompare, compare_suite};
 pub(super) use last::Typed;
 pub(super) use live::{FileNote, Live};
+pub(super) use outline::{Line, Listed};
+pub(super) use paint::printable;
 pub(super) use picker::{Picked, pick};
 pub(super) use rerun::Rerun;
+pub(super) use side::Keep;
 
 /// The status a run cancelled by Ctrl+C ends with: 128 + SIGINT, as a shell
 /// gives a command it interrupted (spec 2026-11-13 §5.4).
 pub(super) const INTERRUPTED: u8 = 130;
 
-/// Which of the project's requests a run sends (task #366).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Which {
-    All,
-    /// `--space`: one space's, by its slug.
-    Space(String),
-    /// Those named on the command line, by slug, as typed. Each is sent
-    /// once and in sidebar order, whatever order and however often it was
-    /// named.
-    Named(Vec<String>),
-}
-
-impl Which {
-    fn space(&self) -> Option<&str> {
-        match self {
-            Which::Space(space) => Some(space),
-            Which::All | Which::Named(_) => None,
-        }
-    }
-
-    fn named(&self) -> bool {
-        matches!(self, Which::Named(_))
-    }
+/// Which of the project's requests a run sends, as typed on the command line
+/// (task #366; triage spec 2026-12-30 §3). [`chosen`] finds them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Which {
+    /// `--space`: one space's, by its slug or display name; every space's
+    /// without it. The names are looked up in it.
+    pub space: Option<String>,
+    /// The requests, folders and spaces named; with none, all there are.
+    /// Each request is sent once and in sidebar order, whatever order and
+    /// however often it was named.
+    pub names: Vec<String>,
 }
 
 /// Which output a run gets (spec 2026-11-13 §4).
@@ -132,11 +127,14 @@ pub struct SuiteReport {
     /// only those that did.
     #[serde(skip)]
     cancelled: bool,
+    /// `--error-lines`, for the text.
+    #[serde(skip)]
+    error_lines: Option<usize>,
 }
 
 /// One request's outcome. `status`, `ttfb_ms`, `elapsed_ms` and `size` are
 /// `null` when nothing came back; `method` and `url` too when its file is
-/// broken. The JSON adds `passed` ([`SuiteResult::passed`]).
+/// broken. The JSON adds `error_body` and `passed` ([`results_json`]).
 #[derive(Clone, Serialize)]
 pub(super) struct SuiteResult {
     pub(super) request: String,
@@ -156,17 +154,29 @@ pub(super) struct SuiteResult {
     /// Each of its `[checks]`, in file order; empty for a request without
     /// any, or one never sent (suite checks spec §2.3).
     pub(super) checks: Vec<ShownCheck>,
+    /// The response's body as lines to show, whole and masked, when its
+    /// status is what failed ([`checks::status_failed`]); never in a compare
+    /// run. The JSON gives it cut, as `error_body`.
+    #[serde(skip)]
+    pub(super) error_text: Option<Vec<String>>,
 }
 
-/// `results` as the JSON gives them: each one's fields and `passed`.
+/// `results` as the JSON gives them: each one's fields, `error_body` and
+/// `passed`. `error_body` is the text's own cut, whatever `--error-lines`
+/// says (triage spec E6, E7).
 fn results_json<S: Serializer>(results: &[SuiteResult], s: S) -> Result<S::Ok, S::Error> {
     #[derive(Serialize)]
     struct Shown<'a> {
         #[serde(flatten)]
         result: &'a SuiteResult,
+        error_body: Option<String>,
         passed: bool,
     }
-    s.collect_seq(results.iter().map(|result| Shown { result, passed: result.passed() }))
+    s.collect_seq(results.iter().map(|result| Shown {
+        result,
+        error_body: result.error_text.as_ref().map(|text| excerpt::plain(text, None).join("\n")),
+        passed: result.passed(),
+    }))
 }
 
 #[derive(Serialize)]
@@ -196,6 +206,23 @@ impl Totals {
 }
 
 impl SuiteResult {
+    /// Request `slug`'s before anything is known of it.
+    fn blank(slug: String) -> SuiteResult {
+        SuiteResult {
+            request: slug,
+            method: None,
+            url: None,
+            status: None,
+            ttfb_ms: None,
+            elapsed_ms: None,
+            size: None,
+            error: None,
+            failure: None,
+            checks: Vec::new(),
+            error_text: None,
+        }
+    }
+
     /// Sent, and its status and every check passed ([`checks::passed`]).
     pub(super) fn passed(&self) -> bool {
         self.status.is_some_and(|status| checks::passed(status, &self.checks))
@@ -207,7 +234,8 @@ impl SuiteResult {
     }
 
     /// What goes under the row: why nothing came back, else a
-    /// `check failed:` line for each check that failed.
+    /// `check failed:` line for each check that failed. An ordinary run has
+    /// the start of `error_text` after it.
     pub(super) fn under(&self) -> Vec<String> {
         let error = self.error.iter().flat_map(|e| e.lines().map(str::to_string));
         error.chain(failure_lines(&self.checks)).collect()
@@ -299,7 +327,10 @@ fn listed(project: &Project, slug: String) -> Listed {
 
 /// The requests of `space` (every space when `None`), space by space, in
 /// the order `postui requests` lists them.
-fn listing(project: &Project, space: Option<&str>) -> Result<Vec<SpaceRequests>, CliError> {
+pub(super) fn listing(
+    project: &Project,
+    space: Option<&str>,
+) -> Result<Vec<SpaceRequests>, CliError> {
     Ok(spaces_of(project, space)?
         .into_iter()
         .map(|space| SpaceRequests {
@@ -319,7 +350,7 @@ fn slugs_of(spaces: &[SpaceRequests]) -> Vec<String> {
 }
 
 /// `spaces` as the sidebar nests them, each folder by its display name.
-fn nested(project: &Project, spaces: &[SpaceRequests]) -> Vec<outline::Line> {
+pub(super) fn nested(project: &Project, spaces: &[SpaceRequests]) -> Vec<Line> {
     let folder_name = |path: &str| match project.folders().iter().find(|f| f.path == path) {
         Some(folder) => folder.display_name().to_string(),
         None => path.rsplit('/').next().unwrap_or(path).to_string(),
@@ -330,62 +361,153 @@ fn nested(project: &Project, spaces: &[SpaceRequests]) -> Vec<outline::Line> {
 /// What `check_vars` says of a `--var` no request of the run has.
 const NOT_LOCAL: &str = "no request's [variables] has it";
 
-/// The requests `which` picks, by space, and the slugs whose `[variables]`
-/// a `--var` may be for. A name that is no request is the error. With names
-/// those slugs are the whole project's: a full run's command with names
-/// added still runs when a `--var` is for a request left out.
-fn chosen(s: &Session, which: &Which) -> Result<(Vec<SpaceRequests>, Vec<String>), CliError> {
-    let mut spaces = listing(&s.project, which.space())?;
-    let slugs = slugs_of(&spaces);
-    if let Which::Named(names) = which {
-        let missing: Vec<&str> =
-            names.iter().map(String::as_str).filter(|name| s.listed(name).is_none()).collect();
-        if !missing.is_empty() {
-            return Err(no_such_requests(&s.mask, &missing));
-        }
+/// What a [`Which`] picks of a project.
+pub(super) struct Chosen {
+    /// The requests to send, by space.
+    pub spaces: Vec<SpaceRequests>,
+    /// The slugs whose `[variables]` a `--var` may be for: every request's
+    /// of the space, or of the project. With names too: a full run's command
+    /// with names added still runs when a `--var` is for a request left out.
+    pub scope: Vec<String>,
+    /// `--space`, by its slug.
+    pub space: Option<String>,
+    /// What the names name, one each, in the order typed.
+    pub targets: Vec<Target>,
+}
+
+/// What `which` picks. A name that matches nothing, or several things, is
+/// the error (triage spec N4, N5).
+pub(super) fn chosen(s: &Session, which: &Which) -> Result<Chosen, CliError> {
+    let project = &s.project;
+    let space = space_named(s, which.space.as_deref())?;
+    let mut spaces = listing(project, space.as_deref())?;
+    let scope = slugs_of(&spaces);
+    let targets = named(s, space.as_deref(), which)?;
+    if !targets.is_empty() {
         for space in &mut spaces {
-            space.requests.retain(|r| names.contains(&r.slug));
+            space.requests.retain(|r| targets.iter().any(|target| target.holds(&r.slug)));
         }
         spaces.retain(|space| !space.requests.is_empty());
     }
-    Ok((spaces, slugs))
+    Ok(Chosen { spaces, scope, space, targets })
 }
 
-/// What a run needs before its first request: its session, and the requests
-/// `which` picks by space. An error here is one the run can't start for.
-fn set_up(
-    g: &Global,
-    which: &Which,
-    opts: &RunOpts,
-) -> Result<(Session, Vec<SpaceRequests>), CliError> {
+/// The slug of the space `--space` names, when it is given. Its error is
+/// masked as everything the run prints is.
+fn space_named(s: &Session, typed: Option<&str>) -> Result<Option<String>, CliError> {
+    let space = typed.map(|space| names::space(&s.project, space)).transpose();
+    space.map_err(|e| CliError { message: s.mask.apply(&e.message), ..e })
+}
+
+/// What each of `which`'s names names in `space`, the slug of its own (in
+/// every space when `None`). The error lists every name that matches
+/// nothing, and the space when only that one was searched, else the first
+/// that matches several.
+fn named(s: &Session, space: Option<&str>, which: &Which) -> Result<Vec<Target>, CliError> {
+    let within = spaces_of(&s.project, space)?;
+    let (mut targets, mut missing, mut several) = (Vec::new(), Vec::new(), None);
+    for name in &which.names {
+        match names::resolve(&s.project, &within, name) {
+            Ok(target) => targets.push(target),
+            Err(Unnamed::Nothing) => missing.push(format!("\"{name}\"")),
+            Err(Unnamed::Several(slugs)) => several = several.or(Some((name, slugs))),
+        }
+    }
+    if !missing.is_empty() {
+        let missing = missing.join(", ");
+        let space = which.space.as_ref().map(|typed| format!(" in space \"{typed}\""));
+        let space = space.unwrap_or_default();
+        let message = format!("no request or folder {missing}{space}; postui requests lists them");
+        return Err(CliError::new(s.mask.apply(&message)));
+    }
+    if let Some((name, slugs)) = several {
+        // `--space` tells them apart only when they are in different spaces.
+        let mut own = slugs.iter().map(|slug| slug.split('/').next());
+        let first = own.next();
+        let or = if own.any(|space| Some(space) != first) { ", or --space" } else { "" };
+        return Err(names::names_several(&s.mask, name, &slugs, or));
+    }
+    Ok(targets)
+}
+
+/// What a run needs before its first request: its session, and what `which`
+/// picks. An error here is one the run can't start for.
+fn set_up(g: &Global, which: &Which, opts: &RunOpts) -> Result<(Session, Chosen), CliError> {
     let mut s = session(g, opts)?;
-    let (spaces, slugs) = chosen(&s, which)?;
-    // Before anything is sent: a misspelt `--var` would change no request.
-    s.check_vars(&slugs, NOT_LOCAL)?;
-    Ok((s, spaces))
+    let chosen = chosen_to_send(&mut s, which)?;
+    Ok((s, chosen))
+}
+
+/// What `which` picks, with the `--var`s checked before anything is sent: a
+/// misspelt one would change no request.
+fn chosen_to_send(s: &mut Session, which: &Which) -> Result<Chosen, CliError> {
+    let chosen = chosen(s, which)?;
+    s.check_vars(&chosen.scope, NOT_LOCAL)?;
+    Ok(chosen)
+}
+
+/// What [`suite`] gives back.
+pub struct Finished {
+    pub report: SuiteReport,
+    /// The session's, for what is shown or added to the report after the
+    /// run.
+    pub mask: Mask,
+    /// What the run stood on when it started (triage spec K6).
+    pub(super) settings: Settings,
+    /// The results that failed, in sidebar order.
+    pub(super) failed: Vec<Failed>,
+}
+
+/// A request that failed.
+pub(super) struct Failed {
+    /// Its display name, as the listing has it.
+    pub name: String,
+    /// Without its `error_text`: `exchange` has the body, and a failure is
+    /// kept for as long as it is looked at.
+    pub result: SuiteResult,
+    /// `None` when the run didn't keep it ([`Keep`]), or the request
+    /// couldn't be read or prepared.
+    pub exchange: Option<Exchange>,
 }
 
 /// Runs the requests `which` picks of the project `g` names, in the order
 /// `postui requests` lists them, up to `jobs` at once,
 /// telling `watch` as each starts and finishes. When `cancel` completes, no
 /// more start, those in flight are dropped, and the report holds only the
-/// results that came in. The session's mask comes back beside the report,
-/// for what is added to it after the run.
+/// results that came in. With [`Keep::Failures`] each failure has its
+/// request and response.
 pub async fn suite(
     g: &Global,
     which: &Which,
     opts: &RunOpts,
     jobs: usize,
+    keep: Keep,
     watch: &mut dyn Watch,
     cancel: impl Future<Output = ()>,
-) -> Result<(SuiteReport, Mask), CliError> {
-    let (s, spaces) = set_up(g, which, opts)?;
+) -> Result<Finished, CliError> {
+    let (s, chosen) = set_up(g, which, opts)?;
+    Ok(send_chosen(s, chosen, opts.show_secrets, jobs, keep, watch, cancel).await)
+}
+
+/// [`suite`] once it is set up: sends what is `chosen`, hiding what `s`'s
+/// mask does.
+async fn send_chosen(
+    s: Session,
+    Chosen { spaces, space, targets, .. }: Chosen,
+    show_secrets: bool,
+    jobs: usize,
+    keep: Keep,
+    watch: &mut dyn Watch,
+    cancel: impl Future<Output = ()>,
+) -> Finished {
+    let settings = s.settings();
+    let named = !targets.is_empty();
     let slugs = slugs_of(&spaces);
     let n = slugs.len();
     let plan = Plan {
         env: s.env.as_deref().map(|env| s.project.env_name(env)),
-        space: which.space().map(|space| s.project.space_name(space)),
-        named: which.named(),
+        space: space.as_deref().map(|space| s.project.space_name(space)),
+        named,
         changed: s.changed.clone(),
         jobs,
         lines: nested(&s.project, &spaces),
@@ -393,9 +515,9 @@ pub async fn suite(
     };
     watch.begin(&plan);
 
-    let mut side = SideRun::new(s, slugs.into(), opts.show_secrets, false);
+    let mut side = SideRun::new(s, slugs.into(), show_secrets, keep);
     let began = Instant::now();
-    let mut results: Vec<Option<SuiteResult>> = vec![None; n];
+    let mut results: Vec<Option<(SuiteResult, Option<Exchange>)>> = (0..n).map(|_| None).collect();
     let mut tick = tokio::time::interval(Duration::from_millis(100));
     // Prepares run inline between ticks: a late tick is one tick, not a
     // burst of them.
@@ -410,7 +532,7 @@ pub async fn suite(
                 Step::Started { index, url } => watch.started(index, url.as_deref()),
                 Step::Landed(landed) => {
                     watch.finished(landed.index, &landed.result);
-                    results[landed.index] = Some(landed.result);
+                    results[landed.index] = Some((landed.result, landed.exchange));
                 }
             }
         }
@@ -425,7 +547,7 @@ pub async fn suite(
                     break;
                 };
                 watch.finished(landed.index, &landed.result);
-                results[landed.index] = Some(landed.result);
+                results[landed.index] = Some((landed.result, landed.exchange));
             }
             _ = tick.tick(), if watch.ticks() => watch.tick(),
             () = &mut cancel => {
@@ -435,14 +557,28 @@ pub async fn suite(
         }
     }
     let wall = millis(began.elapsed());
-    let results: Vec<SuiteResult> = results.into_iter().flatten().collect();
+    let listed = spaces.into_iter().flat_map(|space| space.requests);
+    let mut failed = Vec::new();
+    let results: Vec<SuiteResult> = listed
+        .zip(results)
+        .filter_map(|(request, landed)| {
+            let (mut result, exchange) = landed?;
+            if !result.passed() {
+                // Never cloned: it can be the whole of a large body.
+                let error_text = result.error_text.take();
+                failed.push(Failed { name: request.name, result: result.clone(), exchange });
+                result.error_text = error_text;
+            }
+            Some(result)
+        })
+        .collect();
     let totals = Totals::of(&results, wall);
     let s = &side.s;
     let opened = s.warnings.iter().map(|w| s.mask.apply(w));
     let report = SuiteReport {
         environment: s.env.clone(),
-        space: which.space().map(str::to_string),
-        named: which.named(),
+        space,
+        named,
         jobs,
         results,
         totals,
@@ -450,11 +586,18 @@ pub async fn suite(
         output_file: None,
         write_failed: false,
         cancelled,
+        error_lines: None,
     };
-    Ok((report, side.s.mask))
+    Finished { report, mask: side.s.mask, settings, failed }
 }
 
 impl SuiteReport {
+    /// Sets how many lines of an error body the text shows (`--error-lines`;
+    /// 0: all of them, `None`: the usual cut).
+    pub fn set_error_lines(&mut self, lines: Option<usize>) {
+        self.error_lines = lines;
+    }
+
     /// 1 when any request failed to prepare or send, or its status or a
     /// check failed it, or `-o` could not be written.
     pub fn status(&self) -> ExitCode {
@@ -485,8 +628,9 @@ impl SuiteReport {
 
     /// A heading (naming the jobs when more than one went at once), a row a
     /// request (status, time, method, slug, URL, size) with why nothing
-    /// came back or which checks failed under it, the total row (#369), the
-    /// totals, and where `-o` wrote it.
+    /// came back or which checks failed under it, then the start of a failed
+    /// status's body, the total row (#369), the totals, and where `-o` wrote
+    /// it.
     pub fn text(&self) -> String {
         let mut out = format!(
             "suite  environment {}  {}",
@@ -497,7 +641,11 @@ impl SuiteReport {
             out.push_str(&format!("  jobs {}", self.jobs));
         }
         out.push('\n');
-        let unders: Vec<String> = self.results.iter().map(|r| r.under().join("\n")).collect();
+        let under = |r: &SuiteResult| {
+            let said = r.error_text.as_deref().unwrap_or_default();
+            [r.under(), excerpt::plain(said, self.error_lines)].concat().join("\n")
+        };
+        let unders: Vec<String> = self.results.iter().map(under).collect();
         let mut rows: Vec<(Vec<String>, &str)> = self
             .results
             .iter()
@@ -693,11 +841,12 @@ mod tests {
         let mut watch = Recorder::default();
         // `locale=en` is the saved pick: not a change.
         let opts = opts(&[("region", "west"), ("locale", "en")]);
-        let (report, _) = suite(
+        let Finished { report, .. } = suite(
             &global(dir.path()),
-            &Which::Space("main".into()),
+            &Which { space: Some("main".into()), names: vec![] },
             &opts,
             2,
+            Keep::Nothing,
             &mut watch,
             std::future::pending(),
         )
@@ -711,9 +860,9 @@ mod tests {
                 changed: vec![("region".into(), "west".into())],
                 jobs: 2,
                 lines: vec![
-                    Line::Space { name: "main".into() },
+                    Line::Space { slug: "main".into(), name: "main".into() },
                     Line::Request { depth: 1, index: 0, method: None, name: "list".into() },
-                    Line::Folder { depth: 1, name: "Users".into() },
+                    Line::Folder { depth: 1, path: "main/users".into(), name: "Users".into() },
                     Line::Request {
                         depth: 2,
                         index: 1,
@@ -742,9 +891,10 @@ mod tests {
             async move {
                 suite(
                     &g,
-                    &Which::Space("main".into()),
+                    &Which { space: Some("main".into()), names: vec![] },
                     &opts,
                     1,
+                    Keep::Nothing,
                     &mut watch,
                     std::future::pending(),
                 )
@@ -805,11 +955,12 @@ mod tests {
                 ("plain", ""),
             ],
         );
-        let (report, _) = suite(
+        let Finished { report, .. } = suite(
             &global(dir.path()),
-            &Which::All,
+            &Which::default(),
             &opts(&[]),
             1,
+            Keep::Nothing,
             &mut Quiet,
             std::future::pending(),
         )
@@ -864,6 +1015,7 @@ mod tests {
             error: status.is_none().then(|| "refused".into()),
             failure: None,
             checks: Vec::new(),
+            error_text: None,
         };
         let report = |results: Vec<SuiteResult>| SuiteReport {
             environment: None,
@@ -876,6 +1028,7 @@ mod tests {
             output_file: None,
             write_failed: false,
             cancelled: false,
+            error_lines: None,
         };
         let mut results = vec![
             result("main/a", Some(200), Some(1400)),
@@ -936,11 +1089,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         checked_project(dir.path(), &server.uri(), &[("fast", ""), ("slow", "")]);
         let mut watch = Stall { slug: "main/fast", stall: Duration::from_millis(1500) };
-        let (report, _) = suite(
+        let Finished { report, .. } = suite(
             &global(dir.path()),
-            &Which::All,
+            &Which::default(),
             &opts(&[]),
             2,
+            Keep::Nothing,
             &mut watch,
             std::future::pending(),
         )
@@ -991,10 +1145,17 @@ mod tests {
         project(dir.path(), &base);
         let mut watch = Recorder::default();
         let opts = opts(&[("locale", "fr")]);
-        let (report, _) =
-            suite(&global(dir.path()), &Which::All, &opts, 1, &mut watch, std::future::ready(()))
-                .await
-                .unwrap();
+        let Finished { report, failed, .. } = suite(
+            &global(dir.path()),
+            &Which::default(),
+            &opts,
+            1,
+            Keep::Failures,
+            &mut watch,
+            std::future::ready(()),
+        )
+        .await
+        .unwrap();
         let plan = watch.plan.unwrap();
         assert_eq!((plan.space, plan.total), (None, 3));
         assert_eq!(plan.changed, [("locale".to_string(), "fr".to_string())]);
@@ -1011,5 +1172,99 @@ mod tests {
         let slugs: Vec<&str> = report.results.iter().map(|r| r.request.as_str()).collect();
         assert_eq!(slugs, ["main/list", "main/users/get"]);
         assert_eq!(report.totals.requests, 2);
+        assert_eq!(failed.len(), 2);
+    }
+
+    /// Triage spec V1: the failures come back in sidebar order whatever
+    /// order they finished in, each by the name the listing shows, with what
+    /// was sent and what came back. That has the body, so the report's text
+    /// of it isn't held a second time.
+    #[tokio::test]
+    async fn the_failures_come_back_in_sidebar_order() {
+        use wiremock::matchers::path;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        let slow = ResponseTemplate::new(500).set_delay(Duration::from_millis(200));
+        Mock::given(path("/a")).respond_with(slow).mount(&server).await;
+        Mock::given(path("/b")).respond_with(ResponseTemplate::new(200)).mount(&server).await;
+        Mock::given(path("/c")).respond_with(ResponseTemplate::new(404)).mount(&server).await;
+        let dir = tempfile::tempdir().unwrap();
+        let requests = [("a", ""), ("b", ""), ("c", "name = \"The third\"\n")];
+        checked_project(dir.path(), &server.uri(), &requests);
+        std::fs::write(dir.path().join("requests/main/d.toml"), "nope = [").unwrap();
+        let done = suite(
+            &global(dir.path()),
+            &Which::default(),
+            &opts(&[]),
+            4,
+            Keep::Failures,
+            &mut Quiet,
+            std::future::pending(),
+        )
+        .await
+        .unwrap();
+        let failed: Vec<(&str, &str, Option<u16>)> = done
+            .failed
+            .iter()
+            .map(|f| {
+                let response = f.exchange.as_ref().and_then(|e| e.response.as_ref());
+                (f.name.as_str(), f.result.request.as_str(), response.map(|r| r.status))
+            })
+            .collect();
+        // The sidebar goes by the names shown, not by the slugs.
+        let want =
+            [("a", "main/a", Some(500)), ("d", "main/d", None), ("The third", "main/c", Some(404))];
+        assert_eq!(failed, want);
+        assert!(done.failed[1].exchange.is_none());
+        assert_eq!(done.report.results.len(), 4);
+        let said = |status| {
+            let result = done.report.results.iter().find(|r| r.status == Some(status));
+            result.unwrap().error_text.is_some()
+        };
+        assert!(said(500) && said(404));
+        assert!(done.failed.iter().all(|f| f.result.error_text.is_none()));
+    }
+
+    /// A [`Watch`] that has the app pick another environment and options as
+    /// the run starts.
+    struct Switch<'a>(&'a Path);
+
+    impl Watch for Switch<'_> {
+        fn begin(&mut self, _plan: &Plan) {
+            let state = "environment = \"other\"\n\n[selections.dev]\nregion = \"west\"\n\n\
+                         [shared_selections]\nlocale = \"fr\"\n";
+            std::fs::write(self.0.join(".postui/state.toml"), state).unwrap();
+        }
+    }
+
+    /// Triage spec K6: the settings name the environment and every
+    /// selector's pick, those the app had saved included, as they were when
+    /// the run started.
+    #[tokio::test]
+    async fn the_settings_are_those_the_run_started_with() {
+        for (selects, region) in [(&[][..], "east"), (&[("region", "west")][..], "west")] {
+            let dir = tempfile::tempdir().unwrap();
+            project(dir.path(), "http://127.0.0.1:9");
+            let done = suite(
+                &global(dir.path()),
+                &Which { space: Some("main".into()), names: vec![] },
+                &opts(selects),
+                1,
+                Keep::Nothing,
+                &mut Switch(dir.path()),
+                std::future::pending(),
+            )
+            .await
+            .unwrap();
+            let picks = [("region", region), ("locale", "en")];
+            assert_eq!(
+                done.settings,
+                Settings {
+                    root: dir.path().canonicalize().unwrap(),
+                    env: Some("dev".into()),
+                    selects: picks.map(|(s, o)| (s.to_string(), o.to_string())).to_vec(),
+                }
+            );
+        }
     }
 }

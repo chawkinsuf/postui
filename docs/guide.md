@@ -204,8 +204,65 @@ added up, then a line with the counts and how long the whole run took:
 ```
 
 `total of 5` says how many requests are in the sum, and it is just `total`
-when every request passed. There is no total row when none did. `--jobs N`
-(or `-j N`) runs N requests at
+when every request passed. There is no total row when none did.
+
+A request that failed on its status has the start of the response body under
+its row:
+
+```
+  ✗ GET    Get invoice by ID  500    2 ms    71 B  http://127.0.0.1:8080/v1/invoices/7
+      {"error": "relation \"invoices_v2\" does not exist", "trace": "abc123"}
+```
+
+JSON is put on one line. Other text keeps its lines, without the blank ones.
+At a terminal that is 3 lines at most, in plain text 10 lines and 1,000
+characters, and a cut ends in `…`. `--error-lines N` shows N lines instead,
+with no limit on characters, and `--error-lines 0` the whole body. An empty
+body says `(empty body)`, one that isn't text `(not text)`. Secrets are
+masked. A request that failed only another check has that check's line and no
+body. `--json` has the same text as plain text does, in each result's
+`error_body`, whatever `--error-lines` says. A compare run has none of this:
+it has `--details`.
+
+When something failed, a run at a terminal ends with a line of keys and
+waits:
+
+```
+enter look · c copy failures · r resend failures · q quit
+```
+
+- `enter` opens the results: the failed requests in a list, and beside it (or
+  under it, in a terminal narrower than 80 columns) the whole response, its
+  headers, and what was sent.
+- `c` copies every failure as text: the request, its status or why there is
+  no response, the checks that failed, its file and the start of the response
+  body, then a command that runs them again. You can paste it to a coding
+  agent.
+- `r` sends the failed requests again, to the environment and options the run
+  used. It reads the project's files again, so what you fixed in them counts.
+- `q`, `Esc` or Ctrl+C quits. The exit status is 1 if anything still fails,
+  and 0 once nothing does.
+
+In the results, `↑`/`↓` or a click select a request, and `PgUp`/`PgDn` or the
+mouse wheel scroll its details. `c` and `r` copy and resend the selected
+request; one that passes now gets a ✓ and stays until you leave. `Esc` goes
+back to the line of keys.
+
+`o` opens the selected request in postui, the failed response already there.
+Nothing is sent. postui switches to the run's environment and selector
+options and stays on them the next time you open it. A variable you gave with
+`--var` isn't set there, and a message names it. Quit postui and you are back
+in the results. `o` says so and opens nothing while the project is open in
+another postui window, or while an agent is editing it.
+
+Secrets are masked in the results and in what you copy, unless the run had
+`--show-secrets`. After `o`, postui shows the response as it came, secrets
+included. A file from `-o` keeps the first run's report, whatever you
+resend, and if it couldn't be written the exit status stays 1.
+There are no keys after a compare run, a run you stopped, or one with
+`--plain` or `--json`, or when the input or output isn't a terminal.
+
+`--jobs N` (or `-j N`) runs N requests at
 once; the default is one at a time. Requests that depend on each other
 (create, then delete) may race when more than one runs at once. `-i` opens
 a picker for the environment, space, selector options and jobs before the
@@ -216,19 +273,41 @@ app has open, and a run without `-i` neither reads nor writes them. Esc or
 `q` cancels the picker with exit status 1, Ctrl+C with 130, and nothing is
 sent or kept. A pipe, `--plain` or `TERM=dumb` gives plain text instead.
 
-Name requests to send only those, for example the ones that failed:
+`postui requests` lists the requests grouped like the sidebar, with what to
+type for each on the right:
 
-```sh
-postui suite main/users/list main/users/get --env v1 --against v2
+```
+Customer API                 customer
+  invoices/
+    GET  Get invoice by ID   invoices/get-invoice-by-id
+    GET  List invoices       invoices/list-invoices
+
+Admin API                    admin
+  GET  Health                health
 ```
 
-A name is a request's slug, as `postui requests` lists it. The requests go
-out in the sidebar's order whatever order you name them in, each once. A
-name that isn't in the project stops the run before anything is sent. Names
-work in an ordinary run and a compare run, and with `-i`, where a Requests
-row takes the Space row's place; `--space` can't go with them. The report's
-heading says `requests (named)` in place of the space, so it isn't taken for
-a full run.
+A folder has a path there too when its directory's name differs from its
+own. `--json` lists each request's full slug, URL and file.
+
+Name requests, folders or spaces to send only those, for example the ones
+that failed:
+
+```sh
+postui suite invoices/list-invoices "Get invoice by ID" --env v1 --against v2
+```
+
+A name is a path from that list, with or without the space in front
+(`customer/invoices`), or a display name. A folder sends everything in it,
+and a `/` after its path tells it from a request with the same path. A name
+that matches more than one thing is an error that lists them. `--space`
+takes a space's slug or display name, and looks names up in that space
+only. The requests go out in the sidebar's order whatever order you name
+them in, each once. A name that matches nothing stops the run before
+anything is sent. Names work in an ordinary run and a compare run, and with
+`-i`, where a Requests row takes the Space row's place. The report's heading
+says `requests (named)` in place of the space, so it isn't taken for a full
+run. `postui run` takes a request's name the same way, but has no `--space`:
+where a name matches more than one request, give it the full slug.
 
 A run started from the picker begins with the command that does the same
 again, to copy and paste:

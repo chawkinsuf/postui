@@ -58,17 +58,35 @@ change the project file format.
   that creates or deletes something does it on both sides. postui 0.5.1
   and older can't read a request file or `project.toml` that holds a
   `[compare]` table; a file without one reads as before.
-- `postui suite <request>...` sends only the requests named, by their slugs
-  as `postui requests` lists them, in an ordinary run or a compare run:
-  `postui suite main/users/list main/users/get --against v2` checks two
-  that failed without sending the rest again. The report's heading says
-  `requests (named)`, and its JSON has `"named": true`. A name that isn't in
-  the project stops the run before anything is sent.
+- `postui suite <name>...` sends only what is named, in an ordinary run or a
+  compare run: `postui suite users/list users/get --against v2` checks two
+  that failed without sending the rest again. A name is a request, a folder
+  or a space, by its path as `postui requests` lists it or by its display
+  name, and `--space` looks names up in that space only. The report's
+  heading says `requests (named)`, and its JSON has `"named": true`. A name
+  that matches nothing, or more than one thing, stops the run before
+  anything is sent.
+- `postui run` takes a request's path inside its space or its display name,
+  as well as its full slug. It has no `--space`.
+- `--space`, on the commands that have it, takes a space's display name as
+  well as its slug.
 - `postui suite` ends its table with a total row: the response times of the
   requests that passed, added up. It says `total of 5` when only five of
   them did. The time on the last line is still how long the whole run took.
   The plain text has the row too, and the JSON has the sum as
   `totals.passed_ms`.
+- `postui suite` shows what the server said under a request whose status
+  failed: the start of the response body, secrets masked. `--error-lines N`
+  sets how many lines, 0 for all of it. The JSON has the text as each
+  result's `error_body`. A compare run doesn't change.
+- `postui suite` at a terminal no longer ends at once when something failed:
+  it waits for a key. `enter` opens the results, with each failed request's
+  whole response, headers and what was sent. `c` copies the failures as text,
+  with a command that runs them again. `r` sends them again, and the exit
+  status is 0 once nothing fails. `o`, in the results, opens the request in
+  postui with the failed response already there. `q` quits. A script that
+  runs the suite under a terminal needs `--plain`, which never waits; a pipe
+  and `--json` don't either.
 - The agent skill has a recipe for working through the failures of a
   compare run, from a report you saved with `-o` to a last full run. It has
   the agent ask you before it leaves anything out of the comparison,
@@ -79,6 +97,9 @@ change the project file format.
 
 ### Changed
 
+- `postui requests` is grouped like the sidebar: spaces, folders and
+  requests, each with what to type for it on the right. The text no longer
+  has the root, URLs or files; `--json` has them, as before.
 - `postui suite -i` now starts from what its last run on the project used:
   Compare, the space, each side's environment and selector options, how
   many go at once, and the Details row. An option given on the command line wins over that. The

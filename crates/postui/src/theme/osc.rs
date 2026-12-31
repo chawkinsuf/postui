@@ -163,12 +163,7 @@ fn read_until_da1_or_deadline<S: Read + AsFd>(source: &mut S, deadline: Instant)
             break;
         };
 
-        let ready = {
-            let mut fds = [PollFd::new(source, PollFlags::IN)];
-            matches!(poll(&mut fds, Some(&timeout)), Ok(n) if n > 0)
-                && fds[0].revents().contains(PollFlags::IN)
-        };
-        if !ready {
+        if !readable(source, &timeout) {
             continue; // nothing ready yet; keep polling until the deadline
         }
 
@@ -184,6 +179,25 @@ fn read_until_da1_or_deadline<S: Read + AsFd>(source: &mut S, deadline: Instant)
         }
     }
     buf
+}
+
+/// Whether `source` has something to read, now or within `timeout`.
+fn readable<S: AsFd>(source: &S, timeout: &Timespec) -> bool {
+    let mut fds = [PollFd::new(source, PollFlags::IN)];
+    matches!(poll(&mut fds, Some(timeout)), Ok(n) if n > 0)
+        && fds[0].revents().contains(PollFlags::IN)
+}
+
+/// Reads off and drops what `source` holds now, without waiting for more.
+/// At a terminal in raw mode that is every key typed and not read yet. As
+/// with [`drain_until_da1_fence`], crossterm's own reader must be stopped.
+pub fn discard_waiting<S: Read + AsFd>(source: &mut S) {
+    let mut bytes = [0u8; 1024];
+    while readable(source, &Timespec::default()) {
+        if matches!(source.read(&mut bytes), Ok(0) | Err(_)) {
+            break;
+        }
+    }
 }
 
 fn ends_with_da1(buf: &[u8]) -> bool {
@@ -381,6 +395,23 @@ mod tests {
         let mut rest = [0u8; 8];
         let n = reader.read(&mut rest).unwrap();
         assert_eq!(&rest[..n], b"x", "bytes after the fence are not touched");
+    }
+
+    /// All that is there goes, more than one read's worth of it, and
+    /// nothing is waited for; what comes later stays.
+    #[test]
+    fn discarding_takes_only_what_is_waiting() {
+        let (mut reader, mut writer) = std::io::pipe().unwrap();
+        writer.write_all(&[b'r'; 3000]).unwrap();
+        discard_waiting(&mut reader);
+        discard_waiting(&mut reader);
+        writer.write_all(b"q").unwrap();
+        drop(writer);
+        let mut rest = String::new();
+        reader.read_to_string(&mut rest).unwrap();
+        assert_eq!(rest, "q");
+        // At the end of the input it stops too.
+        discard_waiting(&mut reader);
     }
 
     #[test]

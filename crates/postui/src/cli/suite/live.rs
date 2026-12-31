@@ -12,6 +12,7 @@
 
 use super::super::read::warnings_text;
 use super::board::Board;
+use super::excerpt::LIVE_LINES;
 use super::outline::Line;
 use super::paint::{
     Badge, RowState, Seg, Tone, band_row, fit, header, line_row, name_column, paint, progress,
@@ -46,6 +47,8 @@ pub(in crate::cli) struct Live<W: Write> {
     /// The terminal's (columns, rows), read at each redraw so a resize is
     /// picked up (spec §5.2).
     size: Box<dyn Fn() -> (u16, u16)>,
+    /// How many rows of an error body go under its row; 0 is all of it.
+    error_lines: usize,
     board: Board,
     name_col: usize,
     total: usize,
@@ -63,11 +66,18 @@ pub(in crate::cli) struct Live<W: Write> {
 }
 
 impl<W: Write> Live<W> {
-    pub(in crate::cli) fn new(out: W, color: bool, size: Box<dyn Fn() -> (u16, u16)>) -> Live<W> {
+    /// `error_lines` is `--error-lines` as given; `None` is the usual few.
+    pub(in crate::cli) fn new(
+        out: W,
+        color: bool,
+        size: Box<dyn Fn() -> (u16, u16)>,
+        error_lines: Option<usize>,
+    ) -> Live<W> {
         Live {
             out,
             color,
             size,
+            error_lines: error_lines.unwrap_or(LIVE_LINES),
             board: Board::new(Vec::new()),
             name_col: 0,
             total: 0,
@@ -154,20 +164,21 @@ impl<W: Write> Live<W> {
     }
 
     /// Wipes the band, prints the lines that just became final, whole and
-    /// with a `!` row's further lines or a row's failed checks under it,
-    /// then draws the band again, or in its place, when the run is over,
-    /// each line of `end` with a blank line above it.
+    /// with a `!` row's further lines or a row's failed checks and error
+    /// body under it, then draws the band again, or in its place, when the
+    /// run is over, each line of `end` with a blank line above it.
     fn redraw(&mut self, end: Option<&[Vec<Seg>]>) {
         let mut buf = Vec::new();
         wipe(&mut buf, self.drawn);
         let now = Instant::now();
+        let cols = usize::from((self.size)().0);
         // Before the band (R14): the band and `may_start` count from the
         // mark this moves.
         for at in self.board.take_final() {
             let segs = self.row(at, now, line_row);
             put(&mut buf, &paint(&segs, self.color));
             if let Line::Request { index, depth, .. } = &self.board.lines()[at] {
-                for line in under(self.board.state(*index), *depth) {
+                for line in under(self.board.state(*index), *depth, self.error_lines, cols) {
                     put(&mut buf, &paint(&[line], self.color));
                 }
             }
@@ -363,7 +374,9 @@ mod tests {
             method: Some(Method::Get),
             name: name(index),
         });
-        std::iter::once(Line::Space { name: "main".into() }).chain(requests).collect()
+        std::iter::once(Line::Space { slug: "main".into(), name: "main".into() })
+            .chain(requests)
+            .collect()
     }
 
     fn plan(n: usize, jobs: usize) -> Plan {
@@ -390,6 +403,7 @@ mod tests {
             error: None,
             failure: None,
             checks: Vec::new(),
+            error_text: None,
         }
     }
 
@@ -413,6 +427,51 @@ mod tests {
         );
     }
 
+    /// Triage spec E1, E3, E7: a body prints under its row, after the failed
+    /// checks, at the terminal's width: three rows, or as many as
+    /// `--error-lines` says, a cut ending in `…`.
+    #[test]
+    fn an_error_body_prints_under_its_final_row() {
+        let shown = |body: &str, cols: u16, error_lines: Option<usize>| {
+            let mut out = Vec::new();
+            let size = Box::new(move || (cols, 24));
+            let mut live = Live::new(&mut out, false, size, error_lines);
+            live.begin(&plan(1, 1));
+            live.started(0, Some("http://x/0"));
+            let failed = SuiteResult {
+                status: Some(500),
+                error_text: Some(vec![body.to_string()]),
+                checks: crate::cli::checks::checked(&[200], &[], 500, ""),
+                ..ok(0)
+            };
+            live.finished(0, &failed);
+            drop(live);
+            let text = String::from_utf8(out).unwrap();
+            let (_, under) = text.split_once("expected 200\r\n").expect(&text);
+            under
+                .split("\r\n")
+                .take_while(|l| l.starts_with("      "))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let mut out = Vec::new();
+        let mut live = live(&mut out, false, 80, 24);
+        live.begin(&plan(1, 1));
+        live.started(0, Some("http://x/0"));
+        let error_text = Some(vec![r#"{"error": "boom"}"#.to_string()]);
+        live.finished(0, &SuiteResult { status: Some(500), error_text, ..ok(0) });
+        drop(live);
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains("http://x/0\r\n      {\"error\": \"boom\"}\r\n"), "{text:?}");
+
+        // Six columns of indent, fourteen of text.
+        let body = "abcdefghijklmn".repeat(4);
+        let row = "      abcdefghijklmn";
+        assert_eq!(shown(&body, 20, None), format!("{row}\n{row}\n      abcdefghijklm…"));
+        assert_eq!(shown(&body, 20, Some(1)), "      abcdefghijklm…");
+        assert_eq!(shown(&body, 20, Some(0)), [row; 4].join("\n"));
+    }
+
     fn report(results: Vec<SuiteResult>, cancelled: bool, warnings: Vec<String>) -> SuiteReport {
         SuiteReport {
             environment: None,
@@ -425,11 +484,12 @@ mod tests {
             output_file: None,
             write_failed: false,
             cancelled,
+            error_lines: None,
         }
     }
 
     fn live(out: &mut Vec<u8>, color: bool, cols: u16, rows: u16) -> Live<&mut Vec<u8>> {
-        Live::new(out, color, Box::new(move || (cols, rows)))
+        Live::new(out, color, Box::new(move || (cols, rows)), None)
     }
 
     /// The finals line of request `index` that passed, as `ok` gives it.

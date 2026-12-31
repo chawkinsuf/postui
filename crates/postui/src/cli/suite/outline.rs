@@ -1,7 +1,7 @@
 //! The suite's list as the sidebar nests it: a line for each space, each
 //! folder where the path changes, and each request, in sidebar order (spec
-//! 2026-11-13 §5.1). The live view draws these lines; the run loop numbers
-//! the requests by `index`.
+//! 2026-11-13 §5.1). The live views draw these lines and `postui requests`
+//! prints them; the run loop numbers the requests by `index`.
 
 use postui_core::model::Method;
 
@@ -9,26 +9,26 @@ use postui_core::model::Method;
 /// them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::cli) enum Line {
-    /// A space, by its display name.
-    Space { name: String },
-    /// A folder, by its display name, `depth` levels in (1 is directly under
-    /// its space).
-    Folder { depth: usize, name: String },
+    /// A space, by its slug and display name.
+    Space { slug: String, name: String },
+    /// A folder, by its full path (`"main/users"`) and display name, `depth`
+    /// levels in (1 is directly under its space).
+    Folder { depth: usize, path: String, name: String },
     /// A request: `index` counts requests across every space in order;
     /// `method` is `None` for a broken file.
     Request { depth: usize, index: usize, method: Option<Method>, name: String },
 }
 
 /// A request as the listing gives it: its slug, method and display name.
-pub(super) struct Listed {
+pub(in crate::cli) struct Listed {
     pub slug: String,
     pub method: Option<Method>,
     pub name: String,
 }
 
 /// A space's requests in sidebar order: its slug, display name and
-/// requests.
-pub(super) struct SpaceRequests {
+/// requests. As visible as [`super::Chosen`], which holds them.
+pub(in crate::cli) struct SpaceRequests {
     pub slug: String,
     pub name: String,
     pub requests: Vec<Listed>,
@@ -41,7 +41,7 @@ pub(super) fn outline(spaces: &[SpaceRequests], folder_name: &dyn Fn(&str) -> St
     let mut lines = Vec::new();
     let mut index = 0;
     for space in spaces {
-        lines.push(Line::Space { name: space.name.clone() });
+        lines.push(Line::Space { slug: space.slug.clone(), name: space.name.clone() });
         let mut open: Vec<&str> = Vec::new();
         for request in &space.requests {
             // The slug less its space and its leaf.
@@ -50,7 +50,8 @@ pub(super) fn outline(spaces: &[SpaceRequests], folder_name: &dyn Fn(&str) -> St
             let shared = open.iter().zip(folders).take_while(|(a, b)| a == b).count();
             for (at, _) in folders.iter().enumerate().skip(shared) {
                 let path = format!("{}/{}", space.slug, folders[..=at].join("/"));
-                lines.push(Line::Folder { depth: 1 + at, name: folder_name(&path) });
+                let name = folder_name(&path);
+                lines.push(Line::Folder { depth: 1 + at, path, name });
             }
             open = folders.to_vec();
             lines.push(Line::Request {
@@ -104,12 +105,12 @@ mod tests {
         assert_eq!(
             outline(&spaces, &folder_name),
             [
-                Line::Space { name: "Main".into() },
-                Line::Folder { depth: 1, name: "main|users|".into() },
+                Line::Space { slug: "main".into(), name: "Main".into() },
+                Line::Folder { depth: 1, path: "main/users".into(), name: "main|users|".into() },
                 request(2, 0, Method::Get, "Get user"),
                 request(2, 1, Method::Delete, "Remove user"),
                 request(1, 2, Method::Post, "List"),
-                Line::Space { name: "Admin".into() },
+                Line::Space { slug: "admin".into(), name: "Admin".into() },
                 request(1, 3, Method::Get, "Health"),
             ]
         );
@@ -130,10 +131,10 @@ mod tests {
         assert_eq!(
             outline(&spaces, &folder_name),
             [
-                Line::Space { name: "main".into() },
-                Line::Folder { depth: 1, name: "main|a|".into() },
+                Line::Space { slug: "main".into(), name: "main".into() },
+                Line::Folder { depth: 1, path: "main/a".into(), name: "main|a|".into() },
                 request(2, 0, Method::Get, "x"),
-                Line::Folder { depth: 2, name: "main|a|b|".into() },
+                Line::Folder { depth: 2, path: "main/a/b".into(), name: "main|a|b|".into() },
                 request(3, 1, Method::Get, "y"),
                 request(2, 2, Method::Get, "z"),
                 request(1, 3, Method::Get, "q"),
@@ -144,7 +145,8 @@ mod tests {
     #[test]
     fn a_space_with_no_requests_still_has_its_line() {
         let spaces = [space("main", "Main", vec![])];
-        assert_eq!(outline(&spaces, &folder_name), [Line::Space { name: "Main".into() }]);
+        let line = Line::Space { slug: "main".into(), name: "Main".into() };
+        assert_eq!(outline(&spaces, &folder_name), [line]);
     }
 
     /// A broken file has no method; its line keeps that.

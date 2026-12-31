@@ -7,6 +7,7 @@
 use super::check::{declared, reason};
 use super::checks::{FIRST_FAILING_STATUS, ShownCheck, failure_lines, passed, shown, status_check};
 use super::mask::{self, Mask};
+use super::names::{self, Target, Unnamed};
 use super::out::{count, fields, rel, table};
 use super::read::{open, pick_env, warnings_text};
 use super::{CliError, Global, target};
@@ -90,6 +91,20 @@ pub(super) struct Session {
     vars: Vec<(String, String)>,
 }
 
+/// What a run stands on, fixed when it starts (triage spec K6): sending
+/// some of it again with these goes to the same place, whatever the app
+/// has picked since.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Settings {
+    /// The project's canonical path.
+    pub root: PathBuf,
+    /// The environment's slug; `None` when the project has none.
+    pub env: Option<String>,
+    /// Each selector's pick as (selector, option), a `--select`'s or the
+    /// saved one, in `variables.toml` order.
+    pub selects: Vec<(String, String)>,
+}
+
 /// Opens the project read-only, makes `--env` the environment and applies
 /// the `--select`s, then builds the mask (from the secrets of the
 /// environment as selected, and any `--var` given for one), the prepare
@@ -146,34 +161,67 @@ fn changed_selections(
     env: &str,
     selects: &[(String, String)],
 ) -> Vec<(String, String)> {
-    let shared =
-        |selector: &str| project.variables().selectors.get(selector).is_some_and(|d| d.shared);
     selects
         .iter()
         .enumerate()
         .filter(|(at, (selector, _))| selects[at + 1..].iter().all(|(later, _)| later != selector))
         .map(|(_, select)| select)
-        .filter(|(selector, option)| {
-            let saved = if shared(selector) {
-                project.local().shared_selections.get(selector)
-            } else {
-                project.selections_for(env).get(selector)
-            };
-            saved != Some(option)
-        })
+        .filter(|(selector, option)| pick(project, env, selector) != Some(option))
         .cloned()
         .collect()
 }
 
-/// `slugs`, which name no request of the project, as the error `run` and
-/// `suite` both give.
-pub(super) fn no_such_requests(mask: &Mask, slugs: &[&str]) -> CliError {
-    let quoted: Vec<String> = slugs.iter().map(|slug| format!("\"{slug}\"")).collect();
-    let message = format!("no request {}; postui requests lists them", quoted.join(", "));
-    CliError::new(mask.apply(&message))
+/// `selector`'s pick for `env`: a shared selector's is the one for every
+/// environment.
+fn pick<'a>(project: &'a Project, env: &str, selector: &str) -> Option<&'a String> {
+    if project.variables().selectors.get(selector).is_some_and(|d| d.shared) {
+        project.local().shared_selections.get(selector)
+    } else {
+        project.selections_for(env).get(selector)
+    }
+}
+
+/// The error for `name`, which names no request of the project.
+fn no_such_request(mask: &Mask, name: &str) -> CliError {
+    CliError::new(mask.apply(&format!("no request \"{name}\"; postui requests lists them")))
+}
+
+/// The slug of the request `name` names, found as `suite` finds it (triage
+/// spec N7). A folder or a space is the error: `run` sends one request.
+fn request_named(s: &Session, name: &str) -> Result<String, CliError> {
+    let what = match names::resolve(&s.project, s.project.spaces(), name) {
+        Ok(Target::Request(slug)) => return Ok(slug),
+        Ok(Target::Folder(_)) => "folder",
+        Ok(Target::Space(_)) => "space",
+        Err(Unnamed::Nothing) => return Err(no_such_request(&s.mask, name)),
+        Err(Unnamed::Several(several)) => {
+            return Err(names::names_several(&s.mask, name, &several, ""));
+        }
+    };
+    let message =
+        format!("\"{name}\" is a {what}; run sends one request (postui suite sends a {what})");
+    Err(CliError::new(s.mask.apply(&message)))
 }
 
 impl Session {
+    /// The session's root, environment and picks. A pick of an option that
+    /// the environment doesn't have is left out: it does nothing in the
+    /// run, and as a `--select` it would be refused.
+    pub(super) fn settings(&self) -> Settings {
+        let (project, model) = (&self.project, self.project.variables());
+        let env = self.env.as_deref().unwrap_or_default();
+        let picked = |selector: &String| {
+            let option = pick(project, env, selector)?;
+            let options = varmodel::options_of(model, project.env_data(), selector)?;
+            options.contains_key(option).then(|| (selector.clone(), option.clone()))
+        };
+        Settings {
+            root: self.root.clone(),
+            env: self.env.clone(),
+            selects: model.selectors.keys().filter_map(picked).collect(),
+        }
+    }
+
     /// The request `slug` names, as `postui requests` lists it.
     pub(super) fn listed(&self, slug: &str) -> Option<&storage::RequestListing> {
         self.project.requests().iter().find(|l| l.slug == slug)
@@ -267,7 +315,7 @@ pub(super) fn prepare_one(
 ) -> Result<(HttpRequest, Prepared), CliError> {
     let file = storage::request_path(&s.root, slug);
     let Some(listing) = s.listed(slug) else {
-        return Err(no_such_requests(&s.mask, &[slug]));
+        return Err(no_such_request(&s.mask, slug));
     };
     if let Some(error) = &listing.broken {
         return Err(CliError::at(s.mask.apply(error), file));
@@ -382,7 +430,7 @@ impl JqReport {
 
 /// `404 Not Found`: the code and its reason, or the code alone when it has
 /// none.
-fn status_line(status: u16) -> String {
+pub(super) fn status_line(status: u16) -> String {
     match reqwest::StatusCode::from_u16(status).ok().and_then(|s| s.canonical_reason()) {
         Some(reason) => format!("{status} {reason}"),
         None => status.to_string(),
@@ -599,26 +647,27 @@ fn filter_text(
     }
 }
 
-/// Runs request `slug` of the project `g` names. With `dry_run` it only
-/// prepares it; else it sends it, and `filter` filters the body and
+/// Runs the request `name` names of the project `g` does. With `dry_run` it
+/// only prepares it; else it sends it, and `filter` filters the body and
 /// `output` takes it to a file.
 pub async fn run(
     g: &Global,
-    slug: &str,
+    name: &str,
     opts: &RunOpts,
     filter: Option<&Filter>,
     output: Option<&Path>,
     dry_run: bool,
 ) -> Result<RunReport, CliError> {
     let mut s = session(g, opts)?;
-    // The request first: a slug that names none is the mistake to report.
-    let (read, prepared) = prepare_one(&mut s, slug)?;
-    s.check_vars(&[slug.to_string()], "the request's [variables] don't have it")?;
-    let file = storage::request_path(&s.root, slug);
-    let jq = filter.map(|f| filter_text(f, &read, slug, &file)).transpose()?;
+    // The request first: a name that names none is the mistake to report.
+    let slug = request_named(&s, name)?;
+    let (read, prepared) = prepare_one(&mut s, &slug)?;
+    s.check_vars(std::slice::from_ref(&slug), "the request's [variables] don't have it")?;
+    let file = storage::request_path(&s.root, &slug);
+    let jq = filter.map(|f| filter_text(f, &read, &slug, &file)).transpose()?;
     let jq = jq.as_deref();
     let mut report = RunReport {
-        request: slug.to_string(),
+        request: slug,
         file,
         environment: s.env.clone(),
         method: None,
@@ -868,5 +917,53 @@ mod tests {
         let outcomes =
             postui_core::checks::evaluate(&checks, 200, timing, limit, || unreachable!());
         assert_eq!(failure_lines(&shown(&outcomes, &Mask::none())).count(), 0);
+    }
+
+    /// Triage spec K6: the settings have the picks of the session's own
+    /// environment and the shared ones. A saved pick of an option that is
+    /// gone there is left out, as is a selector with no pick: given as
+    /// `--select`, either would be refused.
+    #[test]
+    fn settings_have_the_picks_that_exist() {
+        let dir = tempfile::tempdir().unwrap();
+        let put = |rel: &str, text: &str| {
+            let path = dir.path().join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        put(
+            "project.toml",
+            "spaces = [\"main\"]\n\n[environment.dev]\n\n[environment.qa]\nname = \"QA\"\n",
+        );
+        put(
+            "variables.toml",
+            "[selectors.region]\nfields = [\"host\"]\n\n[selectors.tier]\nfields = [\"cpu\"]\n\n\
+             [selectors.user]\nfields = [\"id\"]\n\n[selectors.locale]\nfields = [\"lang\"]\n\
+             shared = true\n\n[options.locale.en]\nlang = \"en\"\n",
+        );
+        put("environments/dev.toml", "[options.region.east]\nhost = \"e\"\n");
+        put(
+            "environments/qa.toml",
+            "[options.region.west]\nhost = \"w\"\n\n[options.tier.big]\ncpu = \"8\"\n\n\
+             [options.user.ann]\nid = \"1\"\n",
+        );
+        put(
+            ".postui/state.toml",
+            "environment = \"dev\"\n\n[selections.dev]\nregion = \"east\"\n\n[selections.qa]\n\
+             region = \"west\"\ntier = \"gone\"\n\n[shared_selections]\nlocale = \"en\"\n",
+        );
+        let g = Global { project: Some(dir.path().to_str().unwrap().into()), json: false };
+        let opts = RunOpts {
+            env: Some("QA".into()),
+            selects: vec![],
+            vars: vec![],
+            show_secrets: false,
+            timeout: None,
+        };
+        let settings = session(&g, &opts).unwrap().settings();
+        assert_eq!(settings.root, dir.path().canonicalize().unwrap());
+        assert_eq!(settings.env.as_deref(), Some("qa"));
+        let picks = [("region", "west"), ("locale", "en")];
+        assert_eq!(settings.selects, picks.map(|(s, o)| (s.to_string(), o.to_string())));
     }
 }

@@ -179,18 +179,20 @@ postui check                             # validate the files and variables
 ```
 
 Run these in the folder that holds `project.toml`, or name the project with
-`-p <dir|name>`. A request is named by its slug, as `postui requests` lists
-it. Output is text; most commands print JSON with `--json`. `postui help`
-lists every command and `postui help <command>` gives its usage.
+`-p <dir|name>`. A request is named by its path, as `postui requests` lists
+it, or by its display name. Output is text; most commands print JSON with
+`--json`. `postui help` lists every command and `postui help <command>` gives
+its usage.
 
 ### The suite
 
 `postui suite` sends every request in the project, in one space, or only the
-ones you name (`postui suite main/users/list main/users/get`), and at a
+requests and folders you name (`postui suite users/list users/get`), and at a
 terminal shows each one as it runs: a ✓ or ✗, its status, time and size, and
 any check that failed. `-j 4` sends four at a time, and `-i` opens a picker
 for the environment, space, selector options and jobs, starting from what
-you picked last time.
+you picked last time. When something failed, you can look through the
+responses, copy the failures, send them again, or open one in postui.
 
 <a href="docs/guide.md#command-line"><img src="docs/images/suite.gif" alt="postui suite -i --env default: four requests at a time, each shown with its status, time and size as it finishes" width="900"></a>
 

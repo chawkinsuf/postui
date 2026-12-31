@@ -1,6 +1,8 @@
 use futures::StreamExt;
 use postui::action::Action;
 use postui::app::App;
+use postui::app::start_at::StartAt;
+use postui::cli::AppError;
 use postui::components::toast::ToastKind;
 use postui::ui;
 use ratatui::crossterm::SynchronizedUpdate;
@@ -13,6 +15,8 @@ use ratatui::crossterm::event::{
 use ratatui::crossterm::execute;
 use ratatui::crossterm::terminal::{EndSynchronizedUpdate, EnterAlternateScreen, SetTitle};
 use std::process::ExitCode;
+use std::sync::Once;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 fn main() -> anyhow::Result<ExitCode> {
@@ -32,6 +36,11 @@ fn main() -> anyhow::Result<ExitCode> {
             return Ok(print_out(&version).unwrap_or(ExitCode::SUCCESS));
         }
         postui::config::CliParse::Keydump { flags } => return postui::keydump::run(flags),
+        // Started by `Clipboard::copy_and_leave`, which gives it the text.
+        postui::config::CliParse::HoldClipboard => {
+            let text = std::io::read_to_string(std::io::stdin());
+            return Ok(text.map_or(ExitCode::FAILURE, postui::clipboard::hold));
+        }
         postui::config::CliParse::Setup => {
             let setup = postui::setup::setup_text(
                 cfg!(target_os = "macos"),
@@ -48,12 +57,17 @@ fn main() -> anyhow::Result<ExitCode> {
         }
         postui::config::CliParse::Root { root, debug_ai } => (root, debug_ai),
     };
-    without_waiting(app(cli_root, debug_ai))?
+    without_waiting(app(cli_root, debug_ai, None))?.map_err(AppError::into_cause)?;
+    Ok(ExitCode::SUCCESS)
 }
 
-/// A CLI command, run [`without_waiting`].
+/// A CLI command, run [`without_waiting`]. One can open the app on a request
+/// (triage spec 2026-12-30 O1).
 fn cli_command(command: postui::cli::Command) -> anyhow::Result<ExitCode> {
-    Ok(without_waiting(postui::cli::run(command))?)
+    let host = postui::cli::Host {
+        open_app: |start| Box::pin(app(Some(start.root.clone()), false, Some(start))),
+    };
+    Ok(without_waiting(postui::cli::run(command, host))?)
 }
 
 /// Runs `work` on a new Tokio runtime, then shuts the runtime down without
@@ -73,23 +87,39 @@ fn without_waiting<T>(work: impl std::future::Future<Output = T>) -> std::io::Re
     }
 }
 
-/// The TUI on the project `cli_root` names (or none).
-async fn app(cli_root: Option<std::path::PathBuf>, debug_ai: bool) -> anyhow::Result<ExitCode> {
-    // If entering fails, it failed at raw mode or the alternate screen,
-    // which `ratatui::restore` undoes. The hook goes in after.
-    enter_terminal().inspect_err(|_| ratatui::restore()).expect("failed to initialize terminal");
+/// The TUI on the project `cli_root` names (or none), on `start`'s request
+/// when it is given. A command may open it more than once, and goes on after
+/// it: however it ends, the terminal is given back.
+async fn app(
+    cli_root: Option<std::path::PathBuf>,
+    debug_ai: bool,
+    start: Option<StartAt>,
+) -> Result<(), AppError> {
+    let no_terminal = |e: std::io::Error| {
+        AppError::NotOpened(anyhow::Error::new(e).context("failed to initialize terminal"))
+    };
     install_panic_hook();
-    let mut terminal =
-        ratatui::Terminal::new(ratatui::backend::CrosstermBackend::new(std::io::stdout()))
-            .expect("failed to initialize terminal");
-
-    let result = run(&mut terminal, cli_root, debug_ai).await;
+    // If entering fails, it failed at raw mode or the alternate screen,
+    // which `ratatui::restore` undoes.
+    enter_terminal().inspect_err(|_| ratatui::restore()).map_err(no_terminal)?;
+    HAS_TERMINAL.store(true, Ordering::SeqCst);
+    let backend = ratatui::backend::CrosstermBackend::new(std::io::stdout());
+    let result = match ratatui::Terminal::new(backend) {
+        Ok(mut terminal) => run(&mut terminal, cli_root, debug_ai, start).await,
+        Err(e) => Err(no_terminal(e)),
+    };
     reset_pointer_shape();
     disable_terminal_modes();
     drain_pending_input();
     ratatui::restore();
-    result.map(|()| ExitCode::SUCCESS)
+    HAS_TERMINAL.store(false, Ordering::SeqCst);
+    result
 }
+
+/// Whether the app has the terminal, for the panic hook. A command's results
+/// view has a hook of its own, and the terminal, before the app and after
+/// it.
+static HAS_TERMINAL: AtomicBool = AtomicBool::new(false);
 
 /// Swallows the mouse reports the terminal emits between the app's last
 /// read and its processing of `DisableMouseCapture` — the pointer is
@@ -142,7 +172,7 @@ fn reset_pointer_shape() {
 /// `Action::ReloadProjectFiles` on `Event::FocusGained`), bracketed paste,
 /// the bar cursor, the keyboard enhancement flags and the window title.
 /// Called at start-up and after every `$EDITOR` round trip. It installs no
-/// panic hook, unlike `ratatui::init()`: `main` installs the one hook once
+/// panic hook, unlike `ratatui::init()`: `app` installs the one hook, once
 /// (#171).
 fn enter_terminal() -> std::io::Result<()> {
     ratatui::crossterm::terminal::enable_raw_mode()?;
@@ -188,13 +218,22 @@ fn disable_terminal_modes() {
 }
 
 /// Installs the panic hook that gives the terminal back before the panic
-/// report prints. Called once, from `main`: each call wraps the hook
-/// already installed in another layer, so `enter_terminal` (run again
-/// after every `$EDITOR` round trip) does not call it (#171).
+/// report prints. Installed once in a process, however often the app is
+/// opened: each installing wraps the hook already there in another layer
+/// (#171). While the app doesn't have the terminal it leaves a panic to that
+/// hook.
 fn install_panic_hook() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(set_panic_hook);
+}
+
+fn set_panic_hook() {
     let prev_hook = std::panic::take_hook();
     let main_thread = std::thread::current().id();
     std::panic::set_hook(Box::new(move |info| {
+        if !HAS_TERMINAL.load(Ordering::SeqCst) {
+            return prev_hook(info);
+        }
         // Only the main thread — the one drawing — owns the terminal. A
         // panic on a tokio worker (a jq run, a body parse) ends only that
         // task; restoring the terminal for it would leave the
@@ -231,17 +270,30 @@ async fn run(
     terminal: &mut ratatui::DefaultTerminal,
     cli_root: Option<std::path::PathBuf>,
     debug_ai: bool,
-) -> anyhow::Result<()> {
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Action>();
+    start: Option<StartAt>,
+) -> Result<(), AppError> {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Action>();
     let mut app = App::new(tx, cli_root);
+    // Whoever asked for the request says why it isn't here; the app would
+    // open on something else.
+    if start.is_some()
+        && let Some(why) = app.why_not_open()
+    {
+        return Err(AppError::NotOpened(anyhow::Error::msg(why)));
+    }
     // Same probe `enter_terminal` keys the enhancement push off: where the
     // terminal can report Shift+Enter, advertise it as the send key;
     // elsewhere the footer keeps showing ^R.
     app.shift_enter_send =
         matches!(ratatui::crossterm::terminal::supports_keyboard_enhancement(), Ok(true));
-    let mut events = EventStream::new();
+    let events = EventStream::new();
 
-    app.update(Action::ShowToast("Welcome to postui".into(), ToastKind::Info));
+    match start {
+        Some(start) => app.start_at(start),
+        None => {
+            app.update(Action::ShowToast("Welcome to postui".into(), ToastKind::Info));
+        }
+    }
     app.check_clipboard();
     if debug_ai {
         let toast = match postui::ai::debug_log_path() {
@@ -257,6 +309,20 @@ async fn run(
         app.update(Action::ShowToast(toast.0, toast.1));
     }
 
+    let ended = until_quit(terminal, &mut app, events, rx).await;
+    // However it ended: the process may go on, and a send with it.
+    app.session.reset();
+    ended.map_err(AppError::Stopped)
+}
+
+/// Draws `app` and gives it what happens, until the user quits it or an
+/// error ends it.
+async fn until_quit(
+    terminal: &mut ratatui::DefaultTerminal,
+    app: &mut App,
+    mut events: EventStream,
+    mut rx: tokio::sync::mpsc::UnboundedReceiver<Action>,
+) -> anyhow::Result<()> {
     let mut redraw = true;
     while !app.should_quit {
         if redraw {
@@ -275,7 +341,7 @@ async fn run(
             // either way.
             std::io::stdout().sync_update(|_| -> anyhow::Result<()> {
                 terminal.draw(|frame| {
-                    ui::draw(frame, &mut app);
+                    ui::draw(frame, app);
                 })?;
                 // Kitty pointer-shape hint (task 8d): piggybacks on the hover
                 // state `ui::draw` just styled from, and only writes when it
@@ -369,9 +435,9 @@ async fn run(
         // This is the one place allowed to tear the TUI down and rebuild it.
         if let Some(pending) = app.pending_terminal_action.take() {
             match pending {
-                Action::OpenBodyInEditor => edit_body_externally(terminal, &mut app)?,
-                Action::OpenResponseInEditor => view_response_externally(terminal, &mut app)?,
-                Action::EditConfigFile(file) => edit_config_externally(terminal, &mut app, file)?,
+                Action::OpenBodyInEditor => edit_body_externally(terminal, app)?,
+                Action::OpenResponseInEditor => view_response_externally(terminal, app)?,
+                Action::EditConfigFile(file) => edit_config_externally(terminal, app, file)?,
                 other => debug_assert!(false, "not a terminal action: {other:?}"),
             }
             // The `$EDITOR` round-trip replaced the body under its session.

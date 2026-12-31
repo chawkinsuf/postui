@@ -1,10 +1,14 @@
 //! The read commands' reports: what each one finds, as the `Serialize`
 //! shape its JSON takes, and its text rendering, which carries the same
-//! facts with paths relative to the root it names once (R19, R20). Every
-//! project is opened read-only ([`open`]), so nothing here can write (R16).
+//! facts with paths relative to the root it names once (R19, R20). The text
+//! of `requests` is the exception: it is the sidebar's nesting, with no
+//! root, URL or file (suite triage spec 2026-12-30 L1, L2). Every project is
+//! opened read-only ([`open`]), so nothing here can write (R16).
 
-use super::out::{count, fields, rel, table, table_under};
-use super::{CliError, Global, target};
+use super::out::{count, fields, rel, table};
+use super::suite::{Line, Listed, listing, nested, printable};
+use super::{CliError, Global, names, target};
+use crate::ui::cells;
 use indexmap::IndexMap;
 use postui_core::model::Method;
 use postui_core::prepare::SECRET_MASK;
@@ -339,15 +343,13 @@ pub(super) fn displayed(project: &Project, space: &str) -> Vec<String> {
     )
 }
 
-/// The spaces a `--space` names: that one, or every space in project order
-/// when `None`. A space the project doesn't have is the error.
+/// The spaces a `--space` names, by slug or display name: that one, or every
+/// space in project order when `None`. A space the project doesn't have is
+/// the error.
 pub(super) fn spaces_of(project: &Project, space: Option<&str>) -> Result<Vec<String>, CliError> {
     match space {
         None => Ok(project.spaces().to_vec()),
-        Some(wanted) if project.spaces().iter().any(|s| s == wanted) => {
-            Ok(vec![wanted.to_string()])
-        }
-        Some(wanted) => Err(no_such_space(wanted)),
+        Some(wanted) => Ok(vec![names::space(project, wanted)?]),
     }
 }
 
@@ -356,9 +358,10 @@ pub(super) fn spaces_of(project: &Project, space: Option<&str>) -> Result<Vec<St
 pub struct RequestsReport {
     requests: Vec<ListedRequest>,
     warnings: Vec<String>,
-    /// What the text's paths are relative to; the JSON's are absolute.
+    /// The text's lines, as the sidebar nests them; a [`Line::Request`]'s
+    /// `index` is into `requests`.
     #[serde(skip)]
-    root: PathBuf,
+    lines: Vec<Line>,
 }
 
 #[derive(Serialize)]
@@ -379,16 +382,14 @@ pub fn requests(g: &Global, space: Option<&str>) -> Result<RequestsReport, CliEr
     let root = target::resolve(g.project.as_deref())?;
     let (mut project, mut warnings) = open(&root)?;
     warnings.extend(project.listing_warning());
-    let spaces = spaces_of(&project, space)?;
+    // One listing for both, so a line's `index` is its request's place.
+    let spaces = listing(&project, space)?;
+    let lines = nested(&project, &spaces);
     let mut requests = Vec::new();
     for space in spaces {
-        for slug in displayed(&project, &space) {
-            let (name, broken) = project
-                .requests()
-                .iter()
-                .find(|l| l.slug == slug)
-                .map(|l| (l.display_name().to_string(), l.broken.clone()))
-                .unwrap_or_default();
+        for Listed { slug, name, .. } in space.requests {
+            let broken =
+                project.requests().iter().find(|l| l.slug == slug).and_then(|l| l.broken.clone());
             let parsed = match broken {
                 Some(error) => Err(error),
                 None => project.read_request(&slug).map_err(|e| e.to_string()),
@@ -397,7 +398,7 @@ pub fn requests(g: &Global, space: Option<&str>) -> Result<RequestsReport, CliEr
             requests.push(match parsed {
                 Ok(req) => ListedRequest {
                     slug,
-                    space: space.clone(),
+                    space: space.slug.clone(),
                     name: Some(name),
                     method: Some(req.method),
                     url: Some(req.url),
@@ -406,7 +407,7 @@ pub fn requests(g: &Global, space: Option<&str>) -> Result<RequestsReport, CliEr
                 },
                 Err(error) => ListedRequest {
                     slug,
-                    space: space.clone(),
+                    space: space.slug.clone(),
                     name: None,
                     method: None,
                     url: None,
@@ -416,43 +417,95 @@ pub fn requests(g: &Global, space: Option<&str>) -> Result<RequestsReport, CliEr
             });
         }
     }
-    Ok(RequestsReport { requests, warnings, root })
+    Ok(RequestsReport { requests, warnings, lines })
+}
+
+/// One line of the listing's text: what the sidebar shows, what to type for
+/// it, and a broken request's error.
+struct Row<'a> {
+    left: String,
+    right: String,
+    error: Option<&'a str>,
 }
 
 impl RequestsReport {
-    /// The root, then a row a request: slug, method, URL, name and file; a
-    /// broken one's error goes under its row.
+    /// The sidebar's nesting: each space, folder and request, and in a
+    /// second column what to type for it, which for a folder is only said
+    /// when its name isn't its directory's. A broken request's error goes
+    /// under its line. A blank line parts the spaces.
     pub fn text(&self) -> String {
-        let rows: Vec<(Vec<String>, &str)> = self
-            .requests
-            .iter()
-            .map(|r| {
-                let file = rel(&self.root, &r.file);
-                match &r.error {
-                    Some(error) => (
-                        vec![r.slug.clone(), "broken".into(), String::new(), String::new(), file],
-                        error.as_str(),
-                    ),
-                    None => (
-                        vec![
-                            r.slug.clone(),
-                            r.method.map_or("", Method::as_str).to_string(),
-                            r.url.clone().unwrap_or_default(),
-                            r.name.clone().unwrap_or_default(),
-                            file,
-                        ],
-                        "",
-                    ),
-                }
-            })
-            .collect();
-        let listed = if rows.is_empty() { "  (none)\n".to_string() } else { table_under(&rows) };
-        format!(
-            "{}{listed}{}",
-            fields(&[("root", self.root.display().to_string())]),
-            warnings_text(&self.warnings)
-        )
+        let listed =
+            if self.requests.is_empty() { "(none)\n".to_string() } else { columns(&self.rows()) };
+        format!("{listed}{}", warnings_text(&self.warnings))
     }
+
+    fn rows(&self) -> Vec<Row<'_>> {
+        // A path inside its space, as a name on a command line takes it.
+        let inside = |slug: &str| slug.split_once('/').map_or(slug, |(_, rest)| rest).to_string();
+        let method = |r: &ListedRequest| match r.error {
+            Some(_) => "broken",
+            None => r.method.map_or("", Method::as_str),
+        };
+        let widest = self.requests.iter().map(|r| method(r).len()).max().unwrap_or(0);
+        let mut rows: Vec<Row> = Vec::new();
+        for line in &self.lines {
+            let (left, right, error) = match line {
+                Line::Space { slug, name } => {
+                    if !rows.is_empty() {
+                        rows.push(Row { left: String::new(), right: String::new(), error: None });
+                    }
+                    (printable(name), slug.clone(), None)
+                }
+                Line::Folder { depth, path, name } => {
+                    let leaf = path.rsplit('/').next().unwrap_or(path);
+                    let right =
+                        if name == leaf { String::new() } else { format!("{}/", inside(path)) };
+                    (format!("{}{}/", "  ".repeat(*depth), printable(name)), right, None)
+                }
+                Line::Request { depth, index, name, .. } => {
+                    let request = &self.requests[*index];
+                    // A broken file has no name to show but its own.
+                    let name = match request.error {
+                        Some(_) => request.slug.rsplit('/').next().unwrap_or_default(),
+                        None => name,
+                    };
+                    let left = format!(
+                        "{}{:widest$}  {}",
+                        "  ".repeat(*depth),
+                        method(request),
+                        printable(name)
+                    );
+                    (left, inside(&request.slug), request.error.as_deref())
+                }
+            };
+            rows.push(Row { left, right: printable(&right), error });
+        }
+        rows
+    }
+}
+
+/// `rows` as two columns, the second 3 cells after the widest of the first.
+/// A row's error goes under it, 4 further in than the row.
+fn columns(rows: &[Row]) -> String {
+    let width = rows.iter().map(|row| cells(&row.left)).max().unwrap_or(0);
+    let mut out = String::new();
+    for row in rows {
+        out.push_str(&row.left);
+        if !row.right.is_empty() {
+            out.push_str(&" ".repeat(width - cells(&row.left) + 3));
+            out.push_str(&row.right);
+        }
+        out.push('\n');
+        let indent = row.left.len() - row.left.trim_start().len() + 4;
+        for line in row.error.unwrap_or_default().lines() {
+            if !line.is_empty() {
+                out.push_str(&" ".repeat(indent));
+                out.push_str(&printable(&line.replace('\t', " ")));
+            }
+            out.push('\n');
+        }
+    }
+    out
 }
 
 /// `postui vars`.

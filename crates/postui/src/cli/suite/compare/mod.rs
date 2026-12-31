@@ -16,10 +16,12 @@ pub(in crate::cli) use live::CompareLive;
 pub use speed::Speed;
 use speed::{Faster, FasterCounts, Times};
 
-use super::outline::{Line, SpaceRequests};
+use super::outline::Line;
 use super::paint::{pad_right, total_label};
-use super::side::{Kept, Landed, SideRun, Step};
-use super::{NOT_LOCAL, Reported, SuiteResult, Which, chosen, nested, sent_words, slugs_of};
+use super::side::{Keep, Kept, Landed, SideRun, Step};
+use super::{
+    Chosen, NOT_LOCAL, Reported, SuiteResult, Which, chosen, nested, sent_words, slugs_of,
+};
 use crate::cli::checks::ShownCheck;
 use crate::cli::mask::Mask;
 use crate::cli::out::{count, table_under};
@@ -276,11 +278,15 @@ fn picks(s: &Session) -> Vec<(String, Option<String>)> {
     selectors.iter().map(|(name, decl)| (name.clone(), pick(name, decl.shared))).collect()
 }
 
-/// `line` with its name through `mask`.
+/// `line` with its names and paths through `mask`.
 fn masked(line: Line, mask: &Mask) -> Line {
     match line {
-        Line::Space { name } => Line::Space { name: mask.apply(&name) },
-        Line::Folder { depth, name } => Line::Folder { depth, name: mask.apply(&name) },
+        Line::Space { slug, name } => {
+            Line::Space { slug: mask.apply(&slug), name: mask.apply(&name) }
+        }
+        Line::Folder { depth, path, name } => {
+            Line::Folder { depth, path: mask.apply(&path), name: mask.apply(&name) }
+        }
         Line::Request { depth, index, method, name } => {
             Line::Request { depth, index, method, name: mask.apply(&name) }
         }
@@ -389,7 +395,7 @@ impl Pairs {
     /// `side`'s result for a request. The second side to land starts the
     /// comparison when both have a response, else finishes the request.
     fn land(&mut self, side: Side, landed: Landed, watch: &mut dyn CompareWatch) {
-        let Landed { index, mut result, kept, compare } = landed;
+        let Landed { index, mut result, kept, compare, .. } = landed;
         let pending = &mut self.pending[index];
         result.url = result.url.map(|url| self.mask.apply(&url));
         watch.landed(side, index, &result);
@@ -462,26 +468,25 @@ impl Pairs {
 }
 
 /// What a compare run needs before its first request: the two sides'
-/// sessions, each masking with both sides' secrets, and the requests
-/// `which` picks by space, listed from side A's project. An error here is
-/// one the run can't start for.
+/// sessions, each masking with both sides' secrets, and what `which` picks
+/// of side A's project. An error here is one the run can't start for.
 pub(super) fn set_up(
     g: &Global,
     which: &Which,
     a: &RunOpts,
     compare: &CompareOpts,
-) -> Result<([Session; 2], Vec<SpaceRequests>), CliError> {
+) -> Result<([Session; 2], Chosen), CliError> {
     let mut sa = session(g, a).map_err(|e| on_side("A", e))?;
     let mut sb = session(g, &compare.b).map_err(|e| on_side("B", e))?;
     // A difference line, or one side's checks, can hold a value from the
     // other side's secrets: each side masks with both.
     let mask = Mask::both(&sa.mask, &sb.mask);
     (sa.mask, sb.mask) = (mask.clone(), mask);
-    let (spaces, slugs) = chosen(&sa, which)?;
+    let chosen = chosen(&sa, which)?;
     // Before anything is sent on either side.
-    sa.check_vars(&slugs, NOT_LOCAL).map_err(|e| on_side("A", e))?;
-    sb.check_vars(&slugs, NOT_LOCAL).map_err(|e| on_side("B", e))?;
-    Ok(([sa, sb], spaces))
+    sa.check_vars(&chosen.scope, NOT_LOCAL).map_err(|e| on_side("A", e))?;
+    sb.check_vars(&chosen.scope, NOT_LOCAL).map_err(|e| on_side("B", e))?;
+    Ok(([sa, sb], chosen))
 }
 
 /// Runs the requests `which` picks on two sides at once: side A from `a`,
@@ -499,7 +504,8 @@ pub async fn compare_suite(
     watch: &mut dyn CompareWatch,
     cancel: impl Future<Output = ()>,
 ) -> Result<(CompareReport, Mask), CliError> {
-    let ([sa, sb], spaces) = set_up(g, which, a, compare)?;
+    let ([sa, sb], Chosen { spaces, space, targets, .. }) = set_up(g, which, a, compare)?;
+    let named = !targets.is_empty();
     let mask = sa.mask.clone();
     let slugs = slugs_of(&spaces);
     let n = slugs.len();
@@ -541,8 +547,8 @@ pub async fn compare_suite(
         labels: labels.clone(),
         envs,
         one_env,
-        space: which.space().map(|space| mask.apply(&sa.project.space_name(space))),
-        named: which.named(),
+        space: space.as_deref().map(|space| mask.apply(&sa.project.space_name(space))),
+        named,
         strictness: compare.strictness,
         speed: compare.speed,
         jobs,
@@ -574,8 +580,8 @@ pub async fn compare_suite(
         limit: meta.jq_limit(),
     };
     let slugs: Arc<[String]> = slugs.into();
-    let mut ra = SideRun::new(sa, Arc::clone(&slugs), a.show_secrets, true);
-    let mut rb = SideRun::new(sb, slugs, compare.b.show_secrets, true);
+    let mut ra = SideRun::new(sa, Arc::clone(&slugs), a.show_secrets, Keep::Responses);
+    let mut rb = SideRun::new(sb, slugs, compare.b.show_secrets, Keep::Responses);
     let began = Instant::now();
     let mut tick = tokio::time::interval(Duration::from_millis(100));
     // Prepares run inline between ticks: a late tick is one tick, not a
@@ -671,8 +677,8 @@ pub async fn compare_suite(
         compare: compare.strictness,
         speed: compare.speed,
         sides: [side(&ra, &labels[0]), side(&rb, &labels[1])],
-        space: which.space().map(|space| mask.apply(space)),
-        named: which.named(),
+        space: space.map(|space| mask.apply(&space)),
+        named,
         jobs,
         results,
         totals,
@@ -1021,8 +1027,16 @@ mod tests {
         jobs: usize,
         watch: &mut dyn CompareWatch,
     ) -> CompareReport {
-        match compare_suite(&global(root), &Which::All, a, b, jobs, watch, std::future::pending())
-            .await
+        match compare_suite(
+            &global(root),
+            &Which::default(),
+            a,
+            b,
+            jobs,
+            watch,
+            std::future::pending(),
+        )
+        .await
         {
             Ok((report, _)) => report,
             Err(e) => panic!("{}", e.message),
@@ -1501,7 +1515,7 @@ mod tests {
         let mut watch = Recorder::default();
         let (report, _) = match compare_suite(
             &global(dir.path()),
-            &Which::All,
+            &Which::default(),
             &opts("v1"),
             &against("v2"),
             1,
@@ -1641,7 +1655,7 @@ mod tests {
         let b = CompareOpts { b: east("v2"), ..against("v2") };
         let result = compare_suite(
             &global(dir.path()),
-            &Which::All,
+            &Which::default(),
             &east("v1"),
             &b,
             1,
@@ -1923,6 +1937,7 @@ mod tests {
             error: None,
             failure: None,
             checks: Vec::new(),
+            error_text: None,
         };
         let result = |a, b| CompareResult {
             request: "main/x".into(),

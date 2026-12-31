@@ -3,15 +3,40 @@
 //! caller allows (suite compare spec 2026-12-20 §6). An ordinary run drives
 //! one; a compare run drives two, each at its own pace.
 
+use super::excerpt::error_text;
 use super::{SuiteResult, evaluate};
-use crate::cli::checks::shown;
+use crate::cli::checks::{ShownCheck, shown, status_failed};
+use crate::cli::mask::Mask;
 use crate::cli::run::{Session, prepare_one, refused, shown_url};
 use crate::http::{Failure, RawResponse, SendError, send_raw};
 use postui_core::checks::{Outcome, Timing};
-use postui_core::model::Compare;
+use postui_core::model::{Checks, Compare};
+use postui_core::prepare::{PreparedRequest, SentHeader};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::task::JoinSet;
+
+/// What a side keeps of its requests beyond their results.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::cli) enum Keep {
+    Nothing,
+    /// The [`Exchange`] of each request that failed.
+    Failures,
+    /// Every response, as [`Kept`]: a compare run's.
+    Responses,
+}
+
+/// A request as it was prepared and the response as it came, whole and
+/// unmasked: whatever shows or copies them masks them. One that couldn't be
+/// sent ([`Failure::NotSent`], such as an `ftp://` URL) has one too, though
+/// nothing went out.
+pub(in crate::cli) struct Exchange {
+    /// Every header a send puts on the wire.
+    pub sent_headers: Vec<SentHeader>,
+    pub request_body: Option<String>,
+    /// `None` when nothing came back.
+    pub response: Option<RawResponse>,
+}
 
 /// A response kept for comparing.
 pub(super) struct Kept {
@@ -22,11 +47,13 @@ pub(super) struct Kept {
 }
 
 /// A request that has its result. `kept` is `Some` when the side keeps
-/// responses and one came back; `compare` is the request's own table.
+/// responses and one came back; `exchange` when it keeps failures and this
+/// request was prepared and failed; `compare` is the request's own table.
 pub(super) struct Landed {
     pub index: usize,
     pub result: SuiteResult,
     pub kept: Option<Kept>,
+    pub exchange: Option<Exchange>,
     pub compare: Compare,
 }
 
@@ -39,9 +66,85 @@ pub(super) enum Step {
     Landed(Box<Landed>),
 }
 
-/// What a send gives back: its status, times, size, checks and, when the
-/// side keeps responses, the response; or why nothing came back, unmasked.
-type Sent = Result<(u16, Timing, usize, Vec<Outcome>, Option<Kept>), SendError>;
+/// What a send gives back.
+struct Sent {
+    /// What the result says of the response; or why nothing came back,
+    /// unmasked.
+    came: Result<Came, SendError>,
+    kept: Option<Kept>,
+    /// Of a request that passed too: whether it did is known once it lands.
+    exchange: Option<Exchange>,
+}
+
+/// A response as the result has it, masked.
+struct Came {
+    status: u16,
+    timing: Timing,
+    size: usize,
+    checks: Vec<ShownCheck>,
+    error_text: Option<Vec<String>>,
+}
+
+/// Sends `request` and makes ready what its result and `keep` need of the
+/// response. The time is the send's own: the checks and the text come after
+/// it.
+async fn sent(
+    client: &reqwest::Client,
+    request: PreparedRequest,
+    checks: Checks,
+    limit: Duration,
+    mask: Mask,
+    keep: Keep,
+) -> Sent {
+    let (mut kept, mut response) = (None, None);
+    let came = match send_raw(client, &request).await {
+        Ok(mut raw) => {
+            let (status, timing) = (raw.status, Timing::of(raw.ttfb, raw.elapsed));
+            // Shared with the jobs that read it, which are done with it by
+            // the time it is kept, so it is never copied.
+            let body = Arc::new(std::mem::take(&mut raw.bytes));
+            let size = body.len();
+            let outcomes = evaluate(checks, status, timing, limit, Arc::clone(&body)).await;
+            let (checks, error_text) =
+                ready_to_show(outcomes, status, Arc::clone(&body), mask, keep).await;
+            match keep {
+                Keep::Nothing => {}
+                Keep::Failures => {
+                    raw.bytes = Arc::unwrap_or_clone(body);
+                    response = Some(raw);
+                }
+                Keep::Responses => kept = Some(Kept { status, headers: raw.headers, body }),
+            }
+            Ok(Came { status, timing, size, checks, error_text })
+        }
+        Err(e) => Err(e),
+    };
+    let exchange = Exchange { sent_headers: request.wire, request_body: request.body, response };
+    Sent { came, kept, exchange: (keep == Keep::Failures).then_some(exchange) }
+}
+
+/// `outcomes` as shown, and the [`error_text`] of a response its status
+/// failed, which a compare run has no use for. Off the async loop: masking
+/// and cleaning a large body would otherwise stall the live view's ticks and
+/// Ctrl+C.
+async fn ready_to_show(
+    outcomes: Vec<Outcome>,
+    status: u16,
+    body: Arc<Vec<u8>>,
+    mask: Mask,
+    keep: Keep,
+) -> (Vec<ShownCheck>, Option<Vec<String>>) {
+    let ready = move || {
+        let checks = shown(&outcomes, &mask);
+        let says = keep != Keep::Responses && status_failed(status, &checks);
+        let text = says.then(|| error_text(&body, &mask));
+        (checks, text)
+    };
+    // A panic in it is a bug: it surfaces as it would inline.
+    tokio::task::spawn_blocking(ready)
+        .await
+        .unwrap_or_else(|e| std::panic::resume_unwind(e.into_panic()))
+}
 
 /// One side's queue: what it has started, what is in flight, and the
 /// warnings its prepares gave.
@@ -55,16 +158,17 @@ pub(super) struct SideRun {
     next: usize,
     limit: Duration,
     show_secrets: bool,
-    keep: bool,
+    keep: Keep,
     /// What `run` would warn of for each request, in suite order: requests
     /// are prepared in that order, whatever order they finish in.
     request_warnings: Vec<String>,
 }
 
 impl SideRun {
-    /// A side that runs `slugs` against the session `s`; `keep` keeps each
-    /// response for comparing.
-    pub(super) fn new(s: Session, slugs: Arc<[String]>, show_secrets: bool, keep: bool) -> SideRun {
+    /// A side that runs `slugs` against the session `s` and keeps what
+    /// `keep` says. Unless that is a compare run's, a result its status
+    /// failed has its `error_text`.
+    pub(super) fn new(s: Session, slugs: Arc<[String]>, show_secrets: bool, keep: Keep) -> SideRun {
         let limit = s.project.meta().jq_limit();
         SideRun {
             s,
@@ -107,18 +211,7 @@ impl SideRun {
         let index = self.next;
         self.next += 1;
         let slug = &self.slugs[index];
-        let mut result = SuiteResult {
-            request: slug.clone(),
-            method: None,
-            url: None,
-            status: None,
-            ttfb_ms: None,
-            elapsed_ms: None,
-            size: None,
-            error: None,
-            failure: None,
-            checks: Vec::new(),
-        };
+        let mut result = SuiteResult::blank(slug.clone());
         let s = &mut self.s;
         let compare = match prepare_one(s, slug) {
             // A broken file is this request's result, naming the file first
@@ -146,29 +239,15 @@ impl SideRun {
                 // so the next can be prepared while it runs.
                 let client = s.clients.for_request(&request).clone();
                 let (checks, compare) = (read.checks, read.compare);
-                let (limit, keep) = (self.limit, self.keep);
+                let (limit, mask, keep) = (self.limit, s.mask.clone(), self.keep);
                 self.flight.spawn(async move {
-                    let sent = match send_raw(&client, &request).await {
-                        Ok(raw) => {
-                            let RawResponse { status, headers, bytes, ttfb, elapsed, .. } = raw;
-                            let size = bytes.len();
-                            let timing = Timing::of(ttfb, elapsed);
-                            // Shared, so keeping the body for comparing
-                            // costs no copy.
-                            let body = Arc::new(bytes);
-                            let outcomes =
-                                evaluate(checks, status, timing, limit, Arc::clone(&body)).await;
-                            let kept = keep.then_some(Kept { status, headers, body });
-                            Ok((status, timing, size, outcomes, kept))
-                        }
-                        Err(e) => Err(e),
-                    };
+                    let sent = sent(&client, request, checks, limit, mask, keep).await;
                     (index, result, compare, sent)
                 });
                 return Step::Started { index, url };
             }
         };
-        Step::Landed(Box::new(Landed { index, result, kept: None, compare }))
+        Step::Landed(Box::new(Landed { index, result, kept: None, exchange: None, compare }))
     }
 
     /// The next send to finish, its result complete and masked. `None`
@@ -180,19 +259,20 @@ impl SideRun {
             Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
             Err(_) => return Some(Err(())),
         };
-        let mut kept = None;
-        match sent {
-            Ok((status, timing, size, outcomes, response)) => {
+        let Sent { came, kept, exchange } = sent;
+        match came {
+            Ok(Came { status, timing, size, checks, error_text }) => {
                 result.status = Some(status);
                 result.ttfb_ms = Some(timing.ttfb_ms);
                 result.elapsed_ms = Some(timing.elapsed_ms);
                 result.size = Some(size);
-                result.checks = shown(&outcomes, &self.s.mask);
-                kept = response;
+                result.checks = checks;
+                result.error_text = error_text;
             }
             Err(e) => result.fail(e.kind, self.s.mask.apply(&e.message)),
         }
-        Some(Ok(Landed { index, result, kept, compare }))
+        let exchange = exchange.filter(|_| !result.passed());
+        Some(Ok(Landed { index, result, kept, exchange, compare }))
     }
 
     /// Nothing in flight, and nothing left to start.
@@ -212,7 +292,132 @@ mod tests {
     use crate::cli::Global;
     use crate::cli::run::{RunOpts, session};
 
-    /// Spec §6: a side that keeps responses lands each one with its status,
+    /// Triage spec §4: an ordinary run's result has what the server said when
+    /// its status failed; a compare run's has the response and no text.
+    #[tokio::test]
+    async fn only_an_ordinary_run_has_the_error_text() {
+        use wiremock::{Mock, MockServer, ResponseTemplate, matchers::any};
+        let server = MockServer::start().await;
+        Mock::given(any())
+            .respond_with(ResponseTemplate::new(500).set_body_string("no\n\nluck"))
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("requests/main")).unwrap();
+        std::fs::write(dir.path().join("project.toml"), "spaces = [\"main\"]\n").unwrap();
+        let request = format!("method = \"GET\"\nurl = \"{}\"\n", server.uri());
+        std::fs::write(dir.path().join("requests/main/a.toml"), request).unwrap();
+        let g = Global { project: Some(dir.path().to_str().unwrap().into()), json: false };
+        let opts = RunOpts {
+            env: None,
+            selects: vec![],
+            vars: vec![],
+            show_secrets: false,
+            timeout: Some(Duration::from_secs(30)),
+        };
+        for keep in [Keep::Responses, Keep::Failures, Keep::Nothing] {
+            let slugs: Arc<[String]> = Arc::from(["main/a".to_string()]);
+            let mut side = SideRun::new(session(&g, &opts).unwrap(), slugs, false, keep);
+            side.start_next();
+            let landed = side.join_next().await.unwrap().unwrap();
+            let compare = keep == Keep::Responses;
+            let said = (!compare).then(|| vec!["no".to_string(), "luck".to_string()]);
+            assert_eq!((landed.result.error_text, landed.kept.is_some()), (said, compare));
+        }
+    }
+
+    /// Triage spec §6: a side that keeps failures has the request and the
+    /// response of each request that was sent and failed, by its status or
+    /// by a check, and of no other.
+    #[tokio::test]
+    async fn a_side_that_keeps_failures_keeps_only_those() {
+        use wiremock::matchers::path;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        for (at, status) in [("/ok", 200), ("/bad", 500), ("/checked", 200)] {
+            let answer = ResponseTemplate::new(status)
+                .insert_header("x-k", "v")
+                .set_body_bytes(b"{\"n\": 1}\xff".to_vec());
+            Mock::given(path(at)).respond_with(answer).mount(&server).await;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("requests/main")).unwrap();
+        std::fs::write(dir.path().join("project.toml"), "spaces = [\"main\"]\n").unwrap();
+        let base = server.uri();
+        let sent =
+            "\n[headers]\nX-Sent = \"yes\"\n\n[body]\ntype = \"json\"\ntext = '{\"q\": 1}'\n";
+        for (name, url, rest) in [
+            ("ok", format!("{base}/ok"), ""),
+            ("bad", format!("{base}/bad"), sent),
+            ("checked", format!("{base}/checked"), "\n[checks]\njq = [\".n == 2\"]\n"),
+            ("refused", "http://127.0.0.1:9".to_string(), sent),
+            ("unprepared", "{{nope}}".to_string(), ""),
+        ] {
+            let request = format!("method = \"POST\"\nurl = \"{url}\"\n{rest}");
+            std::fs::write(dir.path().join(format!("requests/main/{name}.toml")), request).unwrap();
+        }
+        let g = Global { project: Some(dir.path().to_str().unwrap().into()), json: false };
+        let opts = RunOpts {
+            env: None,
+            selects: vec![],
+            vars: vec![],
+            show_secrets: false,
+            timeout: Some(Duration::from_secs(30)),
+        };
+        for keep in [Keep::Failures, Keep::Nothing, Keep::Responses] {
+            let slugs = ["ok", "bad", "checked", "refused", "unprepared"];
+            let slugs: Arc<[String]> = slugs.iter().map(|name| format!("main/{name}")).collect();
+            let mut side = SideRun::new(session(&g, &opts).unwrap(), slugs, false, keep);
+            let mut exchanges: Vec<Option<Exchange>> = Vec::new();
+            while side.next().is_some() {
+                let landed = match side.start_next() {
+                    Step::Landed(landed) => *landed,
+                    Step::Started { .. } => side.join_next().await.unwrap().unwrap(),
+                };
+                assert_eq!(landed.index, exchanges.len());
+                assert_eq!(landed.result.passed(), landed.index == 0, "{}", landed.result.request);
+                exchanges.push(landed.exchange);
+            }
+            if keep != Keep::Failures {
+                assert!(exchanges.iter().all(Option::is_none));
+                continue;
+            }
+            let [ok, bad, checked, refused, unprepared]: [Option<Exchange>; 5] =
+                exchanges.try_into().ok().unwrap();
+            assert!(ok.is_none() && unprepared.is_none());
+
+            let bad = bad.expect("the 500's exchange");
+            let response = bad.response.expect("the 500's response");
+            assert_eq!((response.status, response.bytes.as_slice()), (500, &b"{\"n\": 1}\xff"[..]));
+            assert!(response.headers.iter().any(|(name, value)| name == "x-k" && value == b"v"));
+            assert!(bad.sent_headers.iter().any(|h| h.name == "x-sent" && h.value == "yes"));
+            assert_eq!(bad.request_body.as_deref(), Some("{\"q\": 1}"));
+
+            // The jq check read the body too; it is still whole.
+            let response = checked.expect("the failed check's exchange").response.unwrap();
+            assert_eq!((response.status, response.bytes.as_slice()), (200, &b"{\"n\": 1}\xff"[..]));
+
+            let refused = refused.expect("the refused connection's exchange");
+            assert!(refused.response.is_none());
+            assert!(refused.sent_headers.iter().any(|h| h.name == "x-sent"));
+            assert_eq!(refused.request_body.as_deref(), Some("{\"q\": 1}"));
+        }
+    }
+
+    /// Masking and cleaning a large body takes a while: the run's loop goes
+    /// on meanwhile, so the live view repaints and Ctrl+C works.
+    #[tokio::test]
+    async fn a_large_error_body_is_made_ready_off_the_loop() {
+        let body = Arc::new(b"no luck\n".repeat(1_000_000));
+        let mut ready =
+            std::pin::pin!(ready_to_show(Vec::new(), 500, body, Mask::none(), Keep::Nothing));
+        assert!(futures::poll!(ready.as_mut()).is_pending());
+        let (checks, text) = ready.await;
+        assert!(checks.is_empty());
+        assert_eq!(text.unwrap().len(), 1_000_000);
+    }
+
+    /// Compare spec §6: a side that keeps responses lands each one with its status,
     /// headers and body beside the result, and the request's own
     /// `[compare]`; a side that doesn't keeps nothing.
     #[tokio::test]
@@ -249,7 +454,7 @@ mod tests {
             show_secrets: false,
             timeout: Some(Duration::from_secs(30)),
         };
-        for keep in [true, false] {
+        for keep in [Keep::Responses, Keep::Failures, Keep::Nothing] {
             let slugs: Arc<[String]> = Arc::from(["main/a".to_string()]);
             let mut side = SideRun::new(session(&g, &opts).unwrap(), slugs, false, keep);
             assert_eq!(side.next(), Some(0));
@@ -261,7 +466,7 @@ mod tests {
                 landed.compare,
                 Compare { skip_headers: vec!["x-trace".into()], skip: vec![".id".into()] }
             );
-            if keep {
+            if keep == Keep::Responses {
                 let kept = landed.kept.expect("a kept response");
                 assert_eq!(kept.status, 200);
                 assert!(kept.headers.iter().any(|(name, value)| name == "x-k" && value == b"v"));

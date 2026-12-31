@@ -5,7 +5,9 @@
 //! at or over the threshold are not sent and not auto-saved.
 
 use std::io::Write as _;
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitCode, Stdio};
+#[cfg(target_os = "linux")]
+use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 
@@ -155,6 +157,27 @@ impl Clipboard {
         self.copy_via_osc52(text)
     }
 
+    /// [`Self::copy`] for a command about to exit: what it copies still
+    /// pastes afterwards. On Linux the native clipboard has no store of its
+    /// own, a program that wants the text asks the one that copied it, so a
+    /// helper process holds it there ([`hold`]). A helper that can't falls
+    /// to OSC 52, as a native copy that fails does.
+    pub fn copy_and_leave(&mut self, text: &str) -> CopyResult {
+        #[cfg(target_os = "linux")]
+        if self.cmd.is_none() && matches!(self.host, Host::Real(_)) {
+            let held = std::env::current_exe().is_ok_and(|exe| {
+                let mut helper = Command::new(exe);
+                helper.arg(HOLD_ARG);
+                held_by(helper, text, HELPER_STARTS)
+            });
+            if held {
+                return CopyResult::Copied { via: "clipboard" };
+            }
+            return self.copy_via_osc52(text);
+        }
+        self.copy(text)
+    }
+
     /// The native clipboard handle, created on first use; `None` for a
     /// test's clipboard, which has no OS clipboard to reach.
     fn native(&mut self) -> Option<&mut Result<arboard::Clipboard, String>> {
@@ -230,6 +253,65 @@ impl Clipboard {
     }
 }
 
+/// The argument that makes postui the helper [`Clipboard::copy_and_leave`]
+/// starts. No usage names it.
+pub const HOLD_ARG: &str = "--hold-clipboard";
+
+/// How long a helper gets to fail: one still running after it has the
+/// clipboard.
+#[cfg(target_os = "linux")]
+const HELPER_STARTS: Duration = Duration::from_millis(200);
+
+/// Starts `helper`, gives it `text` on stdin, where no other user can read
+/// it as they could an argument, and says whether it copied it: it is still
+/// running after `wait`, or ended well before that, as when a clipboard
+/// manager takes each copy over at once. It has its own process group and
+/// none of the terminal, so neither a Ctrl+C nor a closed terminal ends it.
+#[cfg(target_os = "linux")]
+fn held_by(mut helper: Command, text: &str, wait: Duration) -> bool {
+    use std::os::unix::process::CommandExt as _;
+    let started = helper
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn();
+    let Ok(mut child) = started else { return false };
+    // Dropped once written, which ends the text.
+    let given = child.stdin.take().is_some_and(|mut to| to.write_all(text.as_bytes()).is_ok());
+    if !given {
+        // As in `copy_via_cmd`: reaped, so it doesn't linger as a zombie.
+        let _ = child.kill();
+        let _ = child.wait();
+        return false;
+    }
+    let deadline = Instant::now() + wait;
+    while Instant::now() < deadline {
+        match child.try_wait() {
+            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+            Ok(Some(status)) => return status.success(),
+            Err(_) => return false,
+        }
+    }
+    // It ends when something else is copied, the next copy included. Reaped
+    // then, or a zombie would stay for each copy until postui exits.
+    std::thread::spawn(move || child.wait());
+    true
+}
+
+/// The helper's whole life: puts `text` on the clipboard and, on Linux,
+/// stays to hand it out until something else is copied. It succeeds only if
+/// the text was on the clipboard, which [`Clipboard::copy_and_leave`] goes by.
+pub fn hold(text: String) -> ExitCode {
+    let held = arboard::Clipboard::new().and_then(|mut clipboard| {
+        let set = clipboard.set();
+        #[cfg(target_os = "linux")]
+        let set = arboard::SetExtLinux::wait(set);
+        set.text(text)
+    });
+    if held.is_ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -300,6 +382,87 @@ mod tests {
         );
         assert_eq!(clipboard.osc52_sent(), b"\x1b]52;c;eA==\x07", "and the terminal");
         assert!(clipboard.read().is_err(), "and never reads it");
+    }
+
+    /// A copy to leave behind goes by the same tiers as any other: the
+    /// command alone when there is one, and past the native tier, which a
+    /// test's clipboard doesn't have, OSC 52 with its limit.
+    #[test]
+    fn a_copy_to_leave_takes_the_same_tiers() {
+        let dir = tempdir().unwrap();
+        let out = dir.path().join("out.txt");
+        let cmd = format!("cat > {}", out.to_string_lossy());
+        let mut clipboard = Clipboard::new_for_test(Some(cmd), 8);
+        let result = clipboard.copy_and_leave("a long text");
+        assert!(matches!(result, CopyResult::Copied { via: "clipboard_cmd" }), "{result:?}");
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), "a long text");
+
+        let mut clipboard = Clipboard::new_for_test(Some("false".to_string()), 65536);
+        assert!(matches!(clipboard.copy_and_leave("x"), CopyResult::Failed(_)));
+        assert!(clipboard.osc52_sent().is_empty(), "nothing went to the terminal tier");
+
+        let mut clipboard = Clipboard::new_for_test(None, 8);
+        let result = clipboard.copy_and_leave("x");
+        assert!(matches!(result, CopyResult::Copied { via: "terminal (OSC 52)" }), "{result:?}");
+        assert_eq!(clipboard.osc52_sent(), b"\x1b]52;c;eA==\x07");
+        assert!(matches!(clipboard.copy_and_leave("12345678"), CopyResult::OscTooLarge));
+    }
+
+    /// The helper has copied the text if it is still running a moment after
+    /// it got it, or has ended well: something else took the copy over. One
+    /// that failed, was killed, went before it read the text or never
+    /// started has not. Stood in for by a shell, so no clipboard is touched.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_helper_that_fails_at_once_copied_nothing() {
+        let dir = tempdir().unwrap();
+        let out = dir.path().join("out.txt");
+        let shell = |script: &str| {
+            let mut command = Command::new("sh");
+            command.arg("-c").arg(script);
+            command
+        };
+        // `wait` is short for the one that stays and long for those that end,
+        // so a slow machine changes nothing.
+        let (short, long) = (Duration::from_millis(50), Duration::from_secs(20));
+        let holds = format!("cat > {}; exec sleep 2", out.to_string_lossy());
+        assert!(held_by(shell(&holds), "a\nb", short));
+        let began = Instant::now();
+        while std::fs::read_to_string(&out).unwrap_or_default() != "a\nb" {
+            assert!(began.elapsed() < long, "the helper never got the text");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        assert!(held_by(shell("cat > /dev/null; exit 0"), "a", long));
+        assert!(!held_by(shell("cat > /dev/null; exit 1"), "a", long));
+        assert!(!held_by(shell("cat > /dev/null; kill -9 $$"), "a", long));
+        // Gone before it read a text too large for the pipe, however it ended.
+        for script in ["exit 0", "exit 1"] {
+            assert!(!held_by(shell(script), &"x".repeat(4 * 1024 * 1024), long));
+        }
+        assert!(!held_by(Command::new(dir.path().join("gone")), "a", long));
+    }
+
+    /// A helper that held the text and ends later, as when the next copy
+    /// takes over, is gone whole: no zombie stays while postui runs.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_helper_that_ends_later_is_reaped() {
+        let dir = tempdir().unwrap();
+        let out = dir.path().join("pid.txt");
+        let mut helper = Command::new("sh");
+        let script = format!("echo $$ > {}; cat > /dev/null; exec sleep 0.5", out.display());
+        helper.arg("-c").arg(script);
+        assert!(held_by(helper, "a", Duration::from_millis(50)));
+        let began = Instant::now();
+        let gone = || {
+            let pid = std::fs::read_to_string(&out).unwrap_or_default();
+            !pid.trim().is_empty() && !std::path::Path::new("/proc").join(pid.trim()).exists()
+        };
+        while !gone() {
+            assert!(began.elapsed() < Duration::from_secs(20), "the helper is still there");
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     #[test]

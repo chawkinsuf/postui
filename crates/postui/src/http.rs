@@ -208,6 +208,27 @@ pub struct RawResponse {
     pub content_type: Option<String>,
 }
 
+/// The response as the UI has it: its body and header values decoded.
+impl From<RawResponse> for ResponseData {
+    fn from(raw: RawResponse) -> ResponseData {
+        let size = raw.bytes.len();
+        // Valid UTF-8 (the usual case) keeps the buffer; only a bad body copies.
+        let body = String::from_utf8(raw.bytes)
+            .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+        ResponseData {
+            status: raw.status,
+            url: raw.url,
+            headers: raw.headers.into_iter().map(|(n, v)| (n, header_text(&v))).collect(),
+            sent_headers: raw.sent_headers,
+            body: Arc::new(body),
+            ttfb: raw.ttfb,
+            elapsed: raw.elapsed,
+            size,
+            content_type: raw.content_type,
+        }
+    }
+}
+
 /// How a send ended without a whole response.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Failure {
@@ -263,22 +284,7 @@ fn sendable(url: &reqwest::Url) -> bool {
 /// Never panics: header/method construction errors and transport errors
 /// alike come back as `Err(String)`.
 pub async fn send(client: &reqwest::Client, req: &PreparedRequest) -> Result<ResponseData, String> {
-    let raw = send_raw(client, req).await.map_err(|e| e.message)?;
-    let size = raw.bytes.len();
-    // Valid UTF-8 (the usual case) keeps the buffer; only a bad body copies.
-    let body = String::from_utf8(raw.bytes)
-        .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
-    Ok(ResponseData {
-        status: raw.status,
-        url: raw.url,
-        headers: raw.headers.into_iter().map(|(n, v)| (n, header_text(&v))).collect(),
-        sent_headers: raw.sent_headers,
-        body: Arc::new(body),
-        ttfb: raw.ttfb,
-        elapsed: raw.elapsed,
-        size,
-        content_type: raw.content_type,
-    })
+    send_raw(client, req).await.map(ResponseData::from).map_err(|e| e.message)
 }
 
 /// [`send`] without the decode: the body comes back as the raw bytes.

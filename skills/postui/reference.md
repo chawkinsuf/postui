@@ -300,7 +300,7 @@ shows the request filled in.
 ## A compare run
 
 ```
-postui suite [<slug>... | --space S]
+postui suite [<name>...] [--space S]
              [--env E] [--against E] [--compare exact|shape]
              [--details none|summary|list|diff] [--details-limit N]
              [--select SELECTOR=OPTION]... [--select-a …]... [--select-b …]...
@@ -317,10 +317,11 @@ postui suite [<slug>... | --space S]
   given once a side: `--select region=east --select-a region=west` is an
   error. A one-side flag needs `--against` or `--compare`. Without flags,
   each side has the user's saved selections for its environment.
-- With slugs, only those requests are sent, each once and in sidebar order;
-  everything else is as in a full run. The heading says `requests (named)`
-  in place of the space, and the JSON has `"named": true`. A slug that isn't
-  in the project sends nothing and exits 2. No slug at all is a full run, so
+- With names (requests, folders or spaces, as in any `suite`), only what they
+  name is sent, each request once and in sidebar order; everything else is as
+  in a full run. The heading says `requests (named)` in place of the space,
+  and the JSON has `"named": true`. A name that matches nothing, or more than
+  one thing, sends nothing and exits 2. No name at all is a full run, so
   don't build the list in a script that may come out empty.
 - `-j N` is N at once on each side, and neither side waits for the other.
 - Every request is sent twice, once a side: a request that creates, changes
@@ -433,7 +434,9 @@ postui suite [<slug>... | --space S]
 
   A result's `sides`, side A first, each hold that side's URL, status,
   times, size, error and checks as an ordinary suite result does, and
-  whether that side passed. `match` is `null` when a side had no response.
+  whether that side passed. An ordinary result's `error_body` isn't there: a
+  compare run shows no error bodies and refuses `--error-lines`. `match` is
+  `null` when a side had no response.
   Each difference has `kind` (`status`, `header`, `body`, `shape` or
   `skip`), `at` (the header name, the body path, `line N` for text, the
   skip entry, or `null`), `a` and `b` (the two values as short text,

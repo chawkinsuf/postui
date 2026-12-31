@@ -729,6 +729,7 @@ mod tests {
             error: None,
             failure: None,
             checks: Vec::new(),
+            error_text: None,
         }
     }
 
@@ -2059,9 +2060,9 @@ mod tests {
     #[test]
     fn cells_start_in_one_column_at_every_depth() {
         let lines = [
-            Line::Space { name: "a space with a long name".into() },
+            Line::Space { slug: "main".into(), name: "a space with a long name".into() },
             request_at(1, "Health"),
-            Line::Folder { depth: 1, name: "accounts".into() },
+            Line::Folder { depth: 1, path: "main/accounts".into(), name: "accounts".into() },
             request_at(2, "Get user"),
             request_at(3, "x"),
         ];
@@ -2266,9 +2267,11 @@ mod tests {
     fn space_and_folder_lines() {
         let now = Instant::now();
         let both = Layout::whole(0, Speed::Both);
-        let space = row(&Line::Space { name: "main".into() }, None, None, false, both, now, 0);
+        let line = Line::Space { slug: "main".into(), name: "main".into() };
+        let space = row(&line, None, None, false, both, now, 0);
         assert_eq!(text(&space), "main");
-        let folder = Line::Folder { depth: 1, name: "accounts".into() };
+        let folder =
+            Line::Folder { depth: 1, path: "main/accounts".into(), name: "accounts".into() };
         assert_eq!(text(&row(&folder, None, None, false, both, now, 0)), "  accounts/");
     }
 }

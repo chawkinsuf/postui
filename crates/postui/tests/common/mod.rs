@@ -148,7 +148,8 @@ pub fn tree(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
 /// `ok\xff\xfe`; `/ndjson` 200 two NDJSON lines `{"part":…}`; `/sse` 200
 /// the same two values as server-sent events, then `data: [DONE]`; `/hang`
 /// never answers; `/slow` 200, empty, after 300 ms, counting how many are
-/// in progress at once; anything else 200, empty.
+/// in progress at once; `/boom` 500 `{"error": "boom"}` over three lines;
+/// `/trace` 500 twelve lines, `line 1` on; anything else 200, empty.
 pub struct Server {
     port: u16,
     seen: Arc<Mutex<Vec<String>>>,
@@ -257,6 +258,15 @@ fn serve(
             b"event: delta\ndata: {\"part\":\"he\"}\n\ndata: {\"part\":\"llo\"}\n\ndata: [DONE]\n\n"
                 .to_vec(),
         ),
+        "/boom" => (
+            "500 Internal Server Error",
+            "content-type: application/json\r\n".into(),
+            b"{\n  \"error\": \"boom\"\n}\n".to_vec(),
+        ),
+        "/trace" => {
+            let lines: String = (1..=12).map(|n| format!("line {n}\n")).collect();
+            ("500 Internal Server Error", String::new(), lines.into_bytes())
+        }
         "/hang" => {
             held.lock().unwrap().push(stream);
             return;

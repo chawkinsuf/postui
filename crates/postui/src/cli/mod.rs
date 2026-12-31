@@ -9,6 +9,7 @@ mod check;
 mod checks;
 mod edit;
 pub mod mask;
+mod names;
 pub mod out;
 mod read;
 mod run;
@@ -16,10 +17,13 @@ mod skill;
 mod suite;
 pub mod target;
 
+use crate::app::start_at::StartAt;
 use mask::Mask;
 use postui_core::compare::Strictness;
 use std::ffi::{OsStr, OsString};
+use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -78,8 +82,9 @@ pub enum Command {
     },
     Suite {
         g: Global,
-        /// `--space`, the requests named, or neither: all of them.
-        which: Which,
+        /// `--space` and the names: with neither, every request. Boxed, as
+        /// `compare` is, for clippy's `large_enum_variant`.
+        which: Box<Which>,
         /// Side A's, in a compare run.
         opts: RunOpts,
         /// `--against`/`--compare`: a compare run, its side B and what its
@@ -92,6 +97,9 @@ pub enum Command {
         jobs: usize,
         /// `--plain`: the plain text even at a terminal.
         plain: bool,
+        /// `--error-lines`: how many lines of an error body go under a
+        /// failed row, 0 for all of them; `None` when not given.
+        error_lines: Option<usize>,
         /// `-i/--interactive`: pick the environment, space, selector options
         /// and jobs first.
         interactive: bool,
@@ -206,12 +214,13 @@ const REQUESTS_USAGE: &str = concat!(
     "\
 usage: postui requests [-p <dir|name>] [--space <space>] [--json]
 
-The project's requests in sidebar order: each one's slug, method, URL as
-written, name, and file (relative to the root).
+The project's requests as the sidebar groups them: spaces, folders and
+requests, each with what to type for it on the right. --json has each
+one's slug, method, URL as written, name and file.
 
 ",
     project_flag!(),
-    "  --space <space>           only this space's requests
+    "  --space <space>           only this space's requests, by slug or name
 ",
     json_flag!()
 );
@@ -272,7 +281,8 @@ Sends one request and prints the response body, as curl does, but as text
 (-o writes its exact bytes, or with a filter the text, masked); -i adds the
 status and headers, -v the whole
 run. A status of 400 or more, a failed check, errors and warnings go to
-stderr. <request> is a slug as `postui requests` lists it. The request's
+stderr. <request> is a request's path as `postui requests` lists it, or its
+display name; a name that matches more than one is an error. The request's
 [checks] (status, time limits, jq filters) are evaluated; a status check
 replaces the 400 rule. Nothing is written to the project. Each secret's
 exact value is masked in everything printed; a value the server or a jq
@@ -311,7 +321,7 @@ fails.
 
 const SUITE_USAGE: &str = concat!(
     "\
-usage: postui suite [<request>... | --space <space>]
+usage: postui suite [<name>...] [--space <space>]
                     [-p <dir|name>] [--env <env>]
                     [--against <env>] [--compare exact|shape]
                     [--details none|summary|list|diff] [--details-limit <n>]
@@ -319,20 +329,31 @@ usage: postui suite [<request>... | --space <space>]
                     [--select-a …]... [--select-b …]...
                     [--var-a …]... [--var-b …]...
                     [--speed factor|diff|both|none]
-                    [-j <n>] [-i] [--plain]
+                    [-j <n>] [-i] [--plain] [--error-lines <n>]
                     [-o <file>] [--timeout <secs>] [--show-secrets] [--json]
 
-Sends every request of the project (of one space, or only the ones named) in
+Sends every request of the project (of one space, or only what is named) in
 sidebar order, one at a time unless --jobs asks for more, and prints each
 one's status and time, then the summed times of those that passed, the
-counts, and how long the run took. <request> is a slug as `postui requests`
-lists it; one named twice is sent once, and when one isn't in the project
-nothing is sent. A request that can't be read or prepared is reported
-and the suite goes on. A request fails on a status of 400 or more, or on its
-[checks] (status, time limits, jq filters; a status check replaces the 400
-rule). Nothing is written to the project, except that -i keeps its picks
-for the next -i. Each secret's exact value is masked in everything printed;
-a value the server transforms is not. Exits 1 when any request failed.
+counts, and how long the run took.
+
+<name> is a request, a folder or a space, by its path as `postui requests`
+lists it (a folder's can end in /) or by its display name. A folder sends
+every request in it and in its folders. A request named twice is sent once.
+When a name matches nothing, or more than one thing, nothing is sent.
+
+A request that can't be read or prepared is reported and the suite goes on.
+A request fails on a status of 400 or more, or on its [checks] (status, time
+limits, jq filters; a status check replaces the 400 rule). When its status is
+what failed, the start of the response body is under it. Nothing is written
+to the project, except that -i keeps its picks for the next -i. Each
+secret's exact value is masked in everything printed; a value the server
+transforms is not. Exits 1 when any request failed.
+
+At a terminal a run with failures ends with keys to look at them, copy them
+or send them again, and waits for one; the status is 0 once nothing fails.
+The results can open a request in postui, which then saves the environment
+and options the run used as its own. --plain and --json never wait.
 
 With --against or --compare it is a compare run: every request is sent on
 two sides, A (--env) and B (--against, else A's environment), and fails
@@ -345,7 +366,8 @@ failed again, name them:
 
 ",
     project_flag!(),
-    "  --space <space>           only this space's requests
+    "  --space <space>           only this space's requests, by slug or name; a
+                            <name> is looked up in it
   --env <env>               the environment, by slug or name (default: the
                             one postui has open, else the first)
   --select <sel>=<opt>      pick an option of a selector for this run only;
@@ -389,10 +411,16 @@ failed again, name them:
                             and options for each side and a row for
                             --details. It starts from what the last -i run
                             used, kept in .postui/suite.toml; an option
-                            given here wins over that, and requests named
-                            here are the ones sent. The run then starts with
+                            given here wins over that, and what is named
+                            here is what is sent. The run then starts with
                             the command that does the same again without -i
-  --plain                   plain text even at a terminal
+  --plain                   plain text even at a terminal, and no keys after
+                            a run with failures
+  --error-lines <n>         how many lines of the response body to show under
+                            a request whose status failed (default: 3 at a
+                            terminal; in plain text 10, and at most 1,000
+                            characters); 0: all of it. --json ignores it, and
+                            a compare run doesn't take it
   -o, --output <file>       also write the report to <file>: the plain text,
                             or the JSON with --json
   --timeout <secs>          give up on a request if its response hasn't
@@ -532,9 +560,9 @@ struct Spec {
 enum Positional {
     /// `init`'s directory (`~` expands).
     Dir,
-    /// `run`'s request slug.
+    /// `run`'s request, by path or display name.
     Request,
-    /// `suite`'s request slugs, as many as given.
+    /// `suite`'s requests, folders and spaces, as many as given.
     Requests,
     /// `vars`' variable or selector name.
     Name,
@@ -562,7 +590,7 @@ const SPECS: [Spec; 13] = [
     Spec { name: "run",      flags: &["--project", "--json", "--env", "--select", "--var", "--show-secrets", "--timeout", "--jq", "--view", "--output", "--dry-run", "--include", "--verbose"], positional: Some(Positional::Request), usage: RUN_USAGE },
     Spec { name: "suite",    flags: &["--project", "--json", "--space", "--env", "--select", "--var", "--show-secrets", "--timeout", "--output", "--jobs", "--interactive", "--plain",
                                       "--against", "--compare", "--select-a", "--select-b", "--var-a", "--var-b", "--speed", "--details",
-                                      "--details-limit"],                                                                                                                                       positional: Some(Positional::Requests), usage: SUITE_USAGE },
+                                      "--details-limit", "--error-lines"],                                                                                                                      positional: Some(Positional::Requests), usage: SUITE_USAGE },
     Spec { name: "edit begin",  flags: &["--project", "--json", "--note"],                                                                                                                      positional: None,                      usage: EDIT_BEGIN_USAGE },
     Spec { name: "edit end",    flags: &["--project", "--json", "--force"],                                                                                                                     positional: None,                      usage: EDIT_END_USAGE },
     Spec { name: "edit status", flags: &["--project", "--json"],                                                                                                                                positional: None,                      usage: EDIT_STATUS_USAGE },
@@ -660,10 +688,7 @@ pub fn parse(args: &[OsString]) -> Result<Parsed, String> {
             g,
             env: options.env,
             show_secrets: options.show_secrets,
-            name: match options.positional.first() {
-                Some(name) => Some(name.to_str().ok_or("the name is not UTF-8")?.to_string()),
-                None => None,
-            },
+            name: options.positional.first().map(|name| utf8(name)).transpose()?,
         },
         "check" => Command::Check { g, env: options.env },
         "init" => Command::Init {
@@ -673,17 +698,16 @@ pub fn parse(args: &[OsString]) -> Result<Parsed, String> {
         },
         "suite" => Command::Suite {
             g,
-            which: match (options.space, options.positional.as_slice()) {
-                (Some(_), [_, ..]) => {
-                    return Err("--space and request names both pick what to send; give one".into());
-                }
-                (Some(space), []) => Which::Space(space),
-                (None, []) => Which::All,
-                (None, names) => {
-                    Which::Named(names.iter().map(|name| slug(name)).collect::<Result<_, _>>()?)
-                }
-            },
+            which: Box::new(Which {
+                space: options.space,
+                names: options
+                    .positional
+                    .iter()
+                    .map(|name| utf8(name))
+                    .collect::<Result<_, _>>()?,
+            }),
             opts,
+            error_lines: error_lines(options.error_lines.as_deref(), compare.is_some())?,
             compare,
             output: options.output.map(PathBuf::from),
             jobs: jobs(options.jobs.as_deref())?,
@@ -711,7 +735,7 @@ pub fn parse(args: &[OsString]) -> Result<Parsed, String> {
         }
         "skill show" => Command::SkillShow,
         _ => {
-            let request = slug(&positional("request")?)?;
+            let request = utf8(&positional("request")?)?;
             let output = options.output.map(PathBuf::from);
             if options.dry_run && output.is_some() {
                 return Err("-o needs a send; it can't go with --dry-run".into());
@@ -744,9 +768,9 @@ pub fn parse(args: &[OsString]) -> Result<Parsed, String> {
     }))
 }
 
-/// A request's slug as `run` and `suite` take it.
-fn slug(given: &OsStr) -> Result<String, String> {
-    given.to_str().map(str::to_string).ok_or("the request's slug is not UTF-8".to_string())
+/// A name as `run`, `suite` and `vars` take it.
+fn utf8(name: &OsStr) -> Result<String, String> {
+    name.to_str().map(str::to_string).ok_or("the name is not UTF-8".to_string())
 }
 
 /// The options `run` and `suite` share, with `--timeout` read: whole
@@ -883,6 +907,19 @@ fn jobs(given: Option<&str>) -> Result<usize, String> {
     }
 }
 
+/// `--error-lines`, read: a whole number, `None` when not given. A `compare`
+/// run shows no error bodies, so there it is a mistake (triage spec E7).
+fn error_lines(given: Option<&str>, compare: bool) -> Result<Option<usize>, String> {
+    let Some(n) = given else { return Ok(None) };
+    if compare {
+        let wrong = "--error-lines is for a run of one side; a compare run has --details";
+        return Err(wrong.into());
+    }
+    n.parse().map(Some).map_err(|_| {
+        format!("--error-lines takes a whole number, 0 for the whole error, not '{n}'")
+    })
+}
+
 /// Every option a command line can carry, before the command picks its own.
 #[derive(Default)]
 struct Options {
@@ -922,6 +959,7 @@ struct Options {
     user: bool,
     into_project: bool,
     jobs: Option<String>,
+    error_lines: Option<String>,
     plain: bool,
     interactive: bool,
 }
@@ -968,7 +1006,7 @@ fn scan(spec: &Spec, args: &[&OsString]) -> Result<Options, String> {
         if !spec.flags.contains(&flag) {
             return Err(format!("unknown option '{text}'"));
         }
-        // A name only after `=`, so the request slug after a bare `--view`
+        // A name only after `=`, so the request after a bare `--view`
         // is never read as one (as `--keydump[=BITS]`).
         if flag == "--view" {
             if o.view.is_some() {
@@ -1068,6 +1106,7 @@ fn scan(spec: &Spec, args: &[&OsString]) -> Result<Options, String> {
             "--timeout" => &mut o.timeout,
             "--note" => &mut o.note,
             "--jobs" => &mut o.jobs,
+            "--error-lines" => &mut o.error_lines,
             _ => &mut o.name,
         };
         if slot.is_some() {
@@ -1078,10 +1117,36 @@ fn scan(spec: &Spec, args: &[&OsString]) -> Result<Options, String> {
     Ok(o)
 }
 
+/// Runs the app until the user quits it, on a terminal nothing else is
+/// using, and gives the terminal back.
+pub type OpenApp = fn(StartAt) -> Pin<Box<dyn Future<Output = Result<(), AppError>>>>;
+
+/// Why the app is over without the user quitting it.
+#[derive(Debug)]
+pub enum AppError {
+    /// It never showed.
+    NotOpened(anyhow::Error),
+    /// It ran, and an error ended it.
+    Stopped(anyhow::Error),
+}
+
+impl AppError {
+    pub fn into_cause(self) -> anyhow::Error {
+        match self {
+            AppError::NotOpened(e) | AppError::Stopped(e) => e,
+        }
+    }
+}
+
+/// What a command needs of the program it runs in.
+pub struct Host {
+    pub open_app: OpenApp,
+}
+
 /// Runs `cmd`, printing its report (or the error envelope), and gives the
 /// status to exit with: 0 on success, 1 when `check` finds an error or a
 /// `run` fails, 2 on an error.
-pub async fn run(cmd: Command) -> ExitCode {
+pub async fn run(cmd: Command, host: Host) -> ExitCode {
     match cmd {
         Command::Projects { json } => finish(read::projects(), json, read::ProjectsReport::text),
         Command::Show(g) => finish(read::show(&g), g.json, read::ShowReport::text),
@@ -1111,7 +1176,18 @@ pub async fn run(cmd: Command) -> ExitCode {
                 Err(e) => out::fail(&e, g.json),
             }
         }
-        Command::Suite { g, which, opts, compare, output, jobs, plain, interactive, typed } => {
+        Command::Suite {
+            g,
+            which,
+            opts,
+            compare,
+            output,
+            jobs,
+            plain,
+            error_lines,
+            interactive,
+            typed,
+        } => {
             use std::io::IsTerminal;
             // Lossy: a value that isn't UTF-8 is still set, and isn't `dumb`.
             let env = |name: &str| std::env::var_os(name).map(|v| v.to_string_lossy().into_owned());
@@ -1137,7 +1213,7 @@ pub async fn run(cmd: Command) -> ExitCode {
                     Err(e) => return out::fail(&e, g.json),
                 }
             } else {
-                (which, opts, jobs, compare)
+                (*which, opts, jobs, compare)
             };
             let mode = suite::mode(g.json, plain, stdout_tty, term.as_deref(), no_color.as_deref());
             if interactive {
@@ -1150,6 +1226,7 @@ pub async fn run(cmd: Command) -> ExitCode {
                     jobs,
                     output,
                     plain,
+                    error_lines,
                 };
                 print_rerun(&rerun);
             }
@@ -1168,13 +1245,19 @@ pub async fn run(cmd: Command) -> ExitCode {
                 };
             }
             if let suite::Mode::Live { color } = mode {
-                return live_suite(&g, &which, &opts, output.as_deref(), jobs, color).await;
+                let output = output.as_deref();
+                return live_suite(&g, &which, &opts, output, jobs, error_lines, color, &host)
+                    .await;
             }
             // JSON, or the plain text: printed once at the end, as before
             // the live view (spec 2026-11-13 §4).
-            let watch = &mut suite::Quiet;
-            match suite::suite(&g, &which, &opts, jobs, watch, std::future::pending()).await {
-                Ok((report, mask)) => print_report(report, &mask, g.json, output.as_deref()),
+            let (watch, cancel) = (&mut suite::Quiet, std::future::pending());
+            let keep = suite::Keep::Nothing;
+            match suite::suite(&g, &which, &opts, jobs, keep, watch, cancel).await {
+                Ok(suite::Finished { mut report, mask, .. }) => {
+                    report.set_error_lines(error_lines);
+                    print_report(report, &mask, g.json, output.as_deref())
+                }
                 Err(e) => out::fail(&e, g.json),
             }
         }
@@ -1256,24 +1339,41 @@ fn print_report<R: suite::Reported>(
 /// `postui suite` at a terminal: the live view on stdout while the run goes,
 /// Ctrl+C cancelling it, and `-o` given the plain text once it is over (spec
 /// 2026-11-13 §4, §5). An error before the run starts is printed as any
-/// command's; the view has printed nothing by then.
+/// command's; the view has printed nothing by then. After a run with
+/// failures come the keys for them, when stdin is a terminal too, and the
+/// status is theirs (triage spec 2026-12-30 K1, K5).
+#[allow(clippy::too_many_arguments)]
 async fn live_suite(
     g: &Global,
     which: &Which,
     opts: &RunOpts,
     output: Option<&std::path::Path>,
     jobs: usize,
+    error_lines: Option<usize>,
     color: bool,
+    host: &Host,
 ) -> ExitCode {
-    let mut live = suite::Live::new(std::io::stdout(), color, terminal_size());
+    let mut live = suite::Live::new(std::io::stdout(), color, terminal_size(), error_lines);
     let cancel = ctrl_c_cancels().await;
-    let (mut report, mask) = match suite::suite(g, which, opts, jobs, &mut live, cancel).await {
+    let stdin_tty = std::io::IsTerminal::is_terminal(&std::io::stdin());
+    let keep = suite::keeps(stdin_tty);
+    let run = suite::suite(g, which, opts, jobs, keep, &mut live, cancel).await;
+    let mut done = match run {
         Ok(done) => done,
         Err(e) => return out::fail(&e, g.json),
     };
-    let note = live_output(&mut report, &mask, output);
-    live.finish(&report, note);
-    live_status(&report)
+    done.report.set_error_lines(error_lines);
+    let note = live_output(&mut done.report, &done.mask, output);
+    live.finish(&done.report, note);
+    // It holds every result, error bodies and all, and the keys can show for
+    // as long as the user likes.
+    drop(live);
+    if !suite::follows(stdin_tty, &done.report) {
+        return live_status(&done.report);
+    }
+    let (settings, opts) = (done.settings.clone(), opts.clone());
+    let again = suite::Again { settings, opts, jobs, error_lines, color };
+    suite::follow(done, again, host).await
 }
 
 /// `postui suite` comparing two sides at a terminal: the compare live view
@@ -1304,7 +1404,13 @@ async fn live_compare(
 /// The terminal's (columns, rows), read when the live view redraws; 80×24
 /// if the terminal can't say: the size of the view, not the run.
 fn terminal_size() -> Box<dyn Fn() -> (u16, u16)> {
-    Box::new(|| crossterm::terminal::size().unwrap_or((80, 24)))
+    Box::new(|| known_size(crossterm::terminal::size()))
+}
+
+/// `size`, or 80×24 when it isn't known: a pseudo-terminal nobody has sized
+/// gives 0 columns or rows.
+fn known_size(size: std::io::Result<(u16, u16)>) -> (u16, u16) {
+    size.ok().filter(|&(cols, rows)| cols > 0 && rows > 0).unwrap_or((80, 24))
 }
 
 /// What cancels a live run: Ctrl+C (spec 2026-11-13 §5.4). Polled once
@@ -1655,25 +1761,31 @@ mod tests {
         assert_eq!(run_parts(&["run", "a", "-i"]).2, Shown::Include);
     }
 
-    /// Task #366: `suite` takes any number of request names, anywhere on the
-    /// line, or `--space`, not both.
+    /// Task #366, triage spec N2: `suite` takes any number of names, anywhere
+    /// on the line, with `--space` or without.
     #[test]
-    fn suite_takes_request_names_or_a_space() {
+    fn suite_takes_names_and_a_space() {
         let which = |args: &[&str]| match command(args) {
-            Command::Suite { which, .. } => which,
+            Command::Suite { which, .. } => *which,
             other => panic!("{other:?}"),
         };
-        assert_eq!(which(&["suite"]), Which::All);
-        assert_eq!(which(&["suite", "--space", "admin"]), Which::Space("admin".into()));
+        let picks = |space: Option<&str>, names: &[&str]| Which {
+            space: space.map(str::to_string),
+            names: names.iter().map(|name| name.to_string()).collect(),
+        };
+        assert_eq!(which(&["suite"]), picks(None, &[]));
+        assert_eq!(which(&["suite", "--space", "admin"]), picks(Some("admin"), &[]));
         assert_eq!(
             which(&["suite", "main/b", "--env", "v1", "main/a", "-i", "--against", "v2"]),
-            Which::Named(vec!["main/b".into(), "main/a".into()])
+            picks(None, &["main/b", "main/a"])
+        );
+        assert_eq!(
+            which(&["suite", "users/", "--space", "main", "Get user"]),
+            picks(Some("main"), &["users/", "Get user"])
         );
         // An empty name (an unset shell variable in quotes) is a name, not
         // the whole project.
-        assert_eq!(which(&["suite", ""]), Which::Named(vec![String::new()]));
-        let both = "--space and request names both pick what to send; give one";
-        assert_eq!(parsed(&["suite", "main/a", "--space", "main"]).unwrap_err(), both);
+        assert_eq!(which(&["suite", ""]), picks(None, &[""]));
     }
 
     /// Suite last settings spec L3: `--jobs` and `--compare` come already
@@ -1835,6 +1947,34 @@ mod tests {
         }
     }
 
+    /// Triage spec E7: `--error-lines` is a whole number, not given unless
+    /// typed, and is refused with a compare run. `--json` ignores it.
+    #[test]
+    fn suite_error_lines_flag() {
+        let lines = |more: &[&str]| match command(&[&["suite"], more].concat()) {
+            Command::Suite { error_lines, .. } => error_lines,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(lines(&[]), None);
+        assert_eq!(lines(&["--error-lines", "0"]), Some(0));
+        assert_eq!(lines(&["--error-lines=12", "--json"]), Some(12));
+        assert_eq!(lines(&["-i", "--error-lines", "1"]), Some(1));
+        let err = |more: &[&str]| parsed(&[&["suite"], more].concat()).unwrap_err();
+        for n in ["x", "-1", "1.5"] {
+            assert_eq!(
+                err(&["--error-lines", n]),
+                format!("--error-lines takes a whole number, 0 for the whole error, not '{n}'")
+            );
+        }
+        assert_eq!(err(&["--error-lines"]), "--error-lines needs a value");
+        let compare = "--error-lines is for a run of one side; a compare run has --details";
+        assert_eq!(err(&["--compare", "exact", "--error-lines", "1"]), compare);
+        assert_eq!(err(&["--against", "v2", "--error-lines", "x"]), compare);
+        assert_eq!(err(&["-i", "--against", "v2", "--error-lines", "1"]), compare);
+        let run = parsed(&["run", "a", "--error-lines", "1"]).unwrap_err();
+        assert_eq!(run, "unknown option '--error-lines'");
+    }
+
     #[test]
     fn no_compare_flag_is_no_compare() {
         let (a, compare) = compare_parts(&["suite", "--env", "dev"]);
@@ -1930,6 +2070,14 @@ mod tests {
         match command(&["run", "a"]) {
             Command::Run { opts, .. } => assert_eq!(opts.timeout, Some(Duration::from_secs(30))),
             other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_terminal_without_a_size_is_80_by_24() {
+        assert_eq!(known_size(Ok((120, 50))), (120, 50));
+        for size in [Ok((0, 0)), Ok((0, 50)), Ok((120, 0)), Err(std::io::Error::other("no"))] {
+            assert_eq!(known_size(size), (80, 24));
         }
     }
 

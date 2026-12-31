@@ -1,12 +1,16 @@
 //! The command a `suite -i` run prints over its results, to run the same
-//! thing again without the form (task #359; suite last settings spec §6).
-//! It names every setting the run has, the form's rows and the flags typed
-//! beside `-i`, so it needs neither the kept picks nor the selections the
-//! app has saved; a setting at the command line's own default is left out.
-//! It is one line whatever the values hold, quoted for a POSIX shell.
+//! thing again without the form (task #359; suite last settings spec §6),
+//! and the one a copy of a run's failures ends with, to run those again
+//! (triage spec 2026-12-30 C2). It names every setting the run has, the
+//! form's rows and the flags typed, so it needs neither the kept picks nor
+//! the selections the app has saved; a setting at the command line's own
+//! default is left out. It is one line whatever the values hold, quoted for
+//! a POSIX shell.
 
 use super::compare::{self, CompareOpts, DETAILS_LIMIT, Details, Speed};
 use super::{Which, set_up};
+use crate::cli::mask::Mask;
+use crate::cli::names::Target;
 use crate::cli::run::RunOpts;
 use crate::cli::{DEFAULT_TIMEOUT, Global};
 use postui_core::compare::Strictness;
@@ -22,6 +26,9 @@ pub(in crate::cli) struct Rerun<'a> {
     pub jobs: usize,
     pub output: Option<&'a Path>,
     pub plain: bool,
+    /// `--error-lines`, when given. A compare run has no error bodies, and
+    /// refuses it.
+    pub error_lines: Option<usize>,
 }
 
 /// Whether a text is not to be printed: a `NAME=VALUE`'s value, given with
@@ -35,40 +42,52 @@ impl Rerun<'_> {
     /// is masked unless `--show-secrets`, and a `--var` can give one, so the
     /// mask of that set-up says which texts to hide.
     pub(in crate::cli) fn command(&self, program: &str) -> Option<String> {
-        let s = match self.compare {
+        self.command_hiding(program, &Mask::none())
+    }
+
+    /// [`Self::command`] for a run already made, whose mask was `ran`: it
+    /// hides what either mask does, as a secret's value may have changed
+    /// since. Each text is judged before it is quoted, which could change a
+    /// secret in it.
+    pub(super) fn command_hiding(&self, program: &str, ran: &Mask) -> Option<String> {
+        let (s, chosen) = match self.compare {
             Some(compare) => {
-                let ([a, _], _) = compare::set_up(self.g, self.which, self.opts, compare).ok()?;
-                a
+                let ([a, _], chosen) =
+                    compare::set_up(self.g, self.which, self.opts, compare).ok()?;
+                (a, chosen)
             }
-            None => set_up(self.g, self.which, self.opts).ok()?.0,
+            None => set_up(self.g, self.which, self.opts).ok()?,
         };
+        // Full slugs, which name the same things whatever is added to the
+        // project later (triage spec N8).
+        let names = chosen.targets.iter().map(Target::typed).collect();
+        let which = Which { space: chosen.space, names };
         // By declaration as well: the mask passes over a secret too short to
         // mask. Both sides read the one `variables.toml`.
         let vars = &s.project.variables().vars;
         let secret = |name: &str| vars.get(name).is_some_and(|v| v.secret);
-        Some(self.line(program, &|name, text| {
+        let mask = Mask::both(&s.mask, ran);
+        Some(self.line(program, &which, &|name, text| {
             !self.opts.show_secrets
                 && !text.is_empty()
-                && (name.is_some_and(secret) || s.mask.apply(text) != text)
+                && (name.is_some_and(secret) || mask.apply(text) != text)
         }))
     }
 
-    /// The command with the texts `hide` picks out left to the shell
-    /// ([`Words::text`]).
-    fn line(&self, program: &str, hide: Hide) -> String {
+    /// The command, naming what `which` does, with the texts `hide` picks
+    /// out left to the shell ([`Words::text`]).
+    fn line(&self, program: &str, which: &Which, hide: Hide) -> String {
         let mut words = Words { words: Vec::new(), variables: Vec::new(), hide };
         let program = words.text(None, program, "program");
         words.words.extend([program, "suite".to_string()]);
-        if let Which::Named(names) = self.which {
-            for name in names {
-                let name = words.text(None, name, "request");
-                words.words.push(name);
-            }
+        for name in &which.names {
+            let name = words.text(None, name, "request");
+            words.words.push(name);
         }
         if let Some(project) = &self.g.project {
             words.value("-p", project, "project");
         }
-        if let Some(space) = self.which.space() {
+        if let Some(space) = &which.space {
             words.value("--space", space, "space");
         }
         if let Some(env) = &self.opts.env {
@@ -114,6 +133,9 @@ impl Rerun<'_> {
         let limit = self.compare.filter(|c| c.details.limited()).map(|c| c.details_limit);
         if let Some(limit) = limit.filter(|n| *n != DETAILS_LIMIT) {
             words.plain("--details-limit", &limit.to_string());
+        }
+        if let Some(lines) = self.error_lines.filter(|_| self.compare.is_none()) {
+            words.plain("--error-lines", &lines.to_string());
         }
         if a.timeout != Some(DEFAULT_TIMEOUT) {
             words.plain("--timeout", &a.timeout.map_or(0, |t| t.as_secs()).to_string());
@@ -257,7 +279,19 @@ mod tests {
 
     /// The line for `command`'s settings, with `hide`.
     fn line_of(command: &Command, hide: Hide) -> String {
-        let Command::Suite { g, which, opts, compare, output, jobs, plain, .. } = command else {
+        let Command::Suite {
+            g,
+            which,
+            opts,
+            compare,
+            output,
+            jobs,
+            plain,
+            error_lines,
+            interactive: _,
+            typed: _,
+        } = command
+        else {
             panic!("{command:?}")
         };
         let rerun = Rerun {
@@ -268,8 +302,9 @@ mod tests {
             jobs: *jobs,
             output: output.as_deref(),
             plain: *plain,
+            error_lines: *error_lines,
         };
-        rerun.line("postui", hide)
+        rerun.line("postui", which, hide)
     }
 
     fn line(args: &[&str]) -> String {
@@ -280,7 +315,9 @@ mod tests {
     /// reads (`typed`, `against`, `selects_b`, `interactive`), the picks and
     /// variables in any order.
     fn settings(command: &Command) -> String {
-        let Command::Suite { g, which, opts, compare, output, jobs, plain, .. } = command else {
+        let Command::Suite { g, which, opts, compare, output, jobs, plain, error_lines, .. } =
+            command
+        else {
             panic!("{command:?}")
         };
         let sorted = |opts: &RunOpts| {
@@ -295,7 +332,7 @@ mod tests {
             let limit = c.details.limited().then_some(c.details_limit);
             (c.strictness, sorted(&c.b), names, c.speed, c.details, limit)
         });
-        format!("{:#?}", (g, which, sorted(opts), compare, output, jobs, plain))
+        format!("{:#?}", (g, which, sorted(opts), compare, output, jobs, plain, error_lines))
     }
 
     /// Each command line's own run, whatever it was typed as, is the run
@@ -310,7 +347,10 @@ mod tests {
             &["--var", "s=`id` \"$(id)\" \\ !x #y ; {a,b} <z> | w", "--var", "n=名前"],
             &["--timeout", "0", "--plain", "--show-secrets", "-o", "out dir/r.txt"],
             &["--timeout", "5", "--json"],
+            &["-i", "--error-lines", "0", "--env", "dev"],
+            &["--error-lines", "3"],
             &["main/b", "main/users/get", "main/b", "--env", "dev"],
+            &["--space", "Back office", "Get invoice", "users/", "--env", "dev"],
             &["main/b", "--env", "v1", "--against", "v2", "--jobs", "2"],
             &["--env", "v1", "--against", "v2"],
             &["--env", "v1", "--against", "v1"],
@@ -389,6 +429,19 @@ mod tests {
             "postui suite --compare exact --details diff --details-limit 0"
         );
         assert_eq!(limit("summary", "5"), "postui suite --compare exact");
+        assert_eq!(line(&["-i", "--error-lines", "3"]), "postui suite --error-lines 3");
+    }
+
+    /// Triage spec E7: `--error-lines` typed beside `-i` is left out when the
+    /// form turned the run into a compare run, which refuses it.
+    #[test]
+    fn a_compare_runs_line_has_no_error_lines() {
+        let typed = command(&["--compare", "exact"]);
+        let Command::Suite { g, which, opts, compare, .. } = &typed else { panic!() };
+        let (compare, jobs, output, plain) = (compare.as_deref(), 1, None, false);
+        let rerun = Rerun { g, which, opts, compare, jobs, output, plain, error_lines: Some(5) };
+        let line = rerun.line("postui", which, &|_, _| false);
+        assert_eq!(line, "postui suite --compare exact");
     }
 
     /// A value with a newline, an escape or another control character stays
@@ -517,8 +570,9 @@ mod tests {
             jobs: *jobs,
             output: output.as_deref(),
             plain: *plain,
+            error_lines: None,
         };
-        let line = rerun.line("/s3/postui", &|_, text| text.contains("s3"));
+        let line = rerun.line("/s3/postui", which, &|_, text| text.contains("s3"));
         assert!(!line.contains("s3"), "{line}");
         let vars = [
             ("postui_program", "/s3/postui"),
@@ -557,12 +611,13 @@ mod tests {
             let Command::Suite { g, opts, compare, .. } = command(&args) else { panic!() };
             let rerun = Rerun {
                 g: &g,
-                which: &Which::All,
+                which: &Which::default(),
                 opts: &opts,
                 compare: compare.as_deref(),
                 jobs: 1,
                 output: Some(Path::new("out/hunter22.txt")),
                 plain: false,
+                error_lines: None,
             };
             rerun.command("postui").unwrap()
         };
@@ -576,6 +631,54 @@ mod tests {
         let ends = "--var pin=12 --var auth='Bearer hunter22' --output out/hunter22.txt \
                     --show-secrets";
         assert!(line.ends_with(ends), "{line}");
+    }
+
+    /// Triage spec N8: what was named is on the line by its full slug, a
+    /// folder with its `/` and the space by its slug, in an ordinary run and
+    /// a compare run.
+    #[test]
+    fn the_command_names_full_slugs() {
+        let dir = tempfile::tempdir().unwrap();
+        let put = |rel: &str, text: &str| {
+            let path = dir.path().join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        put(
+            "project.toml",
+            "spaces = [\"main\", \"admin\"]\n\n[space.admin]\nname = \"Back office\"\n",
+        );
+        put("variables.toml", "");
+        for space in ["main", "admin"] {
+            let get = "name = \"Get user\"\nmethod = \"GET\"\nurl = \"http://x\"\n";
+            put(&format!("requests/{space}/users/get.toml"), get);
+        }
+        let root = dir.path().to_str().unwrap();
+        let shown = |args: &[&str]| {
+            let args = [&["-p", root], args].concat();
+            let Command::Suite { g, which, opts, compare, .. } = command(&args) else { panic!() };
+            let (which, compare) = (&which, compare.as_deref());
+            let (jobs, output, plain, error_lines) = (1, None, false, None);
+            let rerun =
+                Rerun { g: &g, which, opts: &opts, compare, jobs, output, plain, error_lines };
+            rerun.command("postui").unwrap().replace(&format!(" -p {root}"), "")
+        };
+        for compare in [&[][..], &["--compare", "exact"]] {
+            let shown = |args: &[&str]| shown(&[args, compare].concat());
+            let ends = compare.iter().map(|word| format!(" {word}")).collect::<String>();
+            assert_eq!(
+                shown(&["--space", "Back office", "Get user", "users"]),
+                format!("postui suite admin/users/get admin/users/ --space admin{ends}")
+            );
+            assert_eq!(
+                shown(&["Back office", "main/users/"]),
+                format!("postui suite admin main/users/{ends}")
+            );
+            assert_eq!(
+                shown(&["--space", "back office"]),
+                format!("postui suite --space admin{ends}")
+            );
+        }
     }
 
     /// A run that can't start gives no line, whichever side or check stops
@@ -600,8 +703,9 @@ mod tests {
             let args = [&["-p", root], args].concat();
             let Command::Suite { g, which, opts, compare, .. } = command(&args) else { panic!() };
             let (which, compare) = (&which, compare.as_deref());
-            let (jobs, output, plain) = (1, None, false);
-            Rerun { g: &g, which, opts: &opts, compare, jobs, output, plain }.command("postui")
+            let (jobs, output, plain, error_lines) = (1, None, false, None);
+            Rerun { g: &g, which, opts: &opts, compare, jobs, output, plain, error_lines }
+                .command("postui")
         };
         let stopped: &[&[&str]] = &[
             &["--env", "bad"],

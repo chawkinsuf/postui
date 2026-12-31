@@ -6,6 +6,7 @@
 
 use super::super::checks::{ShownCheck, failure_lines, status_check, total_failed};
 use super::super::out::count;
+use super::excerpt::wrapped;
 use super::outline::Line;
 use super::{Plan, SuiteResult};
 use crate::ui::{cells, ellipsize_start, graphemes, take_cells};
@@ -49,6 +50,10 @@ impl Seg {
     /// what reaches the terminal is what [`width`] measured.
     pub(super) fn new(text: impl Into<String>, tone: Option<Tone>, shrink: u8) -> Seg {
         Seg { text: printable(&text.into()), tone, shrink }
+    }
+
+    pub(super) fn text(&self) -> &str {
+        &self.text
     }
 }
 
@@ -266,7 +271,7 @@ pub(super) fn size(bytes: usize) -> String {
 /// Display names come from a project's files: shown raw, a newline or tab
 /// would break the one-row-one-line count the redraw relies on, and an
 /// escape sequence would reach the terminal.
-pub(super) fn printable(text: &str) -> String {
+pub(in crate::cli) fn printable(text: &str) -> String {
     text.chars().map(|c| if c.is_control() { '?' } else { c }).collect()
 }
 
@@ -316,8 +321,8 @@ fn row_of(
     band: bool,
 ) -> Vec<Seg> {
     let (depth, method, name) = match line {
-        Line::Space { name } => return vec![toned(printable(name), Tone::Space)],
-        Line::Folder { depth, name } => {
+        Line::Space { name, .. } => return vec![toned(printable(name), Tone::Space)],
+        Line::Folder { depth, name, .. } => {
             let name = printable(name);
             return vec![plain("  ".repeat(*depth)), toned(format!("{name}/"), Tone::Folder)];
         }
@@ -400,15 +405,20 @@ fn row_of(
 
 /// The lines under a final row, each indented 4 more than the row (`depth`
 /// levels in): a `!` row's message after its first line, or a sent row's
-/// `check failed:` lines.
-pub(super) fn under(state: &RowState, depth: usize) -> Vec<Seg> {
+/// `check failed:` lines and then what the server said, on `error_lines`
+/// rows at most (0: all) of a terminal `cols` wide.
+pub(super) fn under(state: &RowState, depth: usize, error_lines: usize, cols: usize) -> Vec<Seg> {
     let RowState::Done(r) = state else { return Vec::new() };
     let (skip, tone) = match r.status {
         None => (1, Tone::NotSent),
         Some(_) => (0, Tone::Bad),
     };
     let indent = " ".repeat(depth * 2 + 4);
-    r.under().iter().skip(skip).map(|l| seg(format!("{indent}{l}"), Some(tone), 0)).collect()
+    let why = r.under();
+    let why = why.iter().skip(skip).map(|l| seg(format!("{indent}{l}"), Some(tone), 0));
+    let said = r.error_text.as_deref().unwrap_or_default();
+    let said = wrapped(said, error_lines, cols.saturating_sub(indent.len()));
+    why.chain(said.iter().map(|l| plain(format!("{indent}{l}")))).collect()
 }
 
 /// The total row at the foot of the list (#369), bold: the times of the
@@ -554,6 +564,7 @@ mod tests {
             error: error.map(Into::into),
             failure: None,
             checks: Vec::new(),
+            error_text: None,
         }
     }
 
@@ -646,13 +657,14 @@ mod tests {
         assert_eq!(band.iter().find(|s| s.text == "200").unwrap().tone, Some(Tone::Ok));
         let done = row(&line, &state, 4);
         assert!(paint(&done, false).ends_with("  https://dev/users/42"), "{}", paint(&done, false));
+        let segs = under(&state, 1, 3, 80);
         let lines: Vec<String> =
-            under(&state, 1).iter().map(|s| paint(std::slice::from_ref(s), false)).collect();
+            segs.iter().map(|s| paint(std::slice::from_ref(s), false)).collect();
         assert_eq!(
             lines,
             ["      check failed: .a == 1 gave false", "      check failed: .b gave \"x\""]
         );
-        assert!(under(&state, 1).iter().all(|s| s.tone == Some(Tone::Bad)));
+        assert!(segs.iter().all(|s| s.tone == Some(Tone::Bad)));
         // A row that passed keeps its URL in the band.
         let ok = RowState::Done(result(Some(200), None));
         let band = band_row(&line, Some(&ok), 4, Instant::now(), 0);
@@ -791,10 +803,16 @@ mod tests {
     fn control_characters_in_names_show_as_question_marks() {
         let odd = "a\nb\tc\u{1b}[31m";
         let shown = "a?b?c?[31m";
-        let space = line_row(&Line::Space { name: odd.into() }, None, 0, Instant::now(), 0);
+        let line = Line::Space { slug: "main".into(), name: odd.into() };
+        let space = line_row(&line, None, 0, Instant::now(), 0);
         assert_eq!(paint(&space, false), shown);
-        let folder =
-            line_row(&Line::Folder { depth: 1, name: odd.into() }, None, 0, Instant::now(), 0);
+        let folder = line_row(
+            &Line::Folder { depth: 1, path: "main/a".into(), name: odd.into() },
+            None,
+            0,
+            Instant::now(),
+            0,
+        );
         assert_eq!(paint(&folder, false), format!("  {shown}/"));
         let lines = [request(1, Some(Method::Get), odd)];
         assert_eq!(name_column(&lines), cells(shown));
@@ -882,8 +900,8 @@ mod tests {
         let r = row(&request(1, Some(Method::Get), "L"), &state, 1);
         assert!(paint(&r, false).ends_with("  a"));
         assert!(!paint(&r, false).contains('b'));
-        assert_eq!(under(&state, 1), [seg("      b", Some(Tone::NotSent), 0)]);
-        assert!(under(&RowState::Done(result(Some(200), None)), 1).is_empty());
+        assert_eq!(under(&state, 1, 3, 80), [seg("      b", Some(Tone::NotSent), 0)]);
+        assert!(under(&RowState::Done(result(Some(200), None)), 1, 3, 80).is_empty());
     }
 
     #[test]
@@ -933,10 +951,16 @@ mod tests {
 
     #[test]
     fn space_and_folder_lines() {
-        let s = line_row(&Line::Space { name: "main".into() }, None, 0, Instant::now(), 0);
+        let line = Line::Space { slug: "main".into(), name: "main".into() };
+        let s = line_row(&line, None, 0, Instant::now(), 0);
         assert_eq!(s, [toned("main", Tone::Space)]);
-        let f =
-            line_row(&Line::Folder { depth: 2, name: "users".into() }, None, 0, Instant::now(), 0);
+        let f = line_row(
+            &Line::Folder { depth: 2, path: "main/a/users".into(), name: "users".into() },
+            None,
+            0,
+            Instant::now(),
+            0,
+        );
         assert_eq!(paint(&f, false), "    users/");
         assert_eq!(f[1].tone, Some(Tone::Folder));
     }
@@ -944,7 +968,10 @@ mod tests {
     #[test]
     fn name_column_is_the_widest_name_capped() {
         let lines = [
-            Line::Space { name: "a very long space name indeed, longer than any request".into() },
+            Line::Space {
+                slug: "main".into(),
+                name: "a very long space name indeed, longer than any request".into(),
+            },
             request(1, None, "Get user"),
             request(1, None, "名前"),
         ];

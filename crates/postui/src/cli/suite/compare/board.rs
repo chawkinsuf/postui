@@ -170,7 +170,9 @@ mod tests {
     fn board(n: usize) -> CompareBoard {
         let requests = (0..n).map(request);
         CompareBoard::new(
-            std::iter::once(Line::Space { name: "main".into() }).chain(requests).collect(),
+            std::iter::once(Line::Space { slug: "main".into(), name: "main".into() })
+                .chain(requests)
+                .collect(),
         )
     }
 
@@ -186,6 +188,7 @@ mod tests {
             error: None,
             failure: None,
             checks: Vec::new(),
+            error_text: None,
         }
     }
 
@@ -263,8 +266,8 @@ mod tests {
     fn trailing_headers_are_not_more() {
         let board = CompareBoard::new(vec![
             request(0),
-            Line::Space { name: "a".into() },
-            Line::Space { name: "b".into() },
+            Line::Space { slug: "a".into(), name: "a".into() },
+            Line::Space { slug: "b".into(), name: "b".into() },
         ]);
         assert_eq!(board.band(2), (0..2, 0));
     }
