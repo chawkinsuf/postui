@@ -67,7 +67,8 @@ change the project file format.
   that matches nothing, or more than one thing, stops the run before
   anything is sent.
 - `postui run` takes a request's path inside its space or its display name,
-  as well as its full slug, and `--space` takes a space's display name as
+  as well as its full slug. It has no `--space`.
+- `--space`, on the commands that have it, takes a space's display name as
   well as its slug.
 - `postui suite` ends its table with a total row: the response times of the
   requests that passed, added up. It says `total of 5` when only five of

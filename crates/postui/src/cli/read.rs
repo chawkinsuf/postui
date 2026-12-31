@@ -1,10 +1,12 @@
 //! The read commands' reports: what each one finds, as the `Serialize`
 //! shape its JSON takes, and its text rendering, which carries the same
-//! facts with paths relative to the root it names once (R19, R20). Every
-//! project is opened read-only ([`open`]), so nothing here can write (R16).
+//! facts with paths relative to the root it names once (R19, R20). The text
+//! of `requests` is the exception: it is the sidebar's nesting, with no
+//! root, URL or file (suite triage spec 2026-12-30 L1, L2). Every project is
+//! opened read-only ([`open`]), so nothing here can write (R16).
 
 use super::out::{count, fields, rel, table};
-use super::suite::{Line, listing, nested, printable};
+use super::suite::{Line, Listed, listing, nested, printable};
 use super::{CliError, Global, names, target};
 use crate::ui::cells;
 use indexmap::IndexMap;
@@ -380,17 +382,14 @@ pub fn requests(g: &Global, space: Option<&str>) -> Result<RequestsReport, CliEr
     let root = target::resolve(g.project.as_deref())?;
     let (mut project, mut warnings) = open(&root)?;
     warnings.extend(project.listing_warning());
-    let spaces = spaces_of(&project, space)?;
-    let lines = nested(&project, &listing(&project, space)?);
+    // One listing for both, so a line's `index` is its request's place.
+    let spaces = listing(&project, space)?;
+    let lines = nested(&project, &spaces);
     let mut requests = Vec::new();
     for space in spaces {
-        for slug in displayed(&project, &space) {
-            let (name, broken) = project
-                .requests()
-                .iter()
-                .find(|l| l.slug == slug)
-                .map(|l| (l.display_name().to_string(), l.broken.clone()))
-                .unwrap_or_default();
+        for Listed { slug, name, .. } in space.requests {
+            let broken =
+                project.requests().iter().find(|l| l.slug == slug).and_then(|l| l.broken.clone());
             let parsed = match broken {
                 Some(error) => Err(error),
                 None => project.read_request(&slug).map_err(|e| e.to_string()),
@@ -399,7 +398,7 @@ pub fn requests(g: &Global, space: Option<&str>) -> Result<RequestsReport, CliEr
             requests.push(match parsed {
                 Ok(req) => ListedRequest {
                     slug,
-                    space: space.clone(),
+                    space: space.slug.clone(),
                     name: Some(name),
                     method: Some(req.method),
                     url: Some(req.url),
@@ -408,7 +407,7 @@ pub fn requests(g: &Global, space: Option<&str>) -> Result<RequestsReport, CliEr
                 },
                 Err(error) => ListedRequest {
                     slug,
-                    space: space.clone(),
+                    space: space.slug.clone(),
                     name: None,
                     method: None,
                     url: None,

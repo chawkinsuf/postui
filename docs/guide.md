@@ -249,7 +249,8 @@ them in, each once. A name that matches nothing stops the run before
 anything is sent. Names work in an ordinary run and a compare run, and with
 `-i`, where a Requests row takes the Space row's place. The report's heading
 says `requests (named)` in place of the space, so it isn't taken for a full
-run. `postui run` takes a request's name the same way.
+run. `postui run` takes a request's name the same way, but has no `--space`:
+where a name matches more than one request, give it the full slug.
 
 A run started from the picker begins with the command that does the same
 again, to copy and paste:

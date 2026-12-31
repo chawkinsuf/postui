@@ -63,8 +63,9 @@ postui suite [<name>...] [--space S] [--env E] [--select SELECTOR=OPTION]... [--
   (`orders/list`) or a display name (`"List orders"`). `suite` takes folders
   and spaces too (`orders/` is the folder), `run` one request only. A name
   that matches more than one thing is an error that lists them: give one of
-  those, or `--space`, which takes a space's slug or display name and looks
-  names up in that space only.
+  those. `suite` can also take `--space`, a space's slug or display name, to
+  look names up in that space only; `run` has no `--space`, so give it the
+  full slug.
 - `run` prints the response body and nothing else, as curl does. A status
   of 400 or more (`postui: 404 Not Found`), a failed check
   (`postui: check failed: …`), an error and any warning go to stderr, one
