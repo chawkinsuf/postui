@@ -48,8 +48,9 @@ pub(super) struct Triage {
     /// The rows of `report` with another result than the table on the screen
     /// has, or that `mask` may hide more of.
     changed: Vec<usize>,
-    /// Whether a resend had a result for any of them.
-    landed: bool,
+    /// Whether that is reason enough to print the table again: a resend had a
+    /// result, or `mask` hides more. That a request is gone isn't.
+    due: bool,
 }
 
 /// A resend that can start.
@@ -88,7 +89,7 @@ impl Triage {
             result.error_text = None;
         }
         let failures = Failures::new(failed);
-        Triage { failures, again, mask, report, file, changed: Vec::new(), landed: false }
+        Triage { failures, again, mask, report, file, changed: Vec::new(), due: false }
     }
 
     /// The slugs of what still fails.
@@ -217,6 +218,7 @@ impl Triage {
         if mask != self.mask {
             // Any row may show what is a secret only now.
             self.changed.extend(0..self.report.results.len());
+            self.due = true;
             self.mask = mask;
         }
         s.mask = self.mask.clone();
@@ -248,7 +250,7 @@ impl Triage {
     pub(super) fn landed(&mut self, done: Finished) {
         let Finished { report, opened, failed: mut sent, .. } = done;
         if !report.results.is_empty() {
-            self.landed = true;
+            self.due = true;
             self.report.warnings = opened;
         }
         let passed = report.results.into_iter().filter(|r| r.passed());
@@ -285,11 +287,11 @@ impl Triage {
     }
 
     /// The first row of the table to print again, `sending` being on their
-    /// way. `None` when nothing is, and nothing landed since it was printed
-    /// (triage spec T7).
+    /// way. `None` when nothing is, nothing landed since it was printed and no
+    /// new secret was found (triage spec T7, T10).
     pub(super) fn first_changed(&self, sending: &[usize]) -> Option<usize> {
-        let any = self.landed || !sending.is_empty();
-        self.changed.iter().chain(sending).copied().min().filter(|_| any)
+        let due = self.due || !sending.is_empty();
+        self.changed.iter().chain(sending).copied().min().filter(|_| due)
     }
 
     /// What each row shows, but for those of `sending`.
@@ -324,7 +326,7 @@ impl Triage {
     /// row counts as changed after this.
     pub(super) fn whole(&mut self) -> (SuiteReport, FileNote) {
         let changed = !std::mem::take(&mut self.changed).is_empty();
-        self.landed = false;
+        self.due = false;
         let results: Vec<SuiteResult> =
             (0..self.report.results.len()).map(|row| self.shown(row)).collect();
         let opened = self.report.warnings.iter().map(|w| self.mask.apply(w));

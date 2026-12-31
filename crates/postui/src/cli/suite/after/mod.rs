@@ -413,7 +413,8 @@ async fn resend<T: Terminal>(
 }
 
 /// Brings the run's `table`, and `-o`'s file, up to date with what landed
-/// since it was printed, if anything did. Gives the table as it is then.
+/// since it was printed, or with a new secret to hide, if there is any of
+/// that. Gives the table as it is then.
 fn update<T: Terminal>(triage: &mut Triage, table: Table, term: &mut T) -> Table {
     let Some(first) = triage.first_changed(&[]) else { return table };
     let (report, file) = triage.whole();
@@ -443,6 +444,8 @@ enum Next {
     Look,
     /// A resend; boxed for clippy's `large_enum_variant`.
     Send(Box<Ready>),
+    /// The table brought up to date, there being nothing to send.
+    Update,
 }
 
 /// [`follow`] on `term`, the cursor on the line after `table`. Raw mode is on
@@ -484,6 +487,10 @@ async fn at_keys<T: Terminal>(
                     if let Some(ready) = triage.start(&triage.failing()) {
                         break Next::Send(Box::new(ready));
                     }
+                    // It may have found a new secret all the same.
+                    if triage.first_changed(&[]).is_some() {
+                        break Next::Update;
+                    }
                 }
                 Key::Look => break Next::Look,
                 Key::Quit => break Next::Quit,
@@ -504,6 +511,11 @@ async fn at_keys<T: Terminal>(
                 drop(raw);
                 table = resend(&mut triage, table, term, *ready, cancel).await;
                 triage.failures.drop_passed();
+            }
+            Next::Update => {
+                drop(events);
+                drop(raw);
+                table = update(&mut triage, table, term);
             }
             Next::Look => {
                 drop(events);
@@ -1863,6 +1875,54 @@ mod tests {
                 assert!(!text.contains("newsecret"), "{case}: {text}");
                 assert_eq!(text.matches(&format!("?key={SECRET_MASK}")).count(), 2, "{case}");
             }
+        }
+    }
+
+    /// Triage spec T10, F1: a new secret alone has the table and the file
+    /// brought up to date: when the resend that found it was stopped, and when
+    /// there was only a deleted request to send, in the view or at the line of
+    /// keys, which still says why nothing was sent.
+    #[tokio::test]
+    async fn a_new_secret_is_hidden_though_nothing_landed() {
+        let gone = "could not resend: no request \"main/a\"";
+        let stopped =
+            vec![press('r'), Step::Until("esc stop"), press('^'), Step::Until("esc back")];
+        let refused = vec![press('r'), Step::Until("could not resend: no request \"main/a\"")];
+        #[rustfmt::skip]
+        let table = [
+            // whether a is deleted, the keys
+            (false, vec![keys("\n"), steps(stopped, "^"), keys("q")]),
+            (true,  vec![keys("\n"), steps(refused, "^"), keys("q")]),
+            (true,  vec![keys("r"), keys("q")]),
+        ];
+        for (at_case, (deleted, showings)) in table.into_iter().enumerate() {
+            let server = MockServer::start().await;
+            let slow = status(200).set_delay(Duration::from_secs(50));
+            let failed = status(500).set_body_string("is newsecret now");
+            answer(&server, "a", &[failed, slow]).await;
+            answer(&server, "b", &[status(200)]).await;
+            let dir = project(&server.uri());
+            let url = "method = \"GET\"\nurl = \"{{base}}/b?key=newsecret\"\n";
+            put_file(dir.path(), "requests/main/b.toml", url);
+            let file = dir.path().join("report.txt");
+            let ran = ran_on((80, 24), dir.path(), vec![], None, Some(file.clone())).await;
+            assert!(std::fs::read_to_string(&file).unwrap().contains("newsecret"));
+            put_file(dir.path(), ".postui/secrets.toml", "[dev]\ntoken = \"newsecret\"\n");
+            if deleted {
+                std::fs::remove_file(dir.path().join("requests/main/a.toml")).unwrap();
+            }
+            let mut term = Fake::new(showings);
+            at(ran, &mut term).await;
+
+            let row = if deleted { "no request \"main/a\"" } else { "is ●●●●●● now" };
+            let table = term.terminal(&server, &term.out).join("\n");
+            for text in [table, std::fs::read_to_string(&file).unwrap()] {
+                assert!(!text.contains("newsecret"), "case {at_case}: {text}");
+                assert!(text.contains(&format!("?key={SECRET_MASK}")), "case {at_case}: {text}");
+                assert_eq!(text.matches(row).count(), 1, "case {at_case}: {text}");
+            }
+            let says = term.shown().contains(&format!("{gone}\r\n"));
+            assert_eq!(says, at_case == 2, "{:?}", term.shown());
         }
     }
 
