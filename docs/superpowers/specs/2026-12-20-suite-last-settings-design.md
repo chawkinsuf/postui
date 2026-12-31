@@ -92,6 +92,10 @@ defaulted to `exact`). `--env`, `--space` and `--against` are still
 such a run leaves the remembered Space as it was. The command it prints (§6)
 names them, as typed, right after `suite`.
 
+*2026-12-31, task #376 (mine):* an ordinary run's Inspect row is remembered
+too, as `inspect = true` when on. `--inspect` typed after a compare run
+starts the form with Compare off (triage spec 2026-12-30, I11).
+
 A remembered selector pick acts as a `--select` typed first: it applies
 where its option exists in the side's environment (also after the
 environment is stepped in the form), and a typed `--select` for the same

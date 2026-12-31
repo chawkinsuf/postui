@@ -22,6 +22,9 @@ pub struct Typed {
     pub speed: bool,
     /// `--details` (task #370).
     pub details: bool,
+    /// Whether `--inspect` was typed (task #376); none when the run can't
+    /// have it, as with `--plain`.
+    pub inspect: Option<bool>,
 }
 
 /// The command line the form starts from: what [`start`] makes of the one
@@ -32,6 +35,8 @@ pub(super) struct Start {
     pub opts: RunOpts,
     pub compare: Option<CompareOpts>,
     pub jobs: usize,
+    /// Whether the Inspect row is on; none when there is to be none.
+    pub inspect: Option<bool>,
 }
 
 /// The command line `space`, `opts`, `compare` and `jobs` with the `last`
@@ -52,7 +57,8 @@ pub(super) fn start(
 ) -> Start {
     let space = space.map(str::to_string);
     let Some(last) = last else {
-        return Start { space, opts: opts.clone(), compare: compare.cloned(), jobs };
+        let (opts, compare, inspect) = (opts.clone(), compare.cloned(), typed.inspect);
+        return Start { space, opts, compare, jobs, inspect };
     };
     let env = |side: &SuiteSide| {
         side.environment.clone().filter(|slug| catalog.envs.iter().any(|e| e.slug == *slug))
@@ -66,7 +72,9 @@ pub(super) fn start(
         selects: selects(&last.a, &opts.selects),
         ..opts.clone()
     };
+    // `--inspect` typed is for an ordinary run (triage spec I11).
     let last_strictness = last.compare.as_deref().and_then(Strictness::parse);
+    let last_strictness = last_strictness.filter(|_| typed.inspect != Some(true));
     // A strictness that can't have the `--details` typed isn't taken from the
     // last run (#370, D14).
     let can_have =
@@ -117,6 +125,7 @@ pub(super) fn start(
         opts: a,
         compare,
         jobs: if typed.jobs { jobs } else { last.jobs.filter(|n| *n >= 1).unwrap_or(jobs) },
+        inspect: typed.inspect.map(|typed| typed || last.inspect),
     }
 }
 
@@ -127,6 +136,7 @@ pub(super) fn remembered(
     opts: &RunOpts,
     jobs: usize,
     compare: Option<&CompareOpts>,
+    inspect: bool,
 ) -> SuitePicks {
     let side = |run: &RunOpts| SuiteSide {
         environment: run.env.clone(),
@@ -146,6 +156,7 @@ pub(super) fn remembered(
             .map(|c| c.details)
             .filter(|d| *d != Details::default())
             .map(|d| d.as_str().into()),
+        inspect,
         a: side(opts),
         b: compare.map(|c| side(&c.b)),
     }
@@ -203,6 +214,7 @@ mod tests {
             jobs: Some(4),
             speed: None,
             details: None,
+            inspect: false,
             a: side("v2", &[("region", "west"), ("customer", "acme")]),
             b: None,
         }
@@ -217,6 +229,7 @@ mod tests {
             jobs: Some(3),
             speed: None,
             details: Some("none".into()),
+            inspect: false,
             a: side("v1", &[("region", "east")]),
             b: Some(side("v2", &[("region", "west")])),
         }
@@ -261,10 +274,40 @@ mod tests {
             opts: a.clone(),
             compare: Some(c.clone()),
             jobs: 2,
+            inspect: None,
         };
         assert_eq!(got, want);
         let bare = start(None, none(), &catalog(), None, &opts(None, &[]), None, 1);
-        assert_eq!(bare, Start { space: None, opts: opts(None, &[]), compare: None, jobs: 1 });
+        let opts = opts(None, &[]);
+        assert_eq!(bare, Start { space: None, opts, compare: None, jobs: 1, inspect: None });
+    }
+
+    /// Triage spec I11: the Inspect row is on when `--inspect` is typed or the
+    /// last run had it. Typed, the last run's compare doesn't make this one a
+    /// compare run, which couldn't have it. With `--plain` there is no row.
+    #[test]
+    fn the_inspect_row_is_typed_or_the_last_runs() {
+        let a = opts(None, &[]);
+        let inspect = |last: Option<&SuitePicks>, typed: Option<bool>| {
+            let typed = Typed { inspect: typed, ..none() };
+            let got = start(last, typed, &catalog(), None, &a, None, 1);
+            (got.inspect, got.compare.is_some())
+        };
+        let inspected = SuitePicks { inspect: true, ..ordinary() };
+        assert_eq!(inspect(None, Some(true)), (Some(true), false));
+        assert_eq!(inspect(None, Some(false)), (Some(false), false));
+        assert_eq!(inspect(Some(&inspected), Some(false)), (Some(true), false));
+        assert_eq!(inspect(Some(&inspected), None), (None, false));
+        assert_eq!(inspect(Some(&ordinary()), Some(true)), (Some(true), false));
+        assert_eq!(inspect(Some(&ordinary()), Some(false)), (Some(false), false));
+        assert_eq!(inspect(Some(&compared()), Some(true)), (Some(true), false));
+        assert_eq!(inspect(Some(&compared()), Some(false)), (Some(false), true));
+        assert_eq!(remembered(Some("admin"), &ordinary_opts(), 4, None, true), inspected);
+    }
+
+    /// The options of [`ordinary`].
+    fn ordinary_opts() -> RunOpts {
+        opts(Some("v2"), &[("region", "west"), ("customer", "acme")])
     }
 
     /// L1: every row from the last run, an ordinary one. The `--var`s are
@@ -436,7 +479,7 @@ mod tests {
         assert_eq!(limit(Some(&compared()), Some(&typed)), 7);
         assert_eq!(limit(Some(&compared()), None), DETAILS_LIMIT);
         assert_eq!(limit(None, Some(&typed)), 7);
-        let kept = toml::to_string(&remembered(None, &a, 1, Some(&typed))).unwrap();
+        let kept = toml::to_string(&remembered(None, &a, 1, Some(&typed), false)).unwrap();
         assert!(!kept.contains("limit"), "{kept}");
     }
 
@@ -493,17 +536,16 @@ mod tests {
     /// row; never a `--var`.
     #[test]
     fn a_run_keeps_its_settings_and_no_vars() {
-        let a = opts(Some("v2"), &[("region", "west"), ("customer", "acme")]);
-        assert_eq!(remembered(Some("admin"), &a, 4, None), ordinary());
+        assert_eq!(remembered(Some("admin"), &ordinary_opts(), 4, None, false), ordinary());
         let a = opts(Some("v1"), &[("region", "east")]);
         let mut c = typed_compare(&a, Strictness::Shape, Some("v2"), &[]);
         c.b.selects = pairs(&[("region", "west")]);
         c.one_side_vars = vec!["token".into()];
         c.details = Details::None;
-        let kept = remembered(None, &a, 3, Some(&c));
+        let kept = remembered(None, &a, 3, Some(&c), false);
         assert_eq!(kept, compared());
         c.details = Details::Summary;
-        assert_eq!(remembered(None, &a, 3, Some(&c)).details, None);
+        assert_eq!(remembered(None, &a, 3, Some(&c), false).details, None);
         let text = toml::to_string(&kept).unwrap();
         assert!(!text.contains("token"), "{text}");
     }
@@ -539,11 +581,11 @@ mod tests {
     fn a_run_keeps_its_speed_off_the_default() {
         let a = opts(Some("v1"), &[]);
         let mut c = typed_compare(&a, Strictness::Exact, Some("v2"), &[]);
-        assert_eq!(remembered(None, &a, 1, Some(&c)).speed, None);
+        assert_eq!(remembered(None, &a, 1, Some(&c), false).speed, None);
         for s in [Speed::Diff, Speed::Both, Speed::Off] {
             c.speed = s;
-            assert_eq!(remembered(None, &a, 1, Some(&c)).speed.as_deref(), Some(s.as_str()));
+            assert_eq!(remembered(None, &a, 1, Some(&c), false).speed.as_deref(), Some(s.as_str()));
         }
-        assert_eq!(remembered(None, &a, 1, None).speed, None);
+        assert_eq!(remembered(None, &a, 1, None, false).speed, None);
     }
 }

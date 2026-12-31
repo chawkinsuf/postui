@@ -1429,6 +1429,31 @@ fn suite_interactive_needs_a_terminal() {
     assert!(out.stdout.is_empty());
 }
 
+/// Triage spec 2026-12-30 I9: `--inspect` waits for a key, so where there is
+/// none to wait for it is a usage error and nothing is sent.
+#[test]
+fn suite_inspect_needs_a_terminal() {
+    let home = Home::new();
+    let server = Server::start();
+    let root = slow_suite_project(&home, &server.base());
+
+    let needs = "--inspect needs a terminal to show the results in";
+    let refusals: [(&[&str], &str); 4] = [
+        (&[], needs),
+        (&["--plain"], "--inspect waits for a key, and --plain never does"),
+        (&["--json"], "--inspect waits for a key, and --json never does"),
+        (&["--compare", "exact"], "--inspect is for a run of one side, not a compare run"),
+    ];
+    for (more, says) in refusals {
+        let out = home.run(&[&["suite", "-p", s(&root), "--inspect"], more].concat());
+        assert_eq!(out.status.code(), Some(2), "{more:?}");
+        let (err, text) =
+            (String::from_utf8_lossy(&out.stderr), String::from_utf8_lossy(&out.stdout));
+        assert!(err.contains(says) || text.contains(says), "{more:?}: {err}{text}");
+    }
+    assert!(server.seen().is_empty());
+}
+
 #[test]
 fn suite_one_space() {
     let home = Home::new();
