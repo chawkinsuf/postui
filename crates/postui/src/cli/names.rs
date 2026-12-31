@@ -146,7 +146,8 @@ mod tests {
     use std::path::Path;
 
     /// Spaces customer ("Customer API") and admin ("Admin"). In customer a
-    /// request `invoices` stands beside the folder `invoices` ("Invoices").
+    /// request `invoices` stands beside the folder `invoices` ("Invoices"),
+    /// and the request `pay` and the folder `billing` are both "Payments".
     fn project(root: &Path) -> Project {
         let put = |rel: &str, text: &str| {
             let path = root.join(rel);
@@ -159,7 +160,10 @@ mod tests {
              [space.customer]\nname = \"Customer API\"\n\n[space.admin]\nname = \"Admin\"\n",
         );
         put("requests/customer/invoices/.folder.toml", "name = \"Invoices\"\n");
+        put("requests/customer/billing/.folder.toml", "name = \"Payments\"\n");
         for (slug, name) in [
+            ("customer/billing/list", "List payments"),
+            ("customer/pay", "Payments"),
             ("customer/invoices/get", "Get invoice"),
             ("customer/invoices/old/list", "List"),
             ("customer/invoices", "Invoices page"),
@@ -224,6 +228,9 @@ mod tests {
             (both, "Invoices", folder("customer/invoices")),
             (both, "Invoices/", folder("customer/invoices")),
             (both, "INVOICES", several(&["customer/invoices/", "admin/invoices/"])),
+            // A request beats a folder by path only, not by display name.
+            (both, "Payments", several(&["customer/pay", "customer/billing/"])),
+            (both, "Payments/", folder("customer/billing")),
             (both, "customer/health/", nothing()),
             (both, "/", nothing()),
         ] {

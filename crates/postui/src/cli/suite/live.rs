@@ -165,8 +165,8 @@ impl<W: Write> Live<W> {
 
     /// Wipes the band, prints the lines that just became final, whole and
     /// with a `!` row's further lines or a row's failed checks and error
-    /// body under it, then draws the band again, or in its place, when the run is over,
-    /// each line of `end` with a blank line above it.
+    /// body under it, then draws the band again, or in its place, when the
+    /// run is over, each line of `end` with a blank line above it.
     fn redraw(&mut self, end: Option<&[Vec<Seg>]>) {
         let mut buf = Vec::new();
         wipe(&mut buf, self.drawn);

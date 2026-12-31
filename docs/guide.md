@@ -256,7 +256,8 @@ in the results. `o` says so and opens nothing while the project is open in
 another postui window, or while an agent is editing it.
 
 Secrets are masked in the results and in what you copy, unless the run had
-`--show-secrets`. A file from `-o` keeps the first run's report, whatever you
+`--show-secrets`. After `o`, postui shows the response as it came, secrets
+included. A file from `-o` keeps the first run's report, whatever you
 resend, and if it couldn't be written the exit status stays 1.
 There are no keys after a compare run, a run you stopped, or one with
 `--plain` or `--json`, or when the input or output isn't a terminal.

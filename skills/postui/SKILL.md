@@ -149,9 +149,9 @@ postui suite [<name>...] [--space S] [--env E] [--select SELECTOR=OPTION]... [--
   in the command or the project.
 - Sends time out after 30 s by default (`--timeout 0` for none).
 
-`run` and `suite` write nothing into the project. (Only what a person does at
-a terminal does: `suite -i` keeps its last picks in `.postui/`, and postui,
-opened on a failed request, saves what it always does.)
+`run` and `suite` write nothing into the project. Two things a person does at
+a terminal write to `.postui/`: `suite -i` keeps its last picks, and opening a
+failed request in postui saves the run's environment and options.
 
 ## Edit the project
 

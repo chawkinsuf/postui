@@ -1,9 +1,11 @@
 //! The command a `suite -i` run prints over its results, to run the same
-//! thing again without the form (task #359; suite last settings spec §6).
-//! It names every setting the run has, the form's rows and the flags typed
-//! beside `-i`, so it needs neither the kept picks nor the selections the
-//! app has saved; a setting at the command line's own default is left out.
-//! It is one line whatever the values hold, quoted for a POSIX shell.
+//! thing again without the form (task #359; suite last settings spec §6),
+//! and the one a copy of a run's failures ends with, to run those again
+//! (triage spec 2026-12-30 C2). It names every setting the run has, the
+//! form's rows and the flags typed, so it needs neither the kept picks nor
+//! the selections the app has saved; a setting at the command line's own
+//! default is left out. It is one line whatever the values hold, quoted for
+//! a POSIX shell.
 
 use super::compare::{self, CompareOpts, DETAILS_LIMIT, Details, Speed};
 use super::{Which, set_up};

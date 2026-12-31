@@ -1,7 +1,7 @@
 //! The suite's list as the sidebar nests it: a line for each space, each
 //! folder where the path changes, and each request, in sidebar order (spec
-//! 2026-11-13 §5.1). The live view draws these lines; the run loop numbers
-//! the requests by `index`.
+//! 2026-11-13 §5.1). The live views draw these lines and `postui requests`
+//! prints them; the run loop numbers the requests by `index`.
 
 use postui_core::model::Method;
 
