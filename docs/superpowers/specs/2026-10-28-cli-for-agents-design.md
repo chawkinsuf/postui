@@ -267,7 +267,7 @@ not masked (they would mask unrelated text); `check` warns about them.
 
 *Amended 2026-10-29 (#215, mine (approved); the user: "we can still adjust it if it is adding a lot of code and complication"):* the request side is masked as the TUI shows it (prepare's display forms); everything else printed has each secret's exact value replaced; a secret the server echoes back re-encoded or escaped is not caught, and the skill (piece 3) tells Claude so.
 
-*Amended 2026-12-31 (#374, #381, mine):* the URL and the request headers that `run` and `suite` print have the mask over their display forms, so a secret's value that another variable holds, or that is written out in the request, is hidden too. An enabled `[params]` row has the URL's whole query percent-encoded; a value that changes no longer has its exact text and is not caught.
+*Amended 2026-12-31 (#374, #381, mine):* the URL and the request headers that `run` and `suite` print have the mask over their display forms, so a secret's value that another variable holds, or that is written out in the request, is hidden too. Such a value is not caught where `prepare` changes it, since it no longer has its exact text: an enabled `[params]` row has the URL's whole query percent-encoded, the URL's userinfo becomes a base64 `Authorization`, and header names and the `Host` are lowercased.
 
 ### Piece 3 — edit flag, TUI waiting screen, skill
 

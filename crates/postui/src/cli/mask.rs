@@ -2,9 +2,13 @@
 //! 2026-10-28 R11): [`Mask::apply`] swaps each of the environment's secret
 //! values, as written, for `SECRET_MASK` in what is printed. The request side
 //! prints as the TUI shows it (`prepare`'s display forms), with the mask over
-//! that. A secret the server sends back re-encoded or escaped is not caught,
-//! nor one that is percent-encoded in the URL: only the exact text is looked
-//! for (the spec's amendment for #215 says why).
+//! that. Only the exact text is looked for, so a secret the server sends back
+//! re-encoded or escaped is not caught. Nor is one that another variable
+//! holds, or that is written out in the request, where `prepare` changes it:
+//! percent-encoded in the query, in base64 in the `Authorization` made from
+//! the URL's userinfo, in lowercase in a header's name or the `Host`. The
+//! display forms have lost where it was by then, and looking for each
+//! spelling here is a list that grows (#215 dropped one).
 
 use postui_core::prepare::SECRET_MASK;
 use postui_core::project::Project;

@@ -169,8 +169,11 @@ change the project file format.
   secret's own `{{token}}`: inside another variable
   (`--var "auth=Bearer <token>"`) or written out in the request. It used to
   print. `--show-secrets` still shows it. The mask looks for the exact
-  value, so one with characters such as `+`, `/` or `=` can still show in
-  the URL of a request with `[params]`, which percent-encodes them.
+  value, so a secret that got there that way can still show where sending
+  the request changes it: percent-encoded in the URL of a request with
+  `[params]` (a `+`, `/` or `=`, say), in base64 in the `Authorization`
+  made from a `user:password@` in the URL, or in lowercase in a header's
+  name.
 
 ## [0.5.1] - 2026-11-21
 

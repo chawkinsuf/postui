@@ -203,13 +203,15 @@ secrets unless the user explicitly asks: don't read that file, don't pass
 masks each secret's exact value as `●●●●●●`, but a value the server sends
 back re-encoded or escaped (base64, JSON-escaped, URL-encoded), or that a
 `--jq` filter transforms, is not caught, so a response body can still show
-one. So can a URL: any enabled `[params]` row has the URL's whole query
-encoded, and a value that changes (one with `+`, `/` or `=`, say) shows
-there unless the secret's own `{{token}}` put it in. A request that needs a
-missing secret won't prepare (`check` only warns about it). When what you
-are checking doesn't need the secret, such as a header the server ignores,
-`--var NAME=` sends the request with it empty for that run; otherwise ask
-the user to set it in postui. Never give a secret's real value with `--var`.
+one. So can the request, when another variable holds the value or it is
+written out, not put in by the secret's own `{{token}}`: any enabled
+`[params]` row has the URL's whole query encoded (a `+`, `/` or `=`, say),
+a `user:password@` in the URL becomes a base64 `Authorization`, and header
+names go out in lowercase. A request that needs a missing secret won't
+prepare (`check` only warns about it). When what you are checking doesn't
+need the secret, such as a header the server ignores, `--var NAME=` sends
+the request with it empty for that run; otherwise ask the user to set it in
+postui. Never give a secret's real value with `--var`.
 
 ## Start a request kit
 

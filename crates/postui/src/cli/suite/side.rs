@@ -61,7 +61,9 @@ pub(super) struct Landed {
     /// `result` with its URL, error and warnings from before the mask, and
     /// without its `error_text`: for what is shown after the run, under a mask
     /// that may hide more. That one can't find a secret that had another in it
-    /// hidden already.
+    /// hidden already. The URL is still [`shown_url`]'s, with what a secret's
+    /// own `{{token}}` put there hidden: the mask would miss a short secret
+    /// there, or a percent-encoded one.
     pub unmasked: SuiteResult,
     pub kept: Option<Kept>,
     pub exchange: Option<Exchange>,
