@@ -17,8 +17,8 @@ pub(super) const ONE_BODY: usize = 20_000;
 pub(super) const EACH_BODY: usize = 4_000;
 
 /// The text for `failed`: a block each, then the command that reruns them,
-/// if there is one. Everything in it goes through `mask`, the run's, and it
-/// holds no control character but line breaks and a body's tabs.
+/// if there is one. `mask`, the run's, hides what it does in all of it, and
+/// it holds no control character but line breaks and a body's tabs.
 pub(super) fn text(failed: &[&Failed], mask: &Mask, run: &Again) -> String {
     let (most, again) = match failed {
         [_] => (ONE_BODY, "Run it again:"),
@@ -27,10 +27,8 @@ pub(super) fn text(failed: &[&Failed], mask: &Mask, run: &Again) -> String {
     let blocks: Vec<String> = failed.iter().map(|f| block(f, most, mask, run)).collect();
     let mut out = blocks.join("\n\n---\n\n");
     let slugs: Vec<String> = failed.iter().map(|f| f.result.request.clone()).collect();
-    if let Some(command) = run.command(&slugs) {
-        // The command hides the project's secrets as they are now; the mask
-        // has them as they were in the run.
-        out.push_str(&format!("\n\n{again}\n{}", mask.apply(&command)));
+    if let Some(command) = run.command(&slugs, mask) {
+        out.push_str(&format!("\n\n{again}\n{command}"));
     }
     out
 }
@@ -258,7 +256,8 @@ mod tests {
     }
 
     /// With no response, its reason stands where the status goes, and there
-    /// is no body. A file that couldn't be read has no request line either.
+    /// is no body. A file that couldn't be read has no request line either,
+    /// but still its command.
     #[test]
     fn no_response_gives_the_reason_and_no_body() {
         let dir = project(URL);
@@ -271,10 +270,14 @@ mod tests {
         );
         assert!(refused.starts_with(&start), "{refused}");
 
+        put(dir.path(), &format!("requests/{GET}.toml"), "nope = [");
         (failed.result.method, failed.result.url, failed.exchange) = (None, None, None);
         failed.result.error = Some("a.toml: not TOML\nat line 1".into());
         let broken = copied(&[&failed], &run);
-        let start = format!("a.toml: not TOML\nat line 1\nrequest: {GET}\n{file}\n\nRun it again:");
+        let start = format!(
+            "a.toml: not TOML\nat line 1\nrequest: {GET}\n{file}\n\nRun it again:\n\
+             postui suite {GET} -p "
+        );
         assert!(broken.starts_with(&start), "{broken}");
     }
 
@@ -354,16 +357,19 @@ mod tests {
     }
 
     /// A secret whose value changed since the run: the command, which reads
-    /// the project as it is now, doesn't have the old value either.
+    /// the project as it is now, asks the shell for the old value too,
+    /// whatever quoting it would need.
     #[test]
     fn a_secret_changed_since_the_run_is_not_copied() {
         let dir = project(URL);
-        let mut run = again(dir.path());
-        run.opts.vars = vec![("auth".into(), "Bearer oldsecret".into())];
-        let mask = Mask::new(["oldsecret".to_string()]);
-        let copied = text(&[&answered(GET, 500, b"no")], &mask, &run);
-        assert!(copied.contains("\nRun it again:\n"), "{copied}");
-        assert!(!copied.contains("oldsecret"), "{copied}");
+        for old in ["oldsecret", "it's-old-1", "old\tsecret"] {
+            let mut run = again(dir.path());
+            run.opts.vars = vec![("auth".into(), format!("Bearer {old}"))];
+            let mask = Mask::new([old.to_string()]);
+            let copied = text(&[&answered(GET, 500, b"no")], &mask, &run);
+            assert!(copied.contains("\nRun it again:\n"), "{copied}");
+            assert!(copied.ends_with(" --var auth=\"${postui_auth:?}\" --plain"), "{copied}");
+        }
     }
 
     /// Without a command that would start, the text ends with the block.

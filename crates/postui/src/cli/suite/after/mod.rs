@@ -5,6 +5,7 @@ mod copy;
 
 use super::{Rerun, Which};
 use crate::cli::Global;
+use crate::cli::mask::Mask;
 use crate::cli::run::{RunOpts, Settings};
 use std::ffi::OsString;
 use std::io;
@@ -41,8 +42,10 @@ impl Again {
     /// The command that runs `slugs` again from anywhere, for an agent
     /// (triage spec C2): `--plain`, so it never waits for a key; no `-o` and
     /// no `--show-secrets`, so it neither writes over the user's report nor
-    /// prints a secret. `None` when that run couldn't start.
-    pub(super) fn command(&self, slugs: &[String]) -> Option<String> {
+    /// prints a secret. One that the project has now, or that `mask`, the
+    /// run's, hides, is left to the shell. `None` when that run couldn't
+    /// start.
+    pub(super) fn command(&self, slugs: &[String], mask: &Mask) -> Option<String> {
         let rerun = Rerun {
             g: &self.global(),
             which: &Which { space: None, names: slugs.to_vec() },
@@ -53,7 +56,8 @@ impl Again {
             plain: true,
             error_lines: self.error_lines,
         };
-        rerun.command(&program(std::env::args_os().next(), std::env::current_exe()))
+        let program = program(std::env::args_os().next(), std::env::current_exe());
+        rerun.command_hiding(&program, mask)
     }
 }
 

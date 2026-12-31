@@ -293,6 +293,9 @@ fn held_by(mut helper: Command, text: &str, wait: Duration) -> bool {
             Err(_) => return false,
         }
     }
+    // It ends when something else is copied, the next copy included. Reaped
+    // then, or a zombie would stay for each copy until postui exits.
+    std::thread::spawn(move || child.wait());
     true
 }
 
@@ -438,6 +441,28 @@ mod tests {
             assert!(!held_by(shell(script), &"x".repeat(4 * 1024 * 1024), long));
         }
         assert!(!held_by(Command::new(dir.path().join("gone")), "a", long));
+    }
+
+    /// A helper that held the text and ends later, as when the next copy
+    /// takes over, is gone whole: no zombie stays while postui runs.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_helper_that_ends_later_is_reaped() {
+        let dir = tempdir().unwrap();
+        let out = dir.path().join("pid.txt");
+        let mut helper = Command::new("sh");
+        let script = format!("echo $$ > {}; cat > /dev/null; exec sleep 0.5", out.display());
+        helper.arg("-c").arg(script);
+        assert!(held_by(helper, "a", Duration::from_millis(50)));
+        let began = Instant::now();
+        let gone = || {
+            let pid = std::fs::read_to_string(&out).unwrap_or_default();
+            !pid.trim().is_empty() && !std::path::Path::new("/proc").join(pid.trim()).exists()
+        };
+        while !gone() {
+            assert!(began.elapsed() < Duration::from_secs(20), "the helper is still there");
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     #[test]

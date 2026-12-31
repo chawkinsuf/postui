@@ -7,6 +7,7 @@
 
 use super::compare::{self, CompareOpts, DETAILS_LIMIT, Details, Speed};
 use super::{Which, set_up};
+use crate::cli::mask::Mask;
 use crate::cli::names::Target;
 use crate::cli::run::RunOpts;
 use crate::cli::{DEFAULT_TIMEOUT, Global};
@@ -39,6 +40,14 @@ impl Rerun<'_> {
     /// is masked unless `--show-secrets`, and a `--var` can give one, so the
     /// mask of that set-up says which texts to hide.
     pub(in crate::cli) fn command(&self, program: &str) -> Option<String> {
+        self.command_hiding(program, &Mask::none())
+    }
+
+    /// [`Self::command`] for a run already made, whose mask was `ran`: it
+    /// hides what either mask does, as a secret's value may have changed
+    /// since. Each text is judged before it is quoted, which could change a
+    /// secret in it.
+    pub(super) fn command_hiding(&self, program: &str, ran: &Mask) -> Option<String> {
         let (s, chosen) = match self.compare {
             Some(compare) => {
                 let ([a, _], chosen) =
@@ -55,10 +64,11 @@ impl Rerun<'_> {
         // mask. Both sides read the one `variables.toml`.
         let vars = &s.project.variables().vars;
         let secret = |name: &str| vars.get(name).is_some_and(|v| v.secret);
+        let mask = Mask::both(&s.mask, ran);
         Some(self.line(program, &which, &|name, text| {
             !self.opts.show_secrets
                 && !text.is_empty()
-                && (name.is_some_and(secret) || s.mask.apply(text) != text)
+                && (name.is_some_and(secret) || mask.apply(text) != text)
         }))
     }
 
