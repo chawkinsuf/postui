@@ -203,11 +203,12 @@ secrets unless the user explicitly asks: don't read that file, don't pass
 masks each secret's exact value as `●●●●●●`, but a value the server sends
 back re-encoded or escaped (base64, JSON-escaped, URL-encoded), or that a
 `--jq` filter transforms, is not caught, so a response body can still show
-one. A request that needs a missing secret won't prepare (`check` only
-warns about it). When what you are checking doesn't need the secret, such
-as a header the server ignores, `--var NAME=` sends the request with it
-empty for that run; otherwise ask the user to set it in postui. Never give
-a secret's real value with `--var`.
+one. So can a URL, when an ordinary variable or a literal in `[params]`
+holds the value and it has characters a query encodes. A request that needs
+a missing secret won't prepare (`check` only warns about it). When what you
+are checking doesn't need the secret, such as a header the server ignores,
+`--var NAME=` sends the request with it empty for that run; otherwise ask
+the user to set it in postui. Never give a secret's real value with `--var`.
 
 ## Start a request kit
 

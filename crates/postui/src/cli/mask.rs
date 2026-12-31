@@ -1,8 +1,9 @@
 //! The one mask for secret values in `run` and `suite` output (spec
 //! 2026-10-28 R11): [`Mask::apply`] swaps each of the environment's secret
 //! values, as written, for `SECRET_MASK` in what is printed. The request side
-//! is not masked here: it prints as the TUI shows it (`prepare`'s display
-//! forms). A secret the server sends back re-encoded or escaped is not caught.
+//! prints as the TUI shows it (`prepare`'s display forms), its URL with the
+//! mask over that. A secret the server sends back re-encoded or escaped is not
+//! caught, nor one that is percent-encoded in the URL.
 
 use postui_core::prepare::SECRET_MASK;
 use postui_core::project::Project;

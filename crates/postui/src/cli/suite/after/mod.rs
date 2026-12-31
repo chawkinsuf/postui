@@ -356,9 +356,6 @@ struct Resend<W: Write> {
     live: Live<W>,
     /// The row of each request that is sent.
     rows: Vec<usize>,
-    /// The [`Triage`]'s: what a send says of its URL hides only variables
-    /// that are secrets, not a secret's value written out.
-    mask: Mask,
 }
 
 impl<W: Write> Watch for Resend<W> {
@@ -368,14 +365,10 @@ impl<W: Write> Watch for Resend<W> {
         self.live.may_start(self.rows[index])
     }
     fn started(&mut self, index: usize, url: Option<&str>) {
-        let url = url.map(|url| self.mask.apply(url));
-        self.live.started(self.rows[index], url.as_deref());
+        self.live.started(self.rows[index], url);
     }
     fn finished(&mut self, index: usize, result: &SuiteResult) {
-        // The body's text has been through the mask.
-        let error_text = result.error_text.clone();
-        let shown = SuiteResult { error_text, ..result.masked(&self.mask) };
-        self.live.finished(self.rows[index], &shown);
+        self.live.finished(self.rows[index], result);
     }
     fn ticks(&self) -> bool {
         self.live.ticks()
@@ -396,7 +389,7 @@ async fn resend<T: Terminal>(
     let rows = triage.rows(&ready);
     let mut live = new_table(triage, term);
     live.already(triage.others(&rows));
-    let mut watch = Resend { live, rows, mask: triage.mask.clone() };
+    let mut watch = Resend { live, rows };
     let done = ready.send(&mut watch, cancel).await;
     triage.landed(done);
     let (report, file) = triage.whole();
@@ -1912,6 +1905,41 @@ mod tests {
                 assert!(text.contains(&line), "{line}: {text}");
                 assert!(!text.contains(part) && !text.contains(secret), "{part}: {text}");
             }
+        }
+    }
+
+    /// #374: a new secret that has the old one in it is hidden whole in the
+    /// URL of a request that wasn't sent again, whether it passed or failed:
+    /// in the table, the file, the view and the copy.
+    #[tokio::test]
+    async fn a_url_not_sent_again_hides_the_whole_new_secret() {
+        let server = MockServer::start().await;
+        answer(&server, "a", &[status(500), status(200)]).await;
+        answer(&server, "b", &[status(500)]).await;
+        answer(&server, "c", &[status(200)]).await;
+        let dir = project(&server.uri());
+        for name in ["b", "c"] {
+            let url = format!("{{{{base}}}}/{name}?key=oldsecret-prod");
+            let request = format!("method = \"GET\"\nurl = \"{url}\"\n");
+            put_file(dir.path(), &format!("requests/main/{name}.toml"), &request);
+        }
+        let file = dir.path().join("report.txt");
+        let ran = ran_on((250, 24), dir.path(), vec![], None, Some(file.clone())).await;
+        let first = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(first.matches(&format!("?key={SECRET_MASK}-prod")).count(), 2, "{first}");
+        put_file(dir.path(), ".postui/secrets.toml", "[dev]\ntoken = \"oldsecret-prod\"\n");
+        let hidden = Step::Until("b?key=●●●●●●");
+        let looked = vec![press('r'), Step::Until("✓ 200  a"), press('j'), hidden];
+        let mut term = Fake::new([keys("\n"), steps(looked, "^"), keys("cq")]);
+        let (_, copied) = at(ran, &mut term).await;
+
+        let copied = std::fs::read_to_string(copied.path()).unwrap();
+        let file = std::fs::read_to_string(&file).unwrap();
+        let view = term.view.borrow().clone();
+        for (text, urls) in [(copied, 1), (file, 2), (term.below(&server).join("\n"), 2), (view, 1)]
+        {
+            assert_eq!(text.matches(&format!("?key={SECRET_MASK}")).count(), urls, "{text}");
+            assert!(!text.contains("-prod"), "{text}");
         }
     }
 

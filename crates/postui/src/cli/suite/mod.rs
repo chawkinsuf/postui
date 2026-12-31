@@ -36,6 +36,7 @@ use postui_core::model::{Checks, Method};
 use postui_core::project::Project;
 use serde::{Serialize, Serializer};
 use side::{Exchange, SideRun, Step};
+use std::collections::HashMap;
 use std::future::Future;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -489,6 +490,8 @@ pub struct Finished {
     /// The requests there are to look at, in sidebar order: those that
     /// failed, or with [`Keep::All`] every one.
     pub(super) items: Vec<Item>,
+    /// [`SideRun::unmasked_urls`].
+    pub(super) unmasked_urls: HashMap<String, String>,
 }
 
 /// A request to look at once the run is over. Its result says whether it
@@ -623,7 +626,8 @@ async fn send_chosen(
         error_lines: None,
         columns: Columns::default(),
     };
-    Finished { plan, report, opened, mask: side.s.mask, settings, items }
+    let (mask, unmasked_urls) = (side.s.mask, side.unmasked_urls);
+    Finished { plan, report, opened, mask, settings, items, unmasked_urls }
 }
 
 impl SuiteReport {

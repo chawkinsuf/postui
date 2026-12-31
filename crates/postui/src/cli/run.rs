@@ -337,8 +337,10 @@ pub(super) fn refused(mask: &Mask, read: &HttpRequest, message: &str) -> (Method
     (read.method, mask.apply(&read.url), mask.apply(message))
 }
 
-/// The URL as printed: what the screens show, or what the wire carries with
-/// `--show-secrets`.
+/// The URL to print, once the session's mask is over it: what the screens
+/// show, or what the wire carries with `--show-secrets`. The screens hide
+/// only what a secret's own `{{token}}` put there, not a secret's value that
+/// another variable holds or that is written out.
 pub(super) fn shown_url(request: &PreparedRequest, show_secrets: bool) -> String {
     if show_secrets { &request.url } else { &request.display_url }.clone()
 }
@@ -696,7 +698,7 @@ pub async fn run(
     // with --show-secrets.
     let show = opts.show_secrets;
     report.method = Some(request.method);
-    report.url = Some(shown_url(&request, show));
+    report.url = Some(mask.apply(&shown_url(&request, show)));
     report.request_headers = request
         .wire
         .iter()

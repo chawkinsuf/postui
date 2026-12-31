@@ -12,6 +12,7 @@ use crate::http::{Failure, RawResponse, SendError, send_raw};
 use postui_core::checks::{Outcome, Timing};
 use postui_core::model::{Checks, Compare};
 use postui_core::prepare::{PreparedRequest, SentHeader};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::task::JoinSet;
@@ -169,6 +170,10 @@ pub(super) struct SideRun {
     /// What `run` would warn of for each request, in suite order: requests
     /// are prepared in that order, whatever order they finish in.
     request_warnings: Vec<String>,
+    /// Each sent request's URL before the mask, by slug, for what is shown
+    /// after the run under a mask that may hide more: that one can't find a
+    /// secret that had another in it hidden already.
+    pub unmasked_urls: HashMap<String, String>,
 }
 
 impl SideRun {
@@ -186,6 +191,7 @@ impl SideRun {
             show_secrets,
             keep,
             request_warnings: Vec::new(),
+            unmasked_urls: HashMap::new(),
         }
     }
 
@@ -241,8 +247,10 @@ impl SideRun {
                 result.warnings = warned.map(|w| s.mask.apply(&w)).collect();
                 self.request_warnings.extend(result.warnings.iter().cloned());
                 result.method = Some(request.method);
-                result.url = Some(shown_url(&request, self.show_secrets));
-                let url = result.url.clone();
+                let unmasked = shown_url(&request, self.show_secrets);
+                let url = Some(s.mask.apply(&unmasked));
+                self.unmasked_urls.insert(slug.clone(), unmasked);
+                result.url = url.clone();
                 // The send owns its client (a cheap handle) and its request,
                 // so the next can be prepared while it runs.
                 let client = s.clients.for_request(&request).clone();

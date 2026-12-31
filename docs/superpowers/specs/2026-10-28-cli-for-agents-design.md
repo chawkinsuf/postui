@@ -267,6 +267,8 @@ not masked (they would mask unrelated text); `check` warns about them.
 
 *Amended 2026-10-29 (#215, mine (approved); the user: "we can still adjust it if it is adding a lot of code and complication"):* the request side is masked as the TUI shows it (prepare's display forms); everything else printed has each secret's exact value replaced; a secret the server echoes back re-encoded or escaped is not caught, and the skill (piece 3) tells Claude so.
 
+*Amended 2026-12-31 (#374, mine (approved)):* the URL that `run` and `suite` print has the mask over its display form, so a secret's value that another variable holds, or that is written out in the URL, is hidden too. One that `[params]` percent-encoded no longer has its exact text and is not caught.
+
 ### Piece 3 — edit flag, TUI waiting screen, skill
 
 **The flag** is `.postui/editing.toml`: `started` (RFC 3339) and an
