@@ -1,13 +1,13 @@
-//! Failures as text an agent can start from (triage spec 2026-12-30 §5,
-//! "What copying gives"): a block for each, then the command that sends them
-//! again.
+//! Failures, or with `--inspect` any request, as text an agent can start from
+//! (triage spec 2026-12-30 §5, "What copying gives"): a block for each, then
+//! the command that sends them again.
 
 use super::Again;
 use crate::cli::mask::Mask;
 use crate::cli::out::count;
 use crate::cli::run::status_line;
 use crate::cli::suite::excerpt::readable;
-use crate::cli::suite::{Failed, printable};
+use crate::cli::suite::{Item, printable};
 use postui_core::model::Method;
 use postui_core::storage;
 
@@ -16,28 +16,28 @@ use postui_core::storage;
 pub(super) const ONE_BODY: usize = 20_000;
 pub(super) const EACH_BODY: usize = 4_000;
 
-/// The text for `failed`: a block each, then the command that reruns them,
+/// The text for `items`: a block each, then the command that reruns them,
 /// if there is one. `mask`, the run's, hides what it does in all of it, and
 /// it holds no control character but line breaks and a body's tabs.
-pub(super) fn text(failed: &[&Failed], mask: &Mask, run: &Again) -> String {
-    let (most, again) = match failed {
+pub(super) fn text(items: &[&Item], mask: &Mask, run: &Again) -> String {
+    let (most, again) = match items {
         [_] => (ONE_BODY, "Run it again:"),
         _ => (EACH_BODY, "Run them again:"),
     };
-    let blocks: Vec<String> = failed.iter().map(|f| block(f, most, mask, run)).collect();
+    let blocks: Vec<String> = items.iter().map(|item| block(item, most, mask, run)).collect();
     let mut out = blocks.join("\n\n---\n\n");
-    let slugs: Vec<String> = failed.iter().map(|f| f.result.request.clone()).collect();
+    let slugs: Vec<String> = items.iter().map(|item| item.result.request.clone()).collect();
     if let Some(command) = run.command(&slugs, mask) {
         out.push_str(&format!("\n\n{again}\n{command}"));
     }
     out
 }
 
-/// One failure: the request line, the status or why nothing came back, the
+/// One request: its request line, the status or why nothing came back, the
 /// checks that failed, where the request is, and up to `most` characters of
 /// the body. A request whose file is broken has no request line.
-fn block(failed: &Failed, most: usize, mask: &Mask, run: &Again) -> String {
-    let result = &failed.result;
+fn block(item: &Item, most: usize, mask: &Mask, run: &Again) -> String {
+    let result = &item.result;
     let file = storage::request_path(&run.settings.root, &result.request);
     let sent = result.method.map(Method::as_str).zip(result.url.as_ref());
     let mut lines: Vec<String> =
@@ -48,7 +48,7 @@ fn block(failed: &Failed, most: usize, mask: &Mask, run: &Again) -> String {
     lines.push(format!("file: {}", file.display()));
     let lines: Vec<String> = lines.iter().map(|line| printable(&mask.apply(line))).collect();
     let mut out = lines.join("\n");
-    if let Some(response) = failed.exchange.as_ref().and_then(|e| e.response.as_ref()) {
+    if let Some(response) = item.exchange.as_ref().and_then(|e| e.response.as_ref()) {
         out.push_str(&format!("\n\n{}", body(&response.bytes, most, mask)));
     }
     out
@@ -140,11 +140,12 @@ mod tests {
             columns: Columns::default(),
             output: None,
             color: false,
+            keep: Keep::Failures,
         }
     }
 
     /// `slug`, answered with `status` and `body`.
-    fn answered(slug: &str, status: u16, body: &[u8]) -> Failed {
+    fn answered(slug: &str, status: u16, body: &[u8]) -> Item {
         let response = RawResponse {
             status,
             url: URL.into(),
@@ -175,11 +176,11 @@ mod tests {
             response: Some(response),
             outcomes: vec![],
         };
-        Failed { name: "A request".into(), result, exchange: Some(exchange) }
+        Item { name: "A request".into(), result, exchange: Some(exchange) }
     }
 
     /// `slug`, with nothing back because of `error`.
-    fn unanswered(slug: &str, error: &str) -> Failed {
+    fn unanswered(slug: &str, error: &str) -> Item {
         let mut failed = answered(slug, 0, b"");
         (failed.result.status, failed.result.error) = (None, Some(error.into()));
         failed.result.failure = Some(Failure::NoResponse);
@@ -189,7 +190,7 @@ mod tests {
 
     /// The text of `failed`, with nothing to mask. The tests' own program
     /// stands where postui's would.
-    fn copied(failed: &[&Failed], run: &Again) -> String {
+    fn copied(failed: &[&Item], run: &Again) -> String {
         let exe = std::env::current_exe().unwrap();
         text(failed, &Mask::none(), run).replace(exe.to_str().unwrap(), "postui")
     }
@@ -332,27 +333,26 @@ mod tests {
     }
 
     /// The anti-goal and C2, over a real run: its secret is nowhere in the
-    /// text, whether the server, the URL or a `--var` has it. A run given
-    /// `--show-secrets` shows it in the block, but its command neither has
-    /// it nor asks for it.
+    /// text, whether the server, the URL or a `--var` has it, and whether the
+    /// request failed or passed (I6). A run given `--show-secrets` shows it
+    /// in the block, but its command neither has it nor asks for it.
     #[tokio::test]
     async fn a_secret_is_not_copied() {
         use wiremock::{Mock, MockServer, ResponseTemplate, matchers::any};
-        let server = MockServer::start().await;
-        let says = ResponseTemplate::new(500).set_body_string("\x1b[31mno: hunter2secret");
-        Mock::given(any()).respond_with(says).mount(&server).await;
-        let dir = project(&format!("{}/{{{{token}}}}", server.uri()));
-        for show_secrets in [false, true] {
+        for (status, show_secrets) in [(500, false), (500, true), (200, false), (200, true)] {
+            let server = MockServer::start().await;
+            let says = ResponseTemplate::new(status).set_body_string("\x1b[31mno: hunter2secret");
+            Mock::given(any()).respond_with(says).mount(&server).await;
+            let dir = project(&format!("{}/{{{{token}}}}", server.uri()));
             let vars = vec![("auth".to_string(), "Bearer hunter2secret".to_string())];
             let run = again(dir.path());
             let opts = RunOpts { vars, show_secrets, ..run.opts() };
             let which = Which { space: None, names: vec![GET.into()] };
             let cancel = std::future::pending();
-            let done =
-                suite(&run.global(), &which, &opts, 1, Keep::Failures, &mut Quiet, cancel).await;
+            let done = suite(&run.global(), &which, &opts, 1, Keep::All, &mut Quiet, cancel).await;
             let done = done.unwrap();
-            let run = Again { settings: done.settings, opts, ..run };
-            let copied = text(&[&done.failed[0]], &done.mask, &run);
+            let run = Again { settings: done.settings, opts, keep: Keep::All, ..run };
+            let copied = text(&[&done.items[0]], &done.mask, &run);
             assert!(!copied.contains('\x1b'), "{copied}");
             let (block, command) = copied.split_once("\n\nRun it again:\n").expect(&copied);
             let shown = if show_secrets { "hunter2secret" } else { SECRET_MASK };

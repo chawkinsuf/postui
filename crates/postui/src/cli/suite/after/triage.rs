@@ -1,7 +1,8 @@
-//! What the line of keys and the results view do with a run's failures:
-//! copy them, send them again, and say what the app starts on to show one
-//! (triage spec 2026-12-30 §5). It has the whole run as it stands after
-//! that, for the table and `-o`'s file. No terminal in it.
+//! What the line of keys and the results view do with a run's failures, or
+//! with `--inspect` any of its requests: copy them, send them again, and say
+//! what the app starts on to show one (triage spec 2026-12-30 §5). It has the
+//! whole run as it stands after that, for the table and `-o`'s file. No
+//! terminal in it.
 
 use super::failures::Failures;
 use super::{Again, copy, still_there};
@@ -14,7 +15,7 @@ use crate::cli::read::{open, pick_env};
 use crate::cli::run::{FAILED, Session, Settings, session};
 use crate::cli::suite::excerpt::error_text;
 use crate::cli::suite::{
-    Chosen, Exchange, Failed, FileNote, Finished, Keep, Plan, SuiteReport, SuiteResult, Totals,
+    Chosen, Exchange, FileNote, Finished, Item, Keep, Plan, SuiteReport, SuiteResult, Totals,
     Watch, Which, chosen_to_send, send_chosen, slugs_of,
 };
 use crate::cli::{AppError, CliError, live_output};
@@ -30,7 +31,8 @@ use std::process::ExitCode;
 /// What the notes call opening the app.
 const OPEN: &str = "open postui";
 
-/// A run's failures, and what copying them and sending them again takes.
+/// What a run left to look at, and what copying it and sending it again
+/// takes.
 pub(super) struct Triage {
     pub failures: Failures,
     pub again: Again,
@@ -57,6 +59,7 @@ pub(super) struct Ready {
     chosen: Chosen,
     show_secrets: bool,
     jobs: usize,
+    keep: Keep,
 }
 
 impl Ready {
@@ -73,19 +76,21 @@ impl Ready {
         watch: &mut dyn Watch,
         cancel: impl Future<Output = ()>,
     ) -> Finished {
-        let Ready { s, chosen, show_secrets, jobs } = self;
-        send_chosen(s, chosen, show_secrets, jobs, Keep::Failures, watch, cancel).await
+        let Ready { s, chosen, show_secrets, jobs, keep } = self;
+        send_chosen(s, chosen, show_secrets, jobs, keep, watch, cancel).await
     }
 }
 
 impl Triage {
     pub(super) fn new(done: Finished, again: Again) -> Triage {
-        let Finished { plan, mut report, opened, mask, failed, .. } = done;
+        let Finished { plan, mut report, opened, mask, items, .. } = done;
         report.warnings = opened;
         for result in &mut report.results {
             result.error_text = None;
         }
-        Triage { failures: Failures::new(failed), again, mask, plan, report, due: false }
+        let mut failures = Failures::new(items);
+        failures.all = again.keep == Keep::All;
+        Triage { failures, again, mask, plan, report, due: false }
     }
 
     /// The slugs of what still fails.
@@ -103,11 +108,11 @@ impl Triage {
         }
     }
 
-    /// Copies the failures `slugs` names, and notes how it went.
+    /// Copies the items `slugs` names, and notes how it went.
     pub(super) fn copy(&mut self, slugs: &[String], clipboard: &mut Clipboard) {
         let items = self.failures.items().iter();
-        let failed: Vec<&Failed> = items.filter(|f| slugs.contains(&f.result.request)).collect();
-        let text = copy::text(&failed, &self.mask, &self.again);
+        let items: Vec<&Item> = items.filter(|f| slugs.contains(&f.result.request)).collect();
+        let text = copy::text(&items, &self.mask, &self.again);
         let why = match clipboard.copy_and_leave(&text) {
             CopyResult::Copied { .. } => {
                 self.failures.note = Some("copied".to_string());
@@ -149,8 +154,9 @@ impl Triage {
     }
 
     fn openable(&self, at: usize) -> Result<StartAt, String> {
-        let Failed { result, exchange, .. } = &self.failures.items()[at];
-        if result.passed() {
+        let Item { result, exchange, .. } = &self.failures.items()[at];
+        // One that passed on a resend, of a run that keeps only failures.
+        if result.passed() && exchange.is_none() {
             return Err("this request passed: it has no failed response to open".into());
         }
         let Settings { root, env, selects } = &self.again.settings;
@@ -234,25 +240,29 @@ impl Triage {
             self.take_in(results);
             self.could_not("resend", &format!("no request {}", quoted.join(", ")));
         }
-        let (show_secrets, jobs) = (self.again.opts.show_secrets, self.again.jobs);
-        Ok(chosen.map(|chosen| Ready { s, chosen, show_secrets, jobs }))
+        let Again { jobs, keep, .. } = self.again;
+        let show_secrets = self.again.opts.show_secrets;
+        Ok(chosen.map(|chosen| Ready { s, chosen, show_secrets, jobs, keep }))
     }
 
     /// Takes in what a resend gave: each request that finished has its new
     /// result, one that passed included, with what it warns of now.
     pub(super) fn landed(&mut self, done: Finished) {
-        let Finished { report, opened, failed: mut sent, .. } = done;
+        let Finished { report, opened, items: mut sent, .. } = done;
         if !report.results.is_empty() {
             self.due = true;
             self.report.warnings = opened;
         }
-        let passed = report.results.into_iter().filter(|r| r.passed());
-        sent.extend(passed.map(|result| self.without_exchange(result)));
+        // Those that passed aren't among the items when only failures are
+        // kept.
+        let kept: Vec<String> = sent.iter().map(|item| item.result.request.clone()).collect();
+        let others = report.results.into_iter().filter(|r| !kept.contains(&r.request));
+        sent.extend(others.map(|result| self.without_exchange(result)));
         self.take_in(sent);
     }
 
     /// Has the results of `sent` as their requests' latest.
-    fn take_in(&mut self, sent: Vec<Failed>) {
+    fn take_in(&mut self, sent: Vec<Item>) {
         for new in &sent {
             if let Some(row) = self.row(&new.result.request) {
                 self.report.results[row] = new.result.clone();
@@ -262,9 +272,9 @@ impl Triage {
     }
 
     /// `result`, without an exchange, under the name its request has here.
-    fn without_exchange(&self, result: SuiteResult) -> Failed {
+    fn without_exchange(&self, result: SuiteResult) -> Item {
         let name = self.failures.of(&result.request).map(|f| f.name.clone());
-        Failed { name: name.unwrap_or_default(), result, exchange: None }
+        Item { name: name.unwrap_or_default(), result, exchange: None }
     }
 
     /// The row of request `slug` in the run's table.
@@ -272,8 +282,8 @@ impl Triage {
         self.report.results.iter().position(|r| r.request == slug)
     }
 
-    /// The row of each request `ready` sends. They are failures of the run,
-    /// so each has one.
+    /// The row of each request `ready` sends. They are requests of the run, so
+    /// each has one.
     pub(super) fn rows(&self, ready: &Ready) -> Vec<usize> {
         ready.slugs().iter().filter_map(|slug| self.row(slug)).collect()
     }
@@ -285,9 +295,9 @@ impl Triage {
     }
 
     /// The result of `row` as it is shown: with the mask on all of it, which
-    /// may hide more than when it came. What is cut to be shown, a failure's
-    /// checks and its error body, is made again from the exchange: the cut may
-    /// have gone through a secret, which the mask only finds whole.
+    /// may hide more than when it came. What is cut to be shown, its checks
+    /// and its error body, is made again from the exchange: the cut may have
+    /// gone through a secret, which the mask only finds whole.
     fn shown(&self, row: usize) -> SuiteResult {
         let mut result = self.report.results[row].masked(&self.mask);
         let exchange = self.failures.of(&result.request).and_then(|f| f.exchange.as_ref());

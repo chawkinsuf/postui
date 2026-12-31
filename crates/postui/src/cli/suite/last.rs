@@ -25,6 +25,9 @@ pub struct Typed {
     pub details: bool,
     /// `--columns` (task #379), when typed.
     pub columns: Option<Columns>,
+    /// Whether `--inspect` was typed (task #376); none when the run can't
+    /// have it, as with `--plain`.
+    pub inspect: Option<bool>,
 }
 
 /// The command line the form starts from: what [`start`] makes of the one
@@ -36,6 +39,8 @@ pub(super) struct Start {
     pub compare: Option<CompareOpts>,
     pub jobs: usize,
     pub columns: Columns,
+    /// Whether the Inspect row is on; none when there is to be none.
+    pub inspect: Option<bool>,
 }
 
 /// The command line `space`, `opts`, `compare` and `jobs` with the `last`
@@ -57,7 +62,8 @@ pub(super) fn start(
     let space = space.map(str::to_string);
     let Some(last) = last else {
         let (opts, compare) = (opts.clone(), compare.cloned());
-        return Start { space, opts, compare, jobs, columns: typed.columns.unwrap_or_default() };
+        let (columns, inspect) = (typed.columns.unwrap_or_default(), typed.inspect);
+        return Start { space, opts, compare, jobs, columns, inspect };
     };
     let last_columns = || last.columns.as_deref().and_then(Columns::parse);
     let env = |side: &SuiteSide| {
@@ -72,7 +78,9 @@ pub(super) fn start(
         selects: selects(&last.a, &opts.selects),
         ..opts.clone()
     };
+    // `--inspect` typed is for an ordinary run (triage spec I11).
     let last_strictness = last.compare.as_deref().and_then(Strictness::parse);
+    let last_strictness = last_strictness.filter(|_| typed.inspect != Some(true));
     // A strictness that can't have the `--details` typed isn't taken from the
     // last run (#370, D14).
     let can_have =
@@ -124,6 +132,7 @@ pub(super) fn start(
         compare,
         jobs: if typed.jobs { jobs } else { last.jobs.filter(|n| *n >= 1).unwrap_or(jobs) },
         columns: typed.columns.or_else(last_columns).unwrap_or_default(),
+        inspect: typed.inspect.map(|typed| typed || last.inspect),
     }
 }
 
@@ -135,6 +144,7 @@ pub(super) fn remembered(
     jobs: usize,
     compare: Option<&CompareOpts>,
     columns: Columns,
+    inspect: bool,
 ) -> SuitePicks {
     let side = |run: &RunOpts| SuiteSide {
         environment: run.env.clone(),
@@ -155,6 +165,7 @@ pub(super) fn remembered(
             .filter(|d| *d != Details::default())
             .map(|d| d.as_str().into()),
         columns: (compare.is_none() && columns != Columns::default()).then(|| columns.to_string()),
+        inspect,
         a: side(opts),
         b: compare.map(|c| side(&c.b)),
     }
@@ -213,6 +224,7 @@ mod tests {
             speed: None,
             details: None,
             columns: None,
+            inspect: false,
             a: side("v2", &[("region", "west"), ("customer", "acme")]),
             b: None,
         }
@@ -228,6 +240,7 @@ mod tests {
             speed: None,
             details: Some("none".into()),
             columns: None,
+            inspect: false,
             a: side("v1", &[("region", "east")]),
             b: Some(side("v2", &[("region", "west")])),
         }
@@ -273,11 +286,13 @@ mod tests {
             compare: Some(c.clone()),
             jobs: 2,
             columns: Columns::default(),
+            inspect: None,
         };
         assert_eq!(got, want);
         let bare = start(None, none(), &catalog(), None, &opts(None, &[]), None, 1);
         let (opts, columns) = (opts(None, &[]), Columns::default());
-        assert_eq!(bare, Start { space: None, opts, compare: None, jobs: 1, columns });
+        let want = Start { space: None, opts, compare: None, jobs: 1, columns, inspect: None };
+        assert_eq!(bare, want);
     }
 
     /// Task #379: the Columns row is what `--columns` typed, else the last
@@ -301,12 +316,42 @@ mod tests {
         assert_eq!(columns(Some(&odd), None), usual);
 
         let kept = |compare: Option<&CompareOpts>, columns: Columns| {
-            remembered(None, &a, 1, compare, columns).columns
+            remembered(None, &a, 1, compare, columns, false).columns
         };
         assert_eq!(kept(None, usual), None);
         assert_eq!(kept(None, Columns::ALL).as_deref(), Some("all"));
         let compare = typed_compare(&a, Strictness::Exact, Some("v2"), &[]);
         assert_eq!(kept(Some(&compare), Columns::ALL), None);
+    }
+
+    /// Triage spec I11: the Inspect row is on when `--inspect` is typed or the
+    /// last run had it. Typed, the last run's compare doesn't make this one a
+    /// compare run, which couldn't have it. With `--plain` there is no row.
+    #[test]
+    fn the_inspect_row_is_typed_or_the_last_runs() {
+        let a = opts(None, &[]);
+        let inspect = |last: Option<&SuitePicks>, typed: Option<bool>| {
+            let typed = Typed { inspect: typed, ..none() };
+            let got = start(last, typed, &catalog(), None, &a, None, 1);
+            (got.inspect, got.compare.is_some())
+        };
+        let inspected = SuitePicks { inspect: true, ..ordinary() };
+        assert_eq!(inspect(None, Some(true)), (Some(true), false));
+        assert_eq!(inspect(None, Some(false)), (Some(false), false));
+        assert_eq!(inspect(Some(&inspected), Some(false)), (Some(true), false));
+        assert_eq!(inspect(Some(&inspected), None), (None, false));
+        assert_eq!(inspect(Some(&ordinary()), Some(true)), (Some(true), false));
+        assert_eq!(inspect(Some(&ordinary()), Some(false)), (Some(false), false));
+        assert_eq!(inspect(Some(&compared()), Some(true)), (Some(true), false));
+        assert_eq!(inspect(Some(&compared()), Some(false)), (Some(false), true));
+        let columns = Columns::default();
+        let kept = remembered(Some("admin"), &ordinary_opts(), 4, None, columns, true);
+        assert_eq!(kept, inspected);
+    }
+
+    /// The options of [`ordinary`].
+    fn ordinary_opts() -> RunOpts {
+        opts(Some("v2"), &[("region", "west"), ("customer", "acme")])
     }
 
     /// L1: every row from the last run, an ordinary one. The `--var`s are
@@ -478,7 +523,7 @@ mod tests {
         assert_eq!(limit(Some(&compared()), Some(&typed)), 7);
         assert_eq!(limit(Some(&compared()), None), DETAILS_LIMIT);
         assert_eq!(limit(None, Some(&typed)), 7);
-        let kept = remembered(None, &a, 1, Some(&typed), Columns::default());
+        let kept = remembered(None, &a, 1, Some(&typed), Columns::default(), false);
         let kept = toml::to_string(&kept).unwrap();
         assert!(!kept.contains("limit"), "{kept}");
     }
@@ -537,17 +582,16 @@ mod tests {
     #[test]
     fn a_run_keeps_its_settings_and_no_vars() {
         let usual = Columns::default();
-        let a = opts(Some("v2"), &[("region", "west"), ("customer", "acme")]);
-        assert_eq!(remembered(Some("admin"), &a, 4, None, usual), ordinary());
+        assert_eq!(remembered(Some("admin"), &ordinary_opts(), 4, None, usual, false), ordinary());
         let a = opts(Some("v1"), &[("region", "east")]);
         let mut c = typed_compare(&a, Strictness::Shape, Some("v2"), &[]);
         c.b.selects = pairs(&[("region", "west")]);
         c.one_side_vars = vec!["token".into()];
         c.details = Details::None;
-        let kept = remembered(None, &a, 3, Some(&c), usual);
+        let kept = remembered(None, &a, 3, Some(&c), usual, false);
         assert_eq!(kept, compared());
         c.details = Details::Summary;
-        assert_eq!(remembered(None, &a, 3, Some(&c), usual).details, None);
+        assert_eq!(remembered(None, &a, 3, Some(&c), usual, false).details, None);
         let text = toml::to_string(&kept).unwrap();
         assert!(!text.contains("token"), "{text}");
     }
@@ -583,7 +627,8 @@ mod tests {
     fn a_run_keeps_its_speed_off_the_default() {
         let a = opts(Some("v1"), &[]);
         let mut c = typed_compare(&a, Strictness::Exact, Some("v2"), &[]);
-        let speed = |c: Option<&CompareOpts>| remembered(None, &a, 1, c, Columns::default()).speed;
+        let speed =
+            |c: Option<&CompareOpts>| remembered(None, &a, 1, c, Columns::default(), false).speed;
         assert_eq!(speed(Some(&c)), None);
         for s in [Speed::Diff, Speed::Both, Speed::Off] {
             c.speed = s;

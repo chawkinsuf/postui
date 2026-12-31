@@ -36,6 +36,9 @@ pub struct SuitePicks {
     /// default, and for a compare run (task #379).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub columns: Option<String>,
+    /// Whether an ordinary run had `--inspect` (task #376).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub inspect: bool,
     /// Side A, or an ordinary run's one side.
     pub a: SuiteSide,
     /// Side B, of a compare run.
@@ -94,6 +97,7 @@ mod tests {
             speed: Some("both".into()),
             details: Some("list".into()),
             columns: None,
+            inspect: false,
             a: side("dev", &[("region", "east"), ("customer", "acme")]),
             b: Some(side("qa", &[("region", "west")])),
         }
@@ -123,11 +127,16 @@ mod tests {
         assert_eq!(text, "jobs = 1\n\n[a]\nenvironment = \"dev\"\n\n[a.selections]\n");
         assert_eq!(Project::read_suite_picks(dir.path()).unwrap(), Some(ordinary.clone()));
         // Task #379: its columns, when they aren't the usual ones.
-        let columns = SuitePicks { columns: Some("time,url".into()), ..ordinary };
+        let columns = SuitePicks { columns: Some("time,url".into()), ..ordinary.clone() };
         Project::write_suite_picks(dir.path(), &columns).unwrap();
         let text = read(&dir, SUITE_TOML).unwrap();
         assert!(text.starts_with("jobs = 1\ncolumns = \"time,url\"\n\n[a]\n"), "{text}");
         assert_eq!(Project::read_suite_picks(dir.path()).unwrap(), Some(columns));
+        let inspected = SuitePicks { inspect: true, ..ordinary };
+        Project::write_suite_picks(dir.path(), &inspected).unwrap();
+        let text = read(&dir, SUITE_TOML).unwrap();
+        assert!(text.starts_with("jobs = 1\ninspect = true\n\n[a]\n"), "{text}");
+        assert_eq!(Project::read_suite_picks(dir.path()).unwrap(), Some(inspected));
     }
 
     /// The largest `jobs` the type holds is written and read back.

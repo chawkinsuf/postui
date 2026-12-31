@@ -97,6 +97,9 @@ pub enum Command {
         jobs: usize,
         /// `--plain`: the plain text even at a terminal.
         plain: bool,
+        /// `--inspect`: every result can be looked at after the run, not
+        /// only the failures. Never with `--plain`, `--json` or `compare`.
+        inspect: bool,
         /// `--error-lines`: how many lines of an error body go under a
         /// failed row, 0 for all of them; `None` when not given.
         error_lines: Option<usize>,
@@ -331,7 +334,7 @@ usage: postui suite [<name>...] [--space <space>]
                     [--select-a …]... [--select-b …]...
                     [--var-a …]... [--var-b …]...
                     [--speed factor|diff|both|none]
-                    [-j <n>] [-i] [--plain] [--error-lines <n>]
+                    [-j <n>] [-i] [--inspect] [--plain] [--error-lines <n>]
                     [--columns <list>]
                     [-o <file>] [--timeout <secs>] [--show-secrets] [--json]
 
@@ -419,6 +422,12 @@ failed again, name them:
                             given here wins over that, and what is named
                             here is what is sent. The run then starts with
                             the command that does the same again without -i
+  --inspect                 look through every result after the run, those of
+                            requests that passed too: the keys always show,
+                            and the run waits for one even when nothing
+                            failed. Keeps every response in memory until
+                            postui quits. Needs a terminal; not with --plain,
+                            --json or a compare run
   --plain                   plain text even at a terminal, and no keys after
                             a run with failures
   --error-lines <n>         how many lines of the response body to show under
@@ -600,7 +609,7 @@ const SPECS: [Spec; 13] = [
     Spec { name: "run",      flags: &["--project", "--json", "--env", "--select", "--var", "--show-secrets", "--timeout", "--jq", "--view", "--output", "--dry-run", "--include", "--verbose"], positional: Some(Positional::Request), usage: RUN_USAGE },
     Spec { name: "suite",    flags: &["--project", "--json", "--space", "--env", "--select", "--var", "--show-secrets", "--timeout", "--output", "--jobs", "--interactive", "--plain",
                                       "--against", "--compare", "--select-a", "--select-b", "--var-a", "--var-b", "--speed", "--details",
-                                      "--details-limit", "--error-lines", "--columns"],                                                                                                         positional: Some(Positional::Requests), usage: SUITE_USAGE },
+                                      "--details-limit", "--error-lines", "--inspect", "--columns"],                                                                                            positional: Some(Positional::Requests), usage: SUITE_USAGE },
     Spec { name: "edit begin",  flags: &["--project", "--json", "--note"],                                                                                                                      positional: None,                      usage: EDIT_BEGIN_USAGE },
     Spec { name: "edit end",    flags: &["--project", "--json", "--force"],                                                                                                                     positional: None,                      usage: EDIT_END_USAGE },
     Spec { name: "edit status", flags: &["--project", "--json"],                                                                                                                                positional: None,                      usage: EDIT_STATUS_USAGE },
@@ -687,6 +696,7 @@ pub fn parse(args: &[OsString]) -> Result<Parsed, String> {
     // run's; the rest ignore the value.
     let (opts, compare) = sides(&options, run_opts(&options)?)?;
     let columns = columns(options.columns.as_deref(), compare.is_some())?;
+    let inspect = inspect(&options, compare.is_some())?;
     let g = Global { project: options.project, json: options.json };
     let positional = |what: &str| {
         options.positional.first().cloned().ok_or(format!("{} needs a {what}", spec.name))
@@ -720,6 +730,7 @@ pub fn parse(args: &[OsString]) -> Result<Parsed, String> {
             opts,
             error_lines: error_lines(options.error_lines.as_deref(), compare.is_some())?,
             columns: columns.unwrap_or_default(),
+            inspect,
             compare,
             output: options.output.map(PathBuf::from),
             jobs: jobs(options.jobs.as_deref())?,
@@ -731,6 +742,7 @@ pub fn parse(args: &[OsString]) -> Result<Parsed, String> {
                 speed: options.speed.is_some(),
                 details: options.details.is_some(),
                 columns,
+                inspect: (!options.plain && !options.json).then_some(options.inspect),
             },
         },
         "edit begin" => Command::EditBegin { g, note: options.note },
@@ -944,6 +956,18 @@ fn columns(given: Option<&str>, compare: bool) -> Result<Option<Columns>, String
     Columns::parse(list).map(Some).ok_or_else(wrong)
 }
 
+/// `--inspect`, read. It waits for a key, so it is a mistake beside what
+/// never does (triage spec I9).
+fn inspect(options: &Options, compare: bool) -> Result<bool, String> {
+    let no_keys = [("--plain", options.plain), ("--json", options.json)];
+    match no_keys.iter().find(|(_, given)| *given) {
+        _ if !options.inspect => Ok(false),
+        _ if compare => Err("--inspect is for a run of one side, not a compare run".into()),
+        Some((flag, _)) => Err(format!("--inspect waits for a key, and {flag} never does")),
+        None => Ok(true),
+    }
+}
+
 /// Every option a command line can carry, before the command picks its own.
 #[derive(Default)]
 struct Options {
@@ -986,6 +1010,7 @@ struct Options {
     error_lines: Option<String>,
     columns: Option<String>,
     plain: bool,
+    inspect: bool,
     interactive: bool,
 }
 
@@ -1055,6 +1080,7 @@ fn scan(spec: &Spec, args: &[&OsString]) -> Result<Options, String> {
             "--force" => Some(&mut o.force),
             "--user" => Some(&mut o.user),
             "--plain" => Some(&mut o.plain),
+            "--inspect" => Some(&mut o.inspect),
             "--interactive" => Some(&mut o.interactive),
             // `skill install`'s place, where every other command's is a
             // project to name.
@@ -1210,6 +1236,7 @@ pub async fn run(cmd: Command, host: Host) -> ExitCode {
             output,
             jobs,
             plain,
+            inspect,
             error_lines,
             columns,
             interactive,
@@ -1220,27 +1247,32 @@ pub async fn run(cmd: Command, host: Host) -> ExitCode {
             let env = |name: &str| std::env::var_os(name).map(|v| v.to_string_lossy().into_owned());
             let term = env("TERM");
             let stdout_tty = std::io::stdout().is_terminal();
-            if interactive
-                && !suite::can_pick(std::io::stdin().is_terminal(), stdout_tty, term.as_deref())
-            {
-                return out::fail_usage("-i needs a terminal to pick in", g.json, SUITE_USAGE);
+            if !suite::can_pick(std::io::stdin().is_terminal(), stdout_tty, term.as_deref()) {
+                let refused = if interactive {
+                    Some("-i needs a terminal to pick in")
+                } else {
+                    inspect.then_some("--inspect needs a terminal to show the results in")
+                };
+                if let Some(refused) = refused {
+                    return out::fail_usage(refused, g.json, SUITE_USAGE);
+                }
             }
             let no_color = env("NO_COLOR");
             // The picks replace what the command line gave, both sides' and
             // whether it is a compare run, and the run goes on from there as
             // if they had been given on it (spec §7; suite compare spec §13).
-            let (which, opts, jobs, compare, columns) = if interactive {
+            let (which, opts, jobs, compare, columns, inspect) = if interactive {
                 let color = no_color.as_deref().is_none_or(str::is_empty);
                 let given = compare.as_deref();
                 match suite::pick(&g, &which, &opts, given, jobs, typed, color).await {
-                    Ok(suite::Picked::Run { which, opts, jobs, compare, columns }) => {
-                        (which, opts, jobs, compare, columns)
+                    Ok(suite::Picked::Run { which, opts, jobs, compare, columns, inspect }) => {
+                        (which, opts, jobs, compare, columns, inspect)
                     }
                     Ok(suite::Picked::Cancelled(code)) => return ExitCode::from(code),
                     Err(e) => return out::fail(&e, g.json),
                 }
             } else {
-                (*which, opts, jobs, compare, columns)
+                (*which, opts, jobs, compare, columns, inspect)
             };
             let mode = suite::mode(g.json, plain, stdout_tty, term.as_deref(), no_color.as_deref());
             if interactive {
@@ -1253,6 +1285,7 @@ pub async fn run(cmd: Command, host: Host) -> ExitCode {
                     jobs,
                     output,
                     plain,
+                    inspect,
                     error_lines,
                     columns,
                 };
@@ -1280,6 +1313,7 @@ pub async fn run(cmd: Command, host: Host) -> ExitCode {
                     &opts,
                     output,
                     jobs,
+                    inspect,
                     error_lines,
                     columns,
                     color,
@@ -1380,7 +1414,8 @@ fn print_report<R: suite::Reported>(
 /// 2026-11-13 §4, §5). An error before the run starts is printed as any
 /// command's; the view has printed nothing by then. After a run with
 /// failures come the keys for them, when stdin is a terminal too, and the
-/// status is theirs (triage spec 2026-12-30 K1, K5).
+/// status is theirs (triage spec 2026-12-30 K1, K5); with `inspect` after
+/// every run (I2).
 #[allow(clippy::too_many_arguments)]
 async fn live_suite(
     g: &Global,
@@ -1388,6 +1423,7 @@ async fn live_suite(
     opts: &RunOpts,
     output: Option<&std::path::Path>,
     jobs: usize,
+    inspect: bool,
     error_lines: Option<usize>,
     columns: Columns,
     color: bool,
@@ -1396,8 +1432,7 @@ async fn live_suite(
     let out = std::io::stdout();
     let mut live = suite::Live::new(out, color, terminal_size(), error_lines, columns);
     let cancel = ctrl_c_cancels().await;
-    let stdin_tty = std::io::IsTerminal::is_terminal(&std::io::stdin());
-    let keep = suite::keeps(stdin_tty);
+    let keep = suite::keeps(std::io::IsTerminal::is_terminal(&std::io::stdin()), inspect);
     let run = suite::suite(g, which, opts, jobs, keep, &mut live, cancel).await;
     let mut done = match run {
         Ok(done) => done,
@@ -1410,12 +1445,12 @@ async fn live_suite(
     // It holds every result, error bodies and all, and the keys can show for
     // as long as the user likes.
     drop(live);
-    if !suite::follows(stdin_tty, &done.report) {
+    if !suite::follows(keep, &done.report) {
         return live_status(&done.report);
     }
     let (settings, opts) = (done.settings.clone(), opts.clone());
     let output = output.map(Path::to_path_buf);
-    let again = suite::Again { settings, opts, jobs, error_lines, columns, output, color };
+    let again = suite::Again { settings, opts, jobs, error_lines, columns, output, color, keep };
     suite::follow(done, again, host).await
 }
 
@@ -1988,6 +2023,29 @@ mod tests {
                 format!("--details-limit takes a whole number, 0 for no limit, not '{n}'")
             );
         }
+    }
+
+    /// Triage spec I9: `--inspect` is refused beside what never waits for a
+    /// key and for a compare run, `-i` or not. The form offers it unless the
+    /// run can't have it (I10).
+    #[test]
+    fn suite_inspect_flag() {
+        let inspect = |args: &[&str]| match command(&[&["suite"], args].concat()) {
+            Command::Suite { inspect, typed, .. } => (inspect, typed.inspect),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(inspect(&[]), (false, Some(false)));
+        assert_eq!(inspect(&["--inspect"]), (true, Some(true)));
+        assert_eq!(inspect(&["-i", "--inspect", "-o", "out.txt"]), (true, Some(true)));
+        assert_eq!(inspect(&["-i", "--plain"]), (false, None));
+        assert_eq!(inspect(&["-i", "--json"]), (false, None));
+        let err = |args: &[&str]| parsed(&[&["suite", "--inspect"], args].concat()).unwrap_err();
+        assert_eq!(err(&["--plain"]), "--inspect waits for a key, and --plain never does");
+        assert_eq!(err(&["-i", "--json"]), "--inspect waits for a key, and --json never does");
+        let compare = "--inspect is for a run of one side, not a compare run";
+        assert_eq!(err(&["--compare", "exact"]), compare);
+        assert_eq!(err(&["-i", "--against", "v2", "--plain"]), compare);
+        assert_eq!(parsed(&["run", "a", "--inspect"]).unwrap_err(), "unknown option '--inspect'");
     }
 
     /// Triage spec E7: `--error-lines` is a whole number, not given unless
