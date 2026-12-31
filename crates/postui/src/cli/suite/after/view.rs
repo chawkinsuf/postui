@@ -615,6 +615,7 @@ mod tests {
             sent_headers: vec![header("accept", "application/json")],
             request_body: None,
             response: Some(response),
+            outcomes: vec![],
         };
         Failed { name: name.into(), result, exchange: Some(exchange) }
     }

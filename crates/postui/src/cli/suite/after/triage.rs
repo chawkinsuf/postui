@@ -7,15 +7,15 @@ use super::failures::Failures;
 use super::{Again, copy, still_there};
 use crate::app::start_at::{BEING_EDITED, IN_USE, StartAt};
 use crate::cli::check::reason;
-use crate::cli::checks::status_failed;
+use crate::cli::checks::{shown, status_failed};
 use crate::cli::mask::Mask;
 use crate::cli::out::rel;
 use crate::cli::read::{open, pick_env};
 use crate::cli::run::{FAILED, Session, Settings, session};
 use crate::cli::suite::excerpt::error_text;
 use crate::cli::suite::{
-    Chosen, Failed, FileNote, Finished, Keep, Plan, SuiteReport, SuiteResult, Totals, Watch, Which,
-    chosen_to_send, send_chosen, slugs_of,
+    Chosen, Exchange, Failed, FileNote, Finished, Keep, Plan, SuiteReport, SuiteResult, Totals,
+    Watch, Which, chosen_to_send, send_chosen, slugs_of,
 };
 use crate::cli::{AppError, CliError, live_output};
 use crate::clipboard::{Clipboard, CopyResult};
@@ -285,15 +285,17 @@ impl Triage {
     }
 
     /// The result of `row` as it is shown: with the mask on all of it, which
-    /// may hide more than when it came, and its error body, read again from
-    /// the response.
+    /// may hide more than when it came. What is cut to be shown, a failure's
+    /// checks and its error body, is made again from the exchange: the cut may
+    /// have gone through a secret, which the mask only finds whole.
     fn shown(&self, row: usize) -> SuiteResult {
         let mut result = self.report.results[row].masked(&self.mask);
         let exchange = self.failures.of(&result.request).and_then(|f| f.exchange.as_ref());
-        if let Some(response) = exchange.and_then(|exchange| exchange.response.as_ref())
-            && result.status.is_some_and(|status| status_failed(status, &result.checks))
-        {
-            result.error_text = Some(error_text(&response.bytes, &self.mask));
+        if let Some(Exchange { response: Some(response), outcomes, .. }) = exchange {
+            result.checks = shown(outcomes, &self.mask);
+            if status_failed(response.status, &result.checks) {
+                result.error_text = Some(error_text(&response.bytes, &self.mask));
+            }
         }
         result
     }

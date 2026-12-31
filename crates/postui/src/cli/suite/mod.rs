@@ -240,7 +240,9 @@ impl SuiteResult {
         (self.failure, self.error) = (Some(failure), Some(error));
     }
 
-    /// The result with `mask` on all it says, its `error_text` left out.
+    /// The result with `mask` on all it says, its `error_text` left out. It
+    /// finds only what is still whole: not a secret that a check's line was
+    /// cut in, nor one that had another in it hidden already.
     fn masked(&self, mask: &Mask) -> SuiteResult {
         SuiteResult {
             request: self.request.clone(),

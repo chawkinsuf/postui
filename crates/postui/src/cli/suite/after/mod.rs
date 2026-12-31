@@ -1671,6 +1671,45 @@ mod tests {
         }
     }
 
+    /// Triage spec T9: so does a failed check there, though what it gave was
+    /// cut in the middle of the secret when it came, or had an older secret in
+    /// it hidden.
+    #[tokio::test]
+    async fn a_check_not_sent_again_hides_the_whole_new_secret() {
+        let new = "newsecretvalue";
+        let (value, error) = ("x".repeat(50), "x".repeat(35));
+        #[rustfmt::skip]
+        let table = [
+            // the check, the new secret, what the server says, what the run shows of it, what the new table does
+            (".msg",            new,              format!("{value}{new}"),         "newsecre…",   format!("gave \"{value}{SECRET_MASK}\"")),
+            (".msg | fromjson", new,              format!("{error}{new}"),         "newsecre…",   format!("{error}{SECRET_MASK}")),
+            (".msg",            "oldsecret-prod", "is oldsecret-prod now".into(),  "●●●●●●-prod", format!("gave \"is {SECRET_MASK} now\"")),
+        ];
+        for (filter, secret, says, part, line) in table {
+            let server = MockServer::start().await;
+            answer(&server, "a", &[status(500), status(200)]).await;
+            let body = format!("{{\"msg\": \"{says}\"}}");
+            answer(&server, "b", &[status(200).set_body_string(body)]).await;
+            let dir = project(&server.uri());
+            let url = format!("{{{{base}}}}/b?key={secret}");
+            let b = format!("method = \"GET\"\nurl = \"{url}\"\n\n[checks]\njq = [\"{filter}\"]\n");
+            put_file(dir.path(), "requests/main/b.toml", &b);
+            let file = dir.path().join("report.txt");
+            let ran = ran_on((250, 24), dir.path(), vec![], None, Some(file.clone())).await;
+            let first = std::fs::read_to_string(&file).unwrap();
+            assert!(first.contains(part), "{part}: {first}");
+            let secrets = format!("[dev]\ntoken = \"{secret}\"\n");
+            put_file(dir.path(), ".postui/secrets.toml", &secrets);
+            let view = steps(vec![press('r'), Step::Until("✓ 200  a")], "!");
+            let mut term = Fake::new([keys("\n"), view]);
+            at(ran, &mut term).await;
+            for text in [term.below(&server).join("\n"), std::fs::read_to_string(&file).unwrap()] {
+                assert!(text.contains(&line), "{line}: {text}");
+                assert!(!text.contains(part) && !text.contains(secret), "{part}: {text}");
+            }
+        }
+    }
+
     /// Triage spec T9: a new secret is nowhere in the new table, as in the
     /// file: not in the URL of the row that was sent, while it is and after,
     /// and not in one above it that wasn't.

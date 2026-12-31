@@ -168,8 +168,12 @@ mod tests {
             error_text: None,
             warnings: Vec::new(),
         };
-        let exchange =
-            Exchange { sent_headers: vec![], request_body: None, response: Some(response) };
+        let exchange = Exchange {
+            sent_headers: vec![],
+            request_body: None,
+            response: Some(response),
+            outcomes: vec![],
+        };
         Failed { name: "A request".into(), result, exchange: Some(exchange) }
     }
 

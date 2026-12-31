@@ -172,7 +172,7 @@ never written over.
 | T6 | A request deleted since the run keeps its row, with `no request "…"`. With only such requests to send, nothing is sent and no table prints; the note says why | mine |
 | T7 | The counts and the total row are the sum of the rows shown. The time on the totals line stays the first run's: a resend of a few requests says nothing of how long the whole run takes | mine |
 | T8 | A resend replaces a request's warnings with its result, and the project's own with those it found on opening the project | mine |
-| T9 | Everything in the new table goes through the mask of the run and its resends together. A resend that finds a new secret has the table printed and the file written even if it was stopped or there was nothing to send (against T4, T6), so the last ones never show it | mine |
+| T9 | Everything in the new table goes through the mask of the run and its resends together. A resend that finds a new secret has the table printed and the file written even if it was stopped or there was nothing to send (against T4, T6), so the last ones don't show it, nor the start of it where a check's value was cut. One thing can stay: when the new secret is longer than an old one and has it inside, and an error, a warning or a URL already had the old one hidden, the rest of the new one beside that mask | mine |
 
 `-o`'s file: "yes, update the -o file too" (you, asked with the first run's
 results then gone from it named as the cost).
@@ -277,7 +277,10 @@ postui suite customer/invoices/get-invoice-by-id -p /home/me/billing --env dev -
   own list, in which the rows that aren't sent are done from the start.
   `Triage` has the whole run's report, without the error bodies: those are
   read again from the kept responses for each new table, so a large one isn't
-  held twice and the newest mask is on all of it.
+  held twice and the newest mask is on all of it. A failure's checks are made
+  again too, from what their filters gave, which is kept beside the response:
+  the mask has to see a value before it is cut. A filter that gives most of a
+  large body has that kept as well.
 
 ## 7. Costs to know about
 
@@ -309,7 +312,8 @@ postui suite customer/invoices/get-invoice-by-id -p /home/me/billing --env dev -
   text, on a stand-in terminal that wraps and scrolls, on screens lower and
   higher than the table. Left by each key; `r` that passes, fails again, is
   stopped; no resend; failures far apart in a tall table; a deleted request;
-  warnings that went; a new secret, with and without a result. The file after
+  warnings that went; a new secret, with and without a result, and one that a
+  check's value was cut in. The file after
   each, after a failed write and then a good one, and a pipe.
 - By hand in tmux before merge: the run, the view, `o` and back, and
   pasting after quitting.
